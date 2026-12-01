@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### ✨ New
+
+- ✅ **Deliver: MXF and Pro Tools presets.** **MXF** writes an MXF file with MPEG-2, DNxHD or H.264 video and 48 kHz PCM sound through FFmpeg's MXF muxer. **Pro Tools** renders one 48 kHz 16-bit PCM WAV stem per audio track and writes an AAF that references the stems. The AAF uses absolute stem paths and has not been opened in Pro Tools yet; a real IMF package (CPL, PKL and ASSETMAP) is still to do.
+
+### 🔧 Changed
+
+- ✅ Deliver: the fixed PCM choice for MXF and Pro Tools now shows as **PCM**, and the queued job keeps PCM even if the Audio tab was never opened.
+
 ## 0.9.0
 
 Built on Picasso's own Rust engine: two new effects, music that gets out of the way of speech, fade curves for every fade, two more test patterns, a size limit for the interface, and new names for two pages: **Spectra** and **Decibel**.

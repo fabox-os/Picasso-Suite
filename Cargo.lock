@@ -2481,6 +2481,7 @@ name = "picasso-export"
 version = "0.9.0"
 dependencies = [
  "ffmpeg-next",
+ "picasso-aaf",
  "picasso-audio",
  "picasso-core",
  "picasso-decode",
