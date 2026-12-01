@@ -1,5 +1,6 @@
 use crate::Plugin;
 use std::{
+    ffi::OsString,
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -114,10 +115,36 @@ pub fn inspect(executable: &Path, binary: &Path, timeout: Duration) -> Result<Ve
     let binary = binary.canonicalize().map_err(|e| e.to_string())?;
     let scratch = scratch_directory().map_err(|e| e.to_string())?;
     let response = scratch.path().join("response.json");
+    let args = [
+        OsString::from("--ofx-worker"),
+        binary.into_os_string(),
+        response.as_os_str().to_owned(),
+    ];
+    run_worker(executable, &args, timeout, || read_response(&response))
+}
+
+pub(crate) fn read_response<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Missing worker response: {e}"))?;
+    let mut data = Vec::new();
+    file.take(MAX_RESPONSE + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_RESPONSE {
+        return Err("Worker response exceeds limit".into());
+    }
+    let result: Result<T, String> =
+        serde_json::from_slice(&data).map_err(|e| format!("Invalid worker response: {e}"))?;
+    result
+}
+
+pub(crate) fn run_worker<T>(
+    executable: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    read_response: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let mut child = Command::new(executable)
-        .arg("--ofx-worker")
-        .arg(binary)
-        .arg(&response)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -156,18 +183,7 @@ pub fn inspect(executable: &Path, binary: &Path, timeout: Duration) -> Result<Ve
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let file =
-            std::fs::File::open(response).map_err(|e| format!("Missing worker response: {e}"))?;
-        let mut data = Vec::new();
-        file.take(MAX_RESPONSE + 1)
-            .read_to_end(&mut data)
-            .map_err(|e| e.to_string())?;
-        if data.len() as u64 > MAX_RESPONSE {
-            return Err("Worker response exceeds limit".into());
-        }
-        let result: Result<Vec<Plugin>, String> =
-            serde_json::from_slice(&data).map_err(|e| format!("Invalid worker response: {e}"))?;
-        result
+        read_response()
     })();
     result.map_err(|error| with_diagnostics(error, &stdout, &stderr))
 }

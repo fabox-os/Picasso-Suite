@@ -1,4 +1,5 @@
-//! OpenFX bundle discovery and isolated binary inventory. This is not a render host.
+//! OpenFX discovery, binary inventory and isolated single-frame CPU Filter hosting.
+pub mod cpu;
 mod discovery;
 mod process;
 #[cfg(not(target_arch = "wasm32"))]
