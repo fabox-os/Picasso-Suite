@@ -2398,7 +2398,9 @@ mod interface_scale_tests {
         let binary = std::env::current_exe()?;
         app.openfx_ui.host.allow(&binary)?;
         app.epoch += 1;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+        // This headless test has no renderer to consume the texture updates.
+        output.textures_delta.clear();
         assert!(!app.openfx_ui.host.is_allowed(&binary));
         Ok(())
     }
