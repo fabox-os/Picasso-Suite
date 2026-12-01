@@ -1,4 +1,8 @@
-# OpenFX: first milestone
+# OpenFX: discovery and inventory
+
+The next milestone adds an isolated single-frame [CPU Filter host](openfx-cpu.md).
+The `--inspect` command described below still inventories binaries without
+loading effect instances; `--describe` and `--render` explicitly opt into hosting.
 
 This adds an independent `picasso-ofx` workspace crate and developer command.
 It is the first step towards the roadmap's OpenFX host, not usable timeline effects.
@@ -69,12 +73,9 @@ mapping test checks both architectures; this does not replace a macOS build.
 
 ## Following milestones
 
-1. Property and parameter suites, effect description, context/capability negotiation.
-2. A CPU Filter-context host with full-frame RGBA images and explicit unsupported
-   capability errors, tested against an original reference effect.
-3. Inspector controls, clip attachment, project serialization, preview and export
-   integration with consistent results.
-4. More contexts and formats, then optional GPU paths.
+The CPU hosting slice is documented in [openfx-cpu.md](openfx-cpu.md).
+Inspector controls, clip attachment, project serialization and preview/export
+integration remain future work, followed by more contexts/formats and GPU paths.
 
 Do not mark the roadmap's OpenFX item complete until the editor can instantiate,
 configure and render supported third-party effects in previews and exports.

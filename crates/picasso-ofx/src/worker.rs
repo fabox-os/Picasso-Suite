@@ -1,4 +1,5 @@
 //! This ABI boundary must only run in a disposable worker process.
+pub(crate) mod cpu;
 use crate::Plugin;
 use std::{
     ffi::{c_char, c_int, c_void},
