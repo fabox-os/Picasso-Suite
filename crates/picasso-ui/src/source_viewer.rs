@@ -20,7 +20,7 @@ pub(crate) struct SourceViewer {
     accum: f32,
     texture: Option<TextureHandle>,
     /// What the picture was made from: media, frame, picture generation.
-    key: Option<(MediaId, u64, u64)>,
+    key: Option<(MediaId, u64, u64, u64, u64)>,
 }
 
 impl StudioApp {
@@ -89,7 +89,13 @@ impl StudioApp {
     /// its picture away nor makes it draw again on every frame.
     pub(crate) fn source_texture(&mut self, ctx: &Context) -> Option<TextureId> {
         let media = self.source.media?;
-        let key = (media, self.source.frame, self.cache.source_generation());
+        let key = (
+            media,
+            self.source.frame,
+            self.cache.source_generation(),
+            self.session.revision(),
+            self.media_generation,
+        );
         if self.source.key == Some(key) {
             return self.source.texture.as_ref().map(TextureHandle::id);
         }
@@ -103,7 +109,7 @@ impl StudioApp {
         let frame = picasso_render::render_media_frame(
             self.project(),
             &item,
-            &self.cache.for_source_viewer(),
+            &self.cache.for_source_viewer().without_openfx_processor(),
             self.source.frame,
             w,
             h,

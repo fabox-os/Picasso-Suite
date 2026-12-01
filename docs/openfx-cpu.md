@@ -2,7 +2,8 @@
 
 This second milestone builds on the discovery/inventory PR. It adds a developer
 API and commands for describing a filter and rendering one frame in an isolated
-worker. The editor's clips, Inspector, preview and exporter are not connected yet.
+worker. The experimental editor integration is documented separately in
+[openfx-editor.md](openfx-editor.md).
 The OpenFX roadmap item remains incomplete.
 
 ## Supported contract

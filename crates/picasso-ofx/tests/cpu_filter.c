@@ -137,6 +137,9 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle args) 
         for (int c = 0; c < 4; ++c) {
             double v = pixel[c];
             if (enabled && c < 3 && (channels == 0 || c == 0)) v = pixel[c] * (1 - mix) + (255 - pixel[c]) * mix + offset;
+            #ifdef PICASSO_EDITOR_REFERENCE
+            if (c == 0) v = y * 80 + fmod(time, 16); /* Spatial/time markers expose row-flip and split-phase errors. */
+            #endif
             target[c] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : (int)(v + .5));
         }
     }

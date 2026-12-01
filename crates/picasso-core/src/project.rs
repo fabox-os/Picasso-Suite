@@ -9,7 +9,8 @@ use crate::time::Fps;
 use picasso_color::{ColorGrade, NodeMode};
 
 /// The newest project file version this build writes and reads.
-pub const FILE_VERSION: u32 = 1;
+// Version 2 preserves native effects; older readers must not silently omit them.
+pub const FILE_VERSION: u32 = 2;
 /// A project file bigger than this is refused before it is parsed.
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 /// Positions and lengths are kept below this, so adding two of them cannot overflow.
@@ -174,9 +175,10 @@ impl TextStyle {
         self.tracking = self.tracking.clamp(-300, 1000);
         self.line_spacing = self.line_spacing.clamp(50, 400);
         self.opacity = self.opacity.min(100);
-        self.animation_ms = self
-            .animation_ms
-            .clamp(*crate::title_animation::ANIMATION_MS.start(), *crate::title_animation::ANIMATION_MS.end());
+        self.animation_ms = self.animation_ms.clamp(
+            *crate::title_animation::ANIMATION_MS.start(),
+            *crate::title_animation::ANIMATION_MS.end(),
+        );
         self
     }
 }
@@ -562,6 +564,9 @@ pub struct Clip {
     /// Video effects, applied in order after the grade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<picasso_color::Effect>,
+    /// Native OpenFX filters, after built-in effects and before transforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openfx: Vec<crate::OpenFxEffect>,
     /// Stabilization: whether it is on, how it is modeled and the measured frame transforms.
     #[serde(default)]
     pub stabilization: crate::StabilizationSettings,
@@ -1441,6 +1446,7 @@ impl Project {
                     color: None,
                     keyframes: Vec::new(),
                     effects: Vec::new(),
+                    openfx: Vec::new(),
                     stabilization: crate::StabilizationSettings::default(),
                     tracking_data: Vec::new(),
                     voice_dip: None,
@@ -1619,7 +1625,21 @@ impl Project {
 
     /// Writes the project as pretty JSON.
     pub fn to_json(&self) -> Result<String, EditError> {
+        if self.version < 2 && self.has_openfx_settings() {
+            let mut upgraded = self.clone();
+            upgraded.version = 2;
+            return serde_json::to_string_pretty(&upgraded)
+                .map_err(|e| EditError::BadFile(e.to_string()));
+        }
         serde_json::to_string_pretty(self).map_err(|e| EditError::BadFile(e.to_string()))
+    }
+
+    fn has_openfx_settings(&self) -> bool {
+        self.tracks
+            .iter()
+            .chain(self.timelines.iter().flat_map(|t| t.tracks.iter()))
+            .flat_map(|t| &t.clips)
+            .any(|c| !c.openfx.is_empty())
     }
 
     /// Reads and checks a project. Numbers that cannot be right are repaired where that is safe
@@ -1636,6 +1656,9 @@ impl Project {
                 "version {} is not supported",
                 p.version
             )));
+        }
+        if p.has_openfx_settings() {
+            p.version = FILE_VERSION;
         }
         for clip in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
             clip.opacity = if clip.opacity.is_finite() {

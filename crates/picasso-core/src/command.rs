@@ -266,6 +266,10 @@ pub enum Command {
         index: usize,
     },
     /// Replaces the entire effects list of a clip (used by presets).
+    SetOpenFxEffects {
+        clip: ClipId,
+        effects: Vec<crate::OpenFxEffect>,
+    },
     SetEffects {
         clip: ClipId,
         effects: Vec<crate::Effect>,
@@ -338,6 +342,8 @@ pub enum Command {
         sound: bool,
         #[serde(default)]
         nodes: Vec<ColorGrade>,
+        #[serde(default)]
+        openfx: Vec<crate::OpenFxEffect>,
         #[serde(default)]
         reverse: bool,
         #[serde(default)]
@@ -575,6 +581,7 @@ impl Command {
             Self::SetEffect { .. } => "clip.set_effect",
             Self::RemoveEffect { .. } => "clip.remove_effect",
             Self::SetEffects { .. } => "clip.set_effects",
+            Self::SetOpenFxEffects { .. } => "clip.set_openfx",
             Self::ClearKeyframes { .. } => "clip.clear_keyframes",
             Self::SetStabilization { .. } => "clip.set_stabilization",
             Self::SetTrackingData { .. } => "clip.set_tracking_data",
@@ -671,6 +678,7 @@ impl Command {
             Self::SetEffect { .. } => "Change effect",
             Self::RemoveEffect { .. } => "Remove effect",
             Self::SetEffects { .. } => "Replace effects",
+            Self::SetOpenFxEffects { .. } => "Change OpenFX filters",
             Self::ClearKeyframes { .. } => "Clear keyframes",
             Self::SetStabilization { .. } => "Stabilize clip",
             Self::SetTrackingData { .. } => "Track clip",
@@ -1289,6 +1297,7 @@ impl Command {
                 c.grade = ColorGrade::default();
                 c.nodes.clear();
                 c.effects.clear();
+                c.openfx.clear();
                 c.keyframes.clear();
                 c.transform = crate::Transform::default();
                 Ok(Outcome::Clip(clip))
@@ -1518,6 +1527,17 @@ impl Command {
                 effects.remove(index);
                 Ok(Outcome::Clip(clip))
             }
+            Self::SetOpenFxEffects { clip, effects } => {
+                let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if effects.len() > crate::MAX_OPENFX_EFFECTS || effects.iter().any(|e| !e.valid()) {
+                    return Err(EditError::Invalid("invalid OpenFX filter settings"));
+                }
+                if !effects.is_empty() {
+                    p.version = crate::project::FILE_VERSION;
+                }
+                p.tracks[ti].clips[ci].openfx = effects;
+                Ok(Outcome::Clip(clip))
+            }
             Self::SetEffects { clip, effects } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
                 if effects.len() > crate::MAX_EFFECTS {
@@ -1543,7 +1563,10 @@ impl Command {
                 c.stabilization = stabilization.sanitized();
                 Ok(Outcome::Clip(clip))
             }
-            Self::SetTrackingData { clip, tracking_data } => {
+            Self::SetTrackingData {
+                clip,
+                tracking_data,
+            } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
                 let c = &mut p.tracks[ti].clips[ci];
                 c.tracking_data = tracking_data.into_iter().map(crate::TrackData::sanitized).collect();
@@ -1618,9 +1641,13 @@ impl Command {
                 blend,
                 sound,
                 nodes,
+                openfx,
                 reverse,
                 freeze,
             } => {
+                if openfx.len() > crate::MAX_OPENFX_EFFECTS || openfx.iter().any(|e| !e.valid()) {
+                    return Err(EditError::Invalid("invalid OpenFX filter settings"));
+                }
                 if !opacity.is_finite() {
                     return Err(EditError::Invalid("the opacity"));
                 }
@@ -1660,6 +1687,9 @@ impl Command {
                         },
                     );
                 }
+                if !openfx.is_empty() {
+                    p.version = crate::project::FILE_VERSION;
+                }
                 let id = ClipId(p.fresh_id());
                 let clip = Clip {
                     id,
@@ -1689,6 +1719,7 @@ impl Command {
                     color: None,
                     keyframes: Vec::new(),
                     effects: Vec::new(),
+                    openfx,
                     stabilization: crate::StabilizationSettings::default(),
                     tracking_data: Vec::new(),
                     voice_dip: None,
@@ -1933,11 +1964,7 @@ fn linked_move(
         // Copy the values needed before the mutable borrow of AddTrack.
         let (partner_kind, partner_kind_index, clip_start) = {
             let (t, c) = q.clip(id).ok_or(EditError::NoSuchClip)?;
-            (
-                t.kind,
-                same_kind_index(&q, t.id).unwrap_or(0),
-                c.start,
-            )
+            (t.kind, same_kind_index(&q, t.id).unwrap_or(0), c.start)
         };
         let target_kind_index = (partner_kind_index as i64 + delta).max(0) as usize;
         let mut target_track = track_at_kind_index(&q, partner_kind, target_kind_index);
@@ -2100,6 +2127,7 @@ fn plain_clip(id: ClipId, media: MediaId, name: String, start: u64, duration: u6
         color: None,
         keyframes: Vec::new(),
         effects: Vec::new(),
+        openfx: Vec::new(),
         stabilization: crate::StabilizationSettings::default(),
         tracking_data: Vec::new(),
         voice_dip: None,
@@ -2196,6 +2224,7 @@ fn new_clip(
         color: None,
         keyframes: Vec::new(),
         effects: Vec::new(),
+        openfx: Vec::new(),
         stabilization: crate::StabilizationSettings::default(),
         tracking_data: Vec::new(),
         voice_dip: None,
@@ -3053,7 +3082,9 @@ fn place_clips(p: &mut Project, starts: &[(ClipId, u64)]) -> Result<Outcome, Edi
     ids.sort_by_key(|c| c.0);
     ids.dedup();
     if ids.len() < 2 || ids.len() != starts.len() {
-        return Err(EditError::Invalid("placing needs two clips or more, each once"));
+        return Err(EditError::Invalid(
+            "placing needs two clips or more, each once",
+        ));
     }
     for id in &ids {
         editable(p, *id)?;
@@ -4142,6 +4173,7 @@ mod tests {
                 blend: BlendMode::Normal,
                 sound: true,
                 nodes: Vec::new(),
+                openfx: Vec::new(),
                 reverse: false,
                 freeze: false,
             },
@@ -4220,6 +4252,7 @@ mod tests {
             blend: BlendMode::Normal,
             sound: true,
             nodes: Vec::new(),
+            openfx: Vec::new(),
             reverse: false,
             freeze: false,
         }
@@ -4268,6 +4301,7 @@ mod tests {
             blend: BlendMode::Normal,
             sound: true,
             nodes: Vec::new(),
+            openfx: Vec::new(),
             reverse: false,
             freeze: false,
         };
@@ -6075,12 +6109,12 @@ mod tests {
         // One undo restores both clips to V1/A1 and removes A2.
         assert!(session.undo());
         let p = session.project();
+        assert_eq!(p.clip(picture).unwrap().0.id, v1, "picture back on V1");
         assert_eq!(
-            p.clip(picture).unwrap().0.id,
-            v1,
-            "picture back on V1"
+            p.clip(picture).unwrap().1.start,
+            0,
+            "picture at original start"
         );
-        assert_eq!(p.clip(picture).unwrap().1.start, 0, "picture at original start");
         let a1_idx = p
             .tracks
             .iter()

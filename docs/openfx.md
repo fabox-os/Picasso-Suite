@@ -74,8 +74,9 @@ mapping test checks both architectures; this does not replace a macOS build.
 ## Following milestones
 
 The CPU hosting slice is documented in [openfx-cpu.md](openfx-cpu.md).
-Inspector controls, clip attachment, project serialization and preview/export
-integration remain future work, followed by more contexts/formats and GPU paths.
+Experimental clip/Inspector and preview/export integration is documented in
+[openfx-editor.md](openfx-editor.md). More contexts/formats, GPU paths and
+performance/compatibility work remain.
 
 Do not mark the roadmap's OpenFX item complete until the editor can instantiate,
 configure and render supported third-party effects in previews and exports.

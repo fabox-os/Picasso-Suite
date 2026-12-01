@@ -127,6 +127,7 @@ pub struct MediaCache {
     /// or removing one copies the map only while another copy still holds it.
     images: Arc<HashMap<MediaId, Arc<Decoded>>>,
     video: Option<Arc<dyn FrameSource>>,
+    openfx: Option<Arc<dyn crate::OpenFxProcessor>>,
     /// Decodes the media pool's thumbnails apart from `video`, whose one request per video the
     /// viewer replaces many times a second: a thumbnail's first frame would never be decoded.
     thumbnails: Option<Arc<dyn FrameSource>>,
@@ -152,12 +153,27 @@ impl MediaCache {
         Self {
             images: Arc::default(),
             video: Some(source),
+            openfx: None,
             thumbnails: None,
             source: None,
             wait_for_video: false,
             reduction: 1,
             copies: None,
         }
+    }
+
+    pub fn with_openfx_processor(mut self, processor: Arc<dyn crate::OpenFxProcessor>) -> Self {
+        self.openfx = Some(processor);
+        self
+    }
+    /// Synchronous auxiliary previews must never invoke native plugin workers.
+    /// A compound with native filters reports unavailable instead of blocking.
+    pub fn without_openfx_processor(mut self) -> Self {
+        self.openfx = None;
+        self
+    }
+    pub(crate) fn openfx_processor(&self) -> Option<&dyn crate::OpenFxProcessor> {
+        self.openfx.as_deref()
     }
 
     /// The same cache, with the source viewer's video pictures coming from `source`.

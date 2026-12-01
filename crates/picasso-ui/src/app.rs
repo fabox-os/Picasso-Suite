@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use egui::{vec2, Context, Ui};
-use picasso_decode::FrameProvider;
 use picasso_core::{ClipId, Command, MediaId, MediaSource, Outcome, Project, Session, TrackKind};
+use picasso_decode::FrameProvider;
 use picasso_render::{Decoded, MediaCache};
 
 use crate::actions::{ClipCopy, MarkerDialog, Overlays, PlayRange};
@@ -56,6 +56,8 @@ pub(crate) struct WindowTrackResult {
 pub struct StudioApp {
     pub(crate) session: Session,
     pub(crate) cache: MediaCache,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) openfx_ui: crate::openfx_ui::OpenFxUi,
     /// Plays the project's sound and measures its level.
     pub(crate) sound: crate::sound::Sound,
     /// The level of the left and right channels, for the meter.
@@ -286,9 +288,16 @@ impl StudioApp {
     }
 
     fn with_project(ctx: &Context, project: Project) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let openfx_ui = crate::openfx_ui::OpenFxUi::new(0);
+        let cache = crate::video::new_cache(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache = cache.with_openfx_processor(openfx_ui.host.clone());
         let mut app = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            openfx_ui,
             session: Session::new(project),
-            cache: crate::video::new_cache(ctx),
+            cache,
             sound: crate::sound::Sound::new(ctx),
             meter: (0.0, 0.0),
             track_meters: Vec::new(),
@@ -1552,6 +1561,8 @@ impl StudioApp {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
             self.process_inbox();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_openfx(&ctx);
             if self.probing == 0 {
                 break;
             }
@@ -2272,7 +2283,11 @@ fn track_point(
             at = tracked.position;
         }
         let (dx, dy) = ((at.x - start.x) / w, (at.y - start.y) / w);
-        matrices.push([[1.0, 0.0, dx as f32], [0.0, 1.0, dy as f32], [0.0, 0.0, 1.0]]);
+        matrices.push([
+            [1.0, 0.0, dx as f32],
+            [0.0, 1.0, dy as f32],
+            [0.0, 0.0, 1.0],
+        ]);
     }
     Ok(matrices)
 }
@@ -2297,9 +2312,8 @@ fn track_window(
     let cy = window.center[1] as f64 * h;
     let rx = (window.size[0] as f64 * w / 2.0).max(2.0);
     let ry = (window.size[1] as f64 * h / 2.0).max(2.0);
-    let corner = |u: f64, v: f64| {
-        picasso_track::Vec2::new(cx + u * cos - v * sin, cy + u * sin + v * cos)
-    };
+    let corner =
+        |u: f64, v: f64| picasso_track::Vec2::new(cx + u * cos - v * sin, cy + u * sin + v * cos);
     let quad = [
         corner(-rx, -ry),
         corner(rx, -ry),

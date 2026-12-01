@@ -17,3 +17,6 @@ pub struct Plugin {
     pub version_major: u32,
     pub version_minor: u32,
 }
+
+#[cfg(feature = "editor")]
+pub mod editor;
