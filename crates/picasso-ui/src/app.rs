@@ -185,6 +185,8 @@ pub struct StudioApp {
     /// Whether the Edit page shows the Effects Library in place of the media pool.
     pub(crate) effects_library_open: bool,
     pub(crate) effects_library: crate::effects_library::EffectsLibrary,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) asset_library: crate::asset_library::AssetLibrary,
     /// The window title last sent, so it is sent again only when it changes.
     window_title: String,
     pub(crate) show_projects: bool,
@@ -376,6 +378,8 @@ impl StudioApp {
             inspector_open: false,
             effects_library_open: false,
             effects_library: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            asset_library: Default::default(),
             window_title: String::new(),
             show_projects: false,
             manager: crate::project_manager::ProjectManager::default(),
@@ -1612,6 +1616,9 @@ impl StudioApp {
                         });
                 }
                 ui.separator();
+                if ui.button("Browse Asset Library…").clicked() {
+                    self.asset_library.show(ctx, true);
+                }
                 if ui.button("Open a .cube file...").clicked() {
                     open_file = true;
                 }
@@ -1773,6 +1780,22 @@ impl StudioApp {
                 }
                 Incoming::Folder(path) | Incoming::ExportFile(path) => self.enqueue_export(path),
                 Incoming::BinFolder(path) => self.import_folder_as_bin(&path),
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::AssetFolder(path) => self.asset_library.add_folder(path.into(), &self.ctx),
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::LibraryMedia { file, epoch } => {
+                    if epoch == self.epoch {
+                        self.import_file(file);
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::LibraryLut {
+                    lut,
+                    clip,
+                    node,
+                    epoch,
+                    revision,
+                } => self.finish_library_lut(lut, clip, node, epoch, revision),
                 Incoming::RelinkFolder(folder) => self.search_for_media(folder),
                 Incoming::Relinked {
                     found,
@@ -1938,6 +1961,8 @@ impl StudioApp {
         self.frame_ui(ui, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.lut_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.asset_library_window(&ctx);
         self.action_windows(&ctx);
         // A drag ends when the pointer is up; the next change is a new undo step.
         if !ctx.input(|i| i.pointer.any_down()) {
