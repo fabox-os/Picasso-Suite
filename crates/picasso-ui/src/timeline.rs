@@ -724,7 +724,15 @@ impl StudioApp {
                         self.playing = false;
                         self.go_to(geo.frame(p.x).max(0.0) as u64);
                     }
-                    Hit::Clip { clip, .. } => self.select_only(clip),
+                    Hit::Clip { clip, .. } => {
+                        if mode == Mode::Edit && self.extra.blade_mode {
+                            let frame = geo.frame(p.x).round().max(0.0) as i64;
+                            let at = self.snap_target(&view, &geo, frame, clip).unwrap_or(frame);
+                            self.blade_cut(clip, at.max(0) as u64);
+                        } else {
+                            self.select_only(clip);
+                        }
+                    }
                     Hit::Empty => {
                         if mode != Mode::Overview {
                             self.clear_selection();
@@ -751,6 +759,9 @@ impl StudioApp {
             Drag::None => {
                 if let Some(p) = hover {
                     match self.hit(&geo, p, mode) {
+                        Hit::Clip { .. } if mode == Mode::Edit && self.extra.blade_mode => {
+                            ctx.set_cursor_icon(CursorIcon::Crosshair);
+                        }
                         Hit::Clip {
                             part: Part::Body, ..
                         } => ctx.set_cursor_icon(CursorIcon::Grab),
@@ -1000,6 +1011,10 @@ impl StudioApp {
                 Drag::Scrub { scroll: geo.scroll }
             }
             Hit::Clip { clip, track, part } => {
+                // Blade is a click tool. A drag must not move or trim the clip.
+                if mode == Mode::Edit && self.extra.blade_mode {
+                    return Drag::None;
+                }
                 self.select_only(clip);
                 let Some((t, c)) = self.project().clip(clip) else {
                     return Drag::None;
@@ -2792,6 +2807,21 @@ mod drop_tests {
             audio_h: 30.0,
             vscroll: 0.0,
         }
+    }
+
+    #[test]
+    fn blade_never_turns_an_edit_drag_into_a_move_or_trim() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.load_demo();
+        let clip = &app.project().tracks[0].clips[0];
+        let geo = cut_detail();
+        let point = pos2(geo.x((clip.start + clip.duration / 2) as f32), 550.0);
+        app.do_act(&ctx, crate::menu::Act::BladeMode);
+        assert!(matches!(app.begin_drag(&geo, point, Mode::Edit, false), Drag::None));
+        assert!(matches!(app.begin_drag(&geo, point, Mode::Detail, false), Drag::Move { .. }));
+        app.do_act(&ctx, crate::menu::Act::SelectionMode);
+        assert!(matches!(app.begin_drag(&geo, point, Mode::Edit, false), Drag::Move { .. }));
     }
 
     #[test]

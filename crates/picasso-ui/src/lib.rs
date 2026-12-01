@@ -17,6 +17,7 @@ mod deliver;
 mod deliver_clips;
 mod deliver_form;
 mod edit_page;
+mod edit_tools;
 mod effects;
 mod effects_library;
 mod decibel;
