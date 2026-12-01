@@ -201,7 +201,10 @@ fn scan_bounded(roots: &[PathBuf], max_assets: usize, max_entries: usize) -> Cat
                     let relative = path
                         .strip_prefix(root.parent().unwrap_or(&root))
                         .unwrap_or(&path);
-                    if let Some(kind) = classify(relative) {
+                    // Classify from the folders inside the root, so a pack's own name
+                    // (e.g. "Overlays Pack") does not recategorise every video in it.
+                    let inside = path.strip_prefix(&root).unwrap_or(&path);
+                    if let Some(kind) = classify(inside) {
                         let relative = relative.to_string_lossy().into_owned();
                         out.assets.push(Asset {
                             bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
@@ -288,6 +291,22 @@ mod tests {
         assert!(light.matches(Some(Kind::Overlay), "overlays light"));
         assert!(!light.matches(Some(Kind::Sound), "light"));
         assert!(!light.matches(None, "missing"));
+    }
+
+    #[test]
+    fn root_folder_name_does_not_change_categories() {
+        let f = Fixture::new();
+        let pack = f.0.join("Overlays Pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("Loose.mp4"), b"fixture").unwrap();
+        std::fs::create_dir_all(pack.join("Transitions")).unwrap();
+        std::fs::write(pack.join("Transitions/Rush.mp4"), b"fixture").unwrap();
+        let c = scan(&[pack.clone()]);
+        let kind_of = |name: &str| c.assets.iter().find(|a| a.name() == name).unwrap().kind;
+        assert_eq!(kind_of("Loose.mp4"), Kind::Video);
+        assert_eq!(kind_of("Rush.mp4"), Kind::Transition);
+        // The pack name stays searchable.
+        assert!(c.assets.iter().all(|a| a.matches(None, "overlays")));
     }
 
     #[test]

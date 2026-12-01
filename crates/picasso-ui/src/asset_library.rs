@@ -541,8 +541,10 @@ impl AssetLibrary {
 impl StudioApp {
     pub(crate) fn asset_library_window(&mut self, ctx: &Context) {
         let can_apply = self.target_clip().is_some();
+        // Pause the timeline once, when an audition starts, not on every frame after.
+        let was_auditioning = self.asset_library.audition_end.is_some();
         let action = self.asset_library.ui(ctx, can_apply);
-        if self.asset_library.audition_end.is_some() {
+        if !was_auditioning && self.asset_library.audition_end.is_some() {
             self.playing = false;
         }
         match action {
