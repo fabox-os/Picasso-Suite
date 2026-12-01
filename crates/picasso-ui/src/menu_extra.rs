@@ -31,6 +31,8 @@ pub(crate) struct Extra {
     pub media_management: bool,
     /// Trim mode: dragging a clip slips it, dragging an edge ripples the track.
     pub trim_mode: bool,
+    /// Blade mode: click a clip on the Edit timeline to cut at the pointer.
+    pub blade_mode: bool,
     /// Dynamic trim: the chosen edit follows the playhead when playback stops or a scrub ends.
     pub dynamic_trim: bool,
     /// The edit (left clip, right clip) dynamic trim moves.

@@ -1075,7 +1075,8 @@ impl StudioApp {
             Act::DynamicTrim => Some(self.extra.dynamic_trim),
             Act::LoopTrim => Some(self.extra.loop_trim),
             Act::AsymmetricTrim => Some(self.extra.asymmetric),
-            Act::SelectionMode => Some(!self.extra.trim_mode),
+            Act::SelectionMode => Some(!self.extra.trim_mode && !self.extra.blade_mode),
+            Act::BladeMode => Some(self.extra.blade_mode),
             Act::SelectionFollowsPlayhead => Some(self.extra.selection_follows),
             Act::TimecodeWindow => Some(self.extra.timecode_window),
             Act::ShowInspector => Some(self.inspector_open),
@@ -1675,10 +1676,19 @@ impl StudioApp {
                 None => self.fail("select a clip first"),
             },
             Act::TrimMode => {
+                self.extra.blade_mode = false;
                 self.extra.trim_mode = true;
                 self.info("Trim mode: drag a clip to slip it, an edge to ripple the track");
             }
-            Act::SelectionMode => self.extra.trim_mode = false,
+            Act::SelectionMode => {
+                self.extra.trim_mode = false;
+                self.extra.blade_mode = false;
+            }
+            Act::BladeMode => {
+                self.extra.trim_mode = false;
+                self.extra.blade_mode = true;
+                self.info("Blade mode: click a clip to cut it; choose Select to move clips");
+            }
             Act::DynamicTrim => self.toggle_dynamic_trim(),
             Act::LoopTrim => {
                 self.extra.loop_trim = !self.extra.loop_trim;
