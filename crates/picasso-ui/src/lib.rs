@@ -6,6 +6,10 @@
 
 mod actions;
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod asset_catalog;
+#[cfg(not(target_arch = "wasm32"))]
+mod asset_library;
 mod autosave;
 mod capture;
 mod chrome;

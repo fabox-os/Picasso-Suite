@@ -136,6 +136,9 @@ pub struct StudioApp {
     pub(crate) scopes_visible: bool,
     pub(crate) marker_dialog: Option<MarkerDialog>,
     pub(crate) show_about: bool,
+    /// Keep the desktop LUT browser open between frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) show_luts: bool,
     /// The credits line under About, which shift-clicking the version number opens.
     pub(crate) show_credits: bool,
     /// Help > Check for Updates.
@@ -182,6 +185,8 @@ pub struct StudioApp {
     /// Whether the Edit page shows the Effects Library in place of the media pool.
     pub(crate) effects_library_open: bool,
     pub(crate) effects_library: crate::effects_library::EffectsLibrary,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) asset_library: crate::asset_library::AssetLibrary,
     /// The window title last sent, so it is sent again only when it changes.
     window_title: String,
     pub(crate) show_projects: bool,
@@ -327,6 +332,8 @@ impl StudioApp {
             scopes_visible: true,
             marker_dialog: None,
             show_about: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            show_luts: false,
             show_credits: false,
             #[cfg(not(target_arch = "wasm32"))]
             updater: crate::update::Updater::default(),
@@ -371,6 +378,8 @@ impl StudioApp {
             inspector_open: false,
             effects_library_open: false,
             effects_library: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            asset_library: Default::default(),
             window_title: String::new(),
             show_projects: false,
             manager: crate::project_manager::ProjectManager::default(),
@@ -1567,54 +1576,68 @@ impl StudioApp {
     pub(crate) fn lut_dialog(&mut self, ctx: &Context) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut open = true;
-            let mut open_file = false;
-            let mut chosen_lut = None;
-            egui::Window::new("LUTs")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(300.0)
-                .show(ctx, |ui| {
-                    ui.label("Apply a look-up table to the clip being graded.");
-                    let installed = crate::effect_bundle::library().luts;
-                    if installed.is_empty() {
-                        ui.label("No LUT is installed yet.");
-                    } else {
-                        ui.label("Installed LUTs:");
-                        egui::ScrollArea::vertical()
-                            .id_salt("installed_luts")
-                            .max_height(200.0)
-                            .show(ui, |ui| {
-                                for name in &installed {
-                                    if ui.button(name).clicked() {
-                                        chosen_lut = Some(name.clone());
-                                    }
-                                }
-                            });
-                    }
-                    ui.separator();
-                    if ui.button("Open a .cube file...").clicked() {
-                        open_file = true;
-                    }
-                });
-            if let Some(name) = chosen_lut.take() {
-                if let Some(id) = self.target_clip() {
-                    if let Some(lut) = crate::effect_bundle::load_lut(&name) {
-                        self.apply_lut_table(id, lut);
-                    } else {
-                        self.fail(format!("{name}: the LUT could not be read"));
-                    }
-                } else {
-                    self.fail(format!("{name}: select a clip to put the LUT on"));
-                }
-            }
-            if open_file {
-                platform::pick_lut(self.inbox.clone(), ctx.clone());
-            }
+            self.show_luts = true;
+            ctx.request_repaint();
         }
         #[cfg(target_arch = "wasm32")]
         platform::pick_lut(self.inbox.clone(), ctx.clone());
+    }
+
+    /// Draw the LUT browser every frame until its close button is pressed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lut_window(&mut self, ctx: &Context) {
+        if !self.show_luts {
+            return;
+        }
+        let mut open = self.show_luts;
+        let mut open_file = false;
+        let mut chosen_lut = None;
+        egui::Window::new("LUTs")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.label("Apply a look-up table to the clip being graded.");
+                let installed = crate::effect_bundle::library().luts;
+                if installed.is_empty() {
+                    ui.label("No LUT is installed yet.");
+                } else {
+                    ui.label("Installed LUTs:");
+                    egui::ScrollArea::vertical()
+                        .id_salt("installed_luts")
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            for name in &installed {
+                                if ui.button(name).clicked() {
+                                    chosen_lut = Some(name.clone());
+                                }
+                            }
+                        });
+                }
+                ui.separator();
+                if ui.button("Browse Asset Library…").clicked() {
+                    self.asset_library.show(ctx, true);
+                }
+                if ui.button("Open a .cube file...").clicked() {
+                    open_file = true;
+                }
+            });
+        self.show_luts = open;
+        if let Some(name) = chosen_lut.take() {
+            if let Some(id) = self.target_clip() {
+                if let Some(lut) = crate::effect_bundle::load_lut(&name) {
+                    self.apply_lut_table(id, lut);
+                } else {
+                    self.fail(format!("{name}: the LUT could not be read"));
+                }
+            } else {
+                self.fail(format!("{name}: select a clip to put the LUT on"));
+            }
+        }
+        if open_file {
+            platform::pick_lut(self.inbox.clone(), ctx.clone());
+        }
     }
 
     /// File > Import > Effect Bundle...: lets the user pick a `.picef` to install.
@@ -1757,6 +1780,22 @@ impl StudioApp {
                 }
                 Incoming::Folder(path) | Incoming::ExportFile(path) => self.enqueue_export(path),
                 Incoming::BinFolder(path) => self.import_folder_as_bin(&path),
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::AssetFolder(path) => self.asset_library.add_folder(path.into(), &self.ctx),
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::LibraryMedia { file, epoch } => {
+                    if epoch == self.epoch {
+                        self.import_file(file);
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Incoming::LibraryLut {
+                    lut,
+                    clip,
+                    node,
+                    epoch,
+                    revision,
+                } => self.finish_library_lut(lut, clip, node, epoch, revision),
                 Incoming::RelinkFolder(folder) => self.search_for_media(folder),
                 Incoming::Relinked {
                     found,
@@ -1920,6 +1959,10 @@ impl StudioApp {
         }
 
         self.frame_ui(ui, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.lut_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.asset_library_window(&ctx);
         self.action_windows(&ctx);
         // A drag ends when the pointer is up; the next change is a new undo step.
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -2409,3 +2452,4 @@ mod interface_scale_tests {
         assert_eq!(side_margin(DESIGN_WIDTH + 400.0), 200.0);
     }
 }
+

@@ -43,6 +43,21 @@ pub(crate) enum Incoming {
     ExportFile(String),
     /// A folder to import as a bin was chosen (desktop only).
     BinFolder(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    AssetFolder(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    LibraryMedia {
+        file: ImportedFile,
+        epoch: u64,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    LibraryLut {
+        lut: picasso_color::Lut,
+        clip: picasso_core::ClipId,
+        node: usize,
+        epoch: u64,
+        revision: u64,
+    },
     /// A folder to look in for media whose files moved was chosen (desktop only).
     RelinkFolder(String),
     /// The media found in that folder, read in the background (desktop only).
@@ -467,6 +482,23 @@ pub(crate) fn pick_bin_folder(inbox: Inbox, ctx: egui::Context) {
             inbox.push(
                 &ctx,
                 Incoming::BinFolder(handle.path().to_string_lossy().into_owned()),
+            );
+        }
+    });
+}
+
+/// Chooses a linked asset-library root; scanning runs on its own worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pick_asset_folder(inbox: Inbox, ctx: egui::Context) {
+    spawn(async move {
+        if let Some(handle) = rfd::AsyncFileDialog::new()
+            .set_title("Add asset library folder")
+            .pick_folder()
+            .await
+        {
+            inbox.push(
+                &ctx,
+                Incoming::AssetFolder(handle.path().to_string_lossy().into_owned()),
             );
         }
     });

@@ -10,6 +10,28 @@ fn app() -> StudioApp {
     app
 }
 
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn library_lut_keeps_its_original_clip_and_ignores_stale_projects() {
+    let mut app = app();
+    let first = app.project().tracks[0].clips[0].id;
+    let second = app.project().tracks[0].clips[1].id;
+    let lut =
+        picasso_color::Lut::parse_cube("LUT_1D_SIZE 2\n1 1 1\n0 0 0\n", "Invert").unwrap();
+    let epoch = app.epoch;
+    let revision = app.session.revision();
+    app.selection = Some(second);
+    app.finish_library_lut(lut.clone(), first, 0, epoch, revision);
+    assert!(app.project().clip(first).unwrap().1.grade.lut.is_some());
+    assert!(app.project().clip(second).unwrap().1.grade.lut.is_none());
+    assert!(app.session.undo());
+    let revision = app.session.revision();
+    app.finish_library_lut(lut.clone(), first, 0, epoch.wrapping_add(1), revision);
+    assert!(app.project().clip(first).unwrap().1.grade.lut.is_none());
+    app.finish_library_lut(lut, first, 0, epoch, revision.wrapping_add(1));
+    assert!(app.project().clip(first).unwrap().1.grade.lut.is_none());
+}
+
 fn starts(app: &StudioApp) -> Vec<(u64, u64)> {
     app.project().tracks[0]
         .clips
