@@ -3,10 +3,69 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+
+const MAX_DIAGNOSTICS: usize = 8 * 1024;
+
+struct Capture {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    finished: mpsc::Receiver<()>,
+}
+impl Capture {
+    fn start(mut reader: impl Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let output = bytes.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if let Ok(mut bytes) = output.lock() {
+                            let keep = count.min(MAX_DIAGNOSTICS.saturating_sub(bytes.len()));
+                            bytes.extend_from_slice(&chunk[..keep]);
+                        }
+                        // Continue draining after the cap: noisy plugins must not
+                        // block on full pipes or force unbounded memory/disk growth.
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let _ = done.send(());
+        });
+        Self { bytes, finished }
+    }
+    fn text(&self) -> String {
+        // A plugin can spawn a descendant that inherits the pipe. Never wait
+        // indefinitely for EOF after the direct worker has exited or been killed.
+        let _ = self.finished.recv_timeout(Duration::from_millis(100));
+        match self.bytes.lock() {
+            Ok(bytes) => {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                if bytes.len() == MAX_DIAGNOSTICS {
+                    text.push_str("\n[diagnostics capped]");
+                }
+                text
+            }
+            Err(_) => String::new(),
+        }
+    }
+}
+fn with_diagnostics(error: String, stdout: &Capture, stderr: &Capture) -> String {
+    let mut message = error;
+    for (name, text) in [("stderr", stderr.text()), ("stdout", stdout.text())] {
+        if !text.trim().is_empty() {
+            message.push_str(&format!("\nWorker {name}:\n{text}"));
+        }
+    }
+    message
+}
 
 pub(crate) struct Scratch(PathBuf);
 impl Scratch {
@@ -60,45 +119,57 @@ pub fn inspect(executable: &Path, binary: &Path, timeout: Duration) -> Result<Ve
         .arg(binary)
         .arg(&response)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not start OpenFX worker: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Missing OpenFX worker diagnostic pipes".into());
+    };
+    let stdout = Capture::start(stdout);
+    let stderr = Capture::start(stderr);
     let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(format!("OpenFX worker failed: {status}"));
+    let result = (|| {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return Err(format!("OpenFX worker failed: {status}"));
+                    }
+                    break;
                 }
-                break;
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.to_string());
+                }
             }
-            Ok(None) => {}
-            Err(error) => {
+            if start.elapsed() >= timeout {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error.to_string());
+                return Err("OpenFX worker timed out".into());
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("OpenFX worker timed out".into());
+        let file =
+            std::fs::File::open(response).map_err(|e| format!("Missing worker response: {e}"))?;
+        let mut data = Vec::new();
+        file.take(MAX_RESPONSE + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| e.to_string())?;
+        if data.len() as u64 > MAX_RESPONSE {
+            return Err("Worker response exceeds limit".into());
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let file =
-        std::fs::File::open(response).map_err(|e| format!("Missing worker response: {e}"))?;
-    let mut data = Vec::new();
-    file.take(MAX_RESPONSE + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
-    if data.len() as u64 > MAX_RESPONSE {
-        return Err("Worker response exceeds limit".into());
-    }
-    let result: Result<Vec<Plugin>, String> =
-        serde_json::from_slice(&data).map_err(|e| format!("Invalid worker response: {e}"))?;
-    result
+        let result: Result<Vec<Plugin>, String> =
+            serde_json::from_slice(&data).map_err(|e| format!("Invalid worker response: {e}"))?;
+        result
+    })();
+    result.map_err(|error| with_diagnostics(error, &stdout, &stderr))
 }
 
 /// Only call in a disposable subprocess, before GUI, audio or GPU initialization.

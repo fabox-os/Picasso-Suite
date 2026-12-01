@@ -27,7 +27,13 @@ pub fn standard_roots() -> Vec<PathBuf> {
 }
 
 fn architecture_directory() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    architecture_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+// OpenFX packaging: https://openfx.readthedocs.io/en/latest/Reference/ofxPackaging.html
+// Since OFX 1.5, macOS uses MacOS for both Intel and Apple Silicon binaries.
+fn architecture_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
         ("linux", "x86_64") => Some("Linux-x86-64"),
         ("linux", "x86") => Some("Linux-x86"),
         ("macos", "x86_64" | "aarch64") => Some("MacOS"),
@@ -60,7 +66,13 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                 continue;
             }
         };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if metadata.file_type().is_symlink() {
+            result
+                .warnings
+                .push(format!("Skipped symlink: {}", path.display()));
+            continue;
+        }
+        if !metadata.is_dir() {
             continue;
         }
         let canonical = match path.canonicalize() {
@@ -90,6 +102,12 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                         match entry {
                             Ok(entry) => {
                                 let file = entry.path();
+                                if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                                    result
+                                        .warnings
+                                        .push(format!("Skipped symlink: {}", file.display()));
+                                    continue;
+                                }
                                 if file.extension().is_some_and(|ext| ext == "ofx")
                                     && entry.file_type().is_ok_and(|t| t.is_file())
                                 {
@@ -145,6 +163,12 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
 mod tests {
     use super::*;
     #[test]
+    fn macos_uses_the_specified_universal_bundle_directory() {
+        assert_eq!(architecture_for("macos", "x86_64"), Some("MacOS"));
+        assert_eq!(architecture_for("macos", "aarch64"), Some("MacOS"));
+    }
+
+    #[test]
     fn discovers_bundles_once_and_skips_other_architectures(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = crate::process::scratch_directory()?;
@@ -166,7 +190,14 @@ mod tests {
     fn skips_symlink_cycles_and_binaries() -> Result<(), Box<dyn std::error::Error>> {
         let root = crate::process::scratch_directory()?;
         std::os::unix::fs::symlink(root.path(), root.path().join("cycle"))?;
-        assert!(discover(&[root.path().into()]).binaries.is_empty());
+        let found = discover(&[root.path().into()]);
+        assert!(found.binaries.is_empty());
+        assert!(found
+            .warnings
+            .iter()
+            .any(|w| w.contains("Skipped symlink") && w.contains("cycle")));
+        let linked_root = discover(&[root.path().join("cycle")]);
+        assert_eq!(linked_root.warnings.len(), 1);
         Ok(())
     }
 }

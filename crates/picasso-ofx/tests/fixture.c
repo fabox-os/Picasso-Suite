@@ -1,6 +1,7 @@
 /* Original test fixture; no third-party plugin assets. */
 #include "ofxCore.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 static int host_set = 0;
 OfxStatus OfxSetHost(const OfxHost *host) {
@@ -18,7 +19,19 @@ static OfxPlugin plugin = { "OfxImageEffectPluginAPI", 1, "org.picasso.test", 2,
 int OfxGetNumberOfPlugins(void) {
     const char *mode = getenv("PICASSO_OFX_FIXTURE");
     if (!host_set) return -1;
-    if (mode && !strcmp(mode, "crash")) abort();
+    if (mode && !strcmp(mode, "crash")) {
+        fputs("fixture: deliberate crash\n", stderr);
+        fflush(stderr);
+        abort();
+    }
+    if (mode && !strcmp(mode, "noisy")) {
+        for (int i = 0; i < 100000; ++i) {
+            fputs("fixture stdout diagnostic\n", stdout);
+            fputs("fixture stderr diagnostic\n", stderr);
+        }
+        fflush(stdout); fflush(stderr);
+        return 1025;
+    }
     if (mode && !strcmp(mode, "hang")) for (;;) {}
     if (mode && !strcmp(mode, "count")) return 1025;
     return 1;

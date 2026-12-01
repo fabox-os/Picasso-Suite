@@ -1,7 +1,7 @@
 //! This ABI boundary must only run in a disposable worker process.
 use crate::Plugin;
 use std::{
-    ffi::{c_char, c_int, c_void, CStr},
+    ffi::{c_char, c_int, c_void},
     path::Path,
 };
 
@@ -29,21 +29,28 @@ unsafe fn text(pointer: *const c_char) -> Result<String, String> {
     if pointer.is_null() {
         return Err("Plugin returned a null string".into());
     }
-    // Native plugin pointers cannot be validated. Only the worker dereferences them.
-    let value = unsafe { CStr::from_ptr(pointer) }
-        .to_str()
-        .map_err(|e| e.to_string())?;
-    if value.len() > 4096 {
-        return Err("Plugin string exceeds limit".into());
+    // OFX supplies native pointers, so even a bounded read cannot prove memory is
+    // readable. Invalid pointers can crash this disposable worker. Read at most
+    // 4097 bytes rather than scanning an unbounded C string before checking length.
+    let mut bytes = Vec::new();
+    for index in 0..=4096 {
+        let byte = unsafe { pointer.add(index).read() } as u8;
+        if byte == 0 {
+            return String::from_utf8(bytes).map_err(|error| error.to_string());
+        }
+        if index == 4096 {
+            return Err("Plugin string exceeds limit".into());
+        }
+        bytes.push(byte);
     }
-    Ok(value.into())
+    Err("Plugin string exceeds limit".into())
 }
 
 pub(crate) fn inventory(path: &Path) -> Result<Vec<Plugin>, String> {
     // Loading a native library may execute arbitrary initializers. Never call in the GUI.
     unsafe {
         let library = libloading::Library::new(path).map_err(|e| e.to_string())?;
-        let mut host = Host {
+        let host = Host {
             properties: std::ptr::null_mut(),
             fetch_suite: no_suites,
         };
@@ -93,7 +100,26 @@ pub(crate) fn inventory(path: &Path) -> Result<Vec<Plugin>, String> {
         }
         // The global setter may retain this pointer until library unload.
         drop(library);
-        let _ = &mut host;
         Ok(plugins)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounds_plugin_strings() -> Result<(), Box<dyn std::error::Error>> {
+        let allowed = std::ffi::CString::new(vec![b'a'; 4096])?;
+        let excessive = std::ffi::CString::new(vec![b'a'; 4097])?;
+        assert_eq!(unsafe { text(allowed.as_ptr()) }?.len(), 4096);
+        assert!(unsafe { text(excessive.as_ptr()) }.is_err());
+        Ok(())
+    }
+    #[test]
+    fn rejects_null_and_invalid_utf8_strings() -> Result<(), Box<dyn std::error::Error>> {
+        let invalid = std::ffi::CString::new(vec![0xff])?;
+        assert!(unsafe { text(std::ptr::null()) }.is_err());
+        assert!(unsafe { text(invalid.as_ptr()) }.is_err());
+        Ok(())
     }
 }

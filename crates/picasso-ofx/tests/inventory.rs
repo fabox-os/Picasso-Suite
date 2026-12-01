@@ -31,6 +31,15 @@ fn exercise(mode: &str, success: bool, expected: &str) -> Result<(), Box<dyn std
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(text.contains(expected), "{text}");
+    if mode == "crash" {
+        assert!(text.contains("fixture: deliberate crash"));
+    }
+    if mode == "noisy" {
+        assert!(text.contains("fixture stdout diagnostic"));
+        assert!(text.contains("fixture stderr diagnostic"));
+        assert!(text.contains("diagnostics capped"));
+        assert!(text.len() < 17000, "diagnostics must remain bounded");
+    }
     assert!(started.elapsed().as_secs() < 15);
     Ok(())
 }
@@ -53,4 +62,10 @@ fn rejects_unbounded_plugin_counts() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn rejects_null_descriptors() -> Result<(), Box<dyn std::error::Error>> {
     exercise("null", false, "Null descriptor")
+}
+
+#[test]
+fn captures_and_caps_both_diagnostic_streams_without_blocking(
+) -> Result<(), Box<dyn std::error::Error>> {
+    exercise("noisy", false, "Invalid plugin count")
 }

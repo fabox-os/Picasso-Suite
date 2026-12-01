@@ -12,13 +12,18 @@ The existing editor, built-in effects and render path are unchanged.
   Other architectures report an unsupported layout instead of guessing.
 - Deduplicate overlapping search roots, skip symlinks, and bound traversal
   to 16 directory levels and 100000 entries. Missing standard roots are normal.
+  Skipped symlink roots, directories, bundles and binaries produce warnings.
 - Explicitly inspect a binary in a fresh child process and return the
   identifiers, API versions and plugin versions of its exported plugins.
 - Reject unsupported APIs, missing exports, missing required callbacks,
   null descriptors and excessive plugin counts.
 - Stop and reap an unresponsive worker after five seconds. A crashed worker
   produces an error in the parent. Worker output is bounded and does not share
-  stdout with native plugin logging.
+  stdout with native plugin logging. Failure messages include up to 8 KiB each
+  from worker stderr and stdout. Both pipes are drained concurrently even after
+  the capture cap, preventing noisy plugins from blocking on full pipes.
+  After worker exit, waiting for diagnostic EOF is bounded to 100 ms per stream
+  because a plugin descendant could retain a pipe; partial diagnostics are kept.
 
 ```sh
 cargo run -p picasso-ofx -- --list
@@ -53,7 +58,14 @@ The integration fixture is original C code compiled against the vendored officia
 ABI layout and initialization order instead of mirroring Rust structs. Linux
 integration tests require GCC. Tests cover a valid descriptor, crashes, timeout,
 invalid counts and null descriptors; discovery tests cover overlapping roots,
-architecture selection and symlink cycles. Windows/macOS have not been tested.
+architecture selection and symlink cycles, bounded strings, crash diagnostics
+and heavy simultaneous stdout/stderr output. Windows/macOS have not been built
+or tested.
+
+The `Contents/MacOS` path is confirmed by the official
+[OpenFX packaging rules](https://openfx.readthedocs.io/en/latest/Reference/ofxPackaging.html),
+including the v1.5 rule for both Intel and Apple Silicon. A platform-independent
+mapping test checks both architectures; this does not replace a macOS build.
 
 ## Following milestones
 
