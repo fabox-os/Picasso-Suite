@@ -575,8 +575,16 @@ impl StudioApp {
             let galley = painter.layout_no_wrap(name.to_string(), regular(17.0 * k), DIM);
             let width = galley.size().x;
             let at = s.p(x + dx, y);
-            crate::i18n::paint_text(&painter,at, Align2::LEFT_CENTER, name, regular(17.0 * k), DIM);
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
+                at,
+                Align2::LEFT_CENTER,
+                name,
+                regular(17.0 * k),
+                DIM,
+            );
+            crate::i18n::paint_text(
+                &painter,
                 at + vec2(width + 12.0 * k, 0.0),
                 Align2::LEFT_CENTER,
                 value,
@@ -1227,6 +1235,10 @@ impl StudioApp {
     }
 
     pub(crate) fn export_frame(&mut self, ctx: &Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.queue_openfx_picture(crate::openfx_ui::PictureAction::Export) {
+            return;
+        }
         let (w, h) = (self.project().width, self.project().height);
         // What an export would read: the files themselves, unless the page was told to use the
         // optimised copies.

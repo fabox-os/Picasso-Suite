@@ -140,6 +140,16 @@ pub(crate) fn run(
             version_major: d.major,
             version_minor: d.minor,
         };
+        if request
+            .expected_identifier
+            .as_ref()
+            .is_some_and(|id| id != &plugin.identifier)
+            || request
+                .expected_version
+                .is_some_and(|version| version != [plugin.version_major, plugin.version_minor])
+        {
+            return Err("The installed OpenFX plugin identity or version differs from the saved effect; inspect and add it again".into());
+        }
         let mut metadata = vec![0u8; 256 * 1024];
         let mut error = vec![0u8; 1024];
         let status = picasso_ofx_host_run(

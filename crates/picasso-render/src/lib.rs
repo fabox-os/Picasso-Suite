@@ -10,11 +10,13 @@ mod compose;
 mod frames;
 mod generators;
 mod looks;
+mod openfx;
+pub use openfx::{OpenFxFrame, OpenFxProcessor};
 #[cfg(test)]
 mod sheets;
 mod smooth_cut;
-mod temporal;
 mod source;
+mod temporal;
 mod text;
 mod title_motion;
 mod transform;

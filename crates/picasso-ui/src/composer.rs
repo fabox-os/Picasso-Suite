@@ -213,8 +213,9 @@ mod native {
             // A picture that cannot be put together leaves the one on show.
             if let Some(done) = compose(&job) {
                 shared.lock().done = Some(done);
-                ctx.request_repaint();
             }
+            // Failed native renders can have diagnostics waiting for the UI too.
+            ctx.request_repaint();
         }
     }
 }
