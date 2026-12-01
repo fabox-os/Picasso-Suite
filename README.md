@@ -68,11 +68,11 @@ Picasso Suite is a video editor in the shape of an editing suite: bring media in
 ## Status
 
 <!-- status:start -->
-![Status: 95.45% of the menu entries work, 76.77% of the roadmap is done](docs/status.svg)
+![Status: 95.46% of the menu entries work, 76.77% of the roadmap is done](docs/status.svg)
 
 | | Done | Total | |
 |---|---|---|---|
-| Menu entries | 609 | 638 | 95.45% |
+| Menu entries | 610 | 639 | 95.46% |
 | Roadmap items* | 119 | 155 | 76.77% |
 
 Green is made, grey is not. Menu entries: every entry of every menu ([`Menu-Status.md`](Menu-Status.md)); the rest are shown disabled. \* Roadmap items ([`ROADMAP.md`](ROADMAP.md)): the to-do items are bigger than the done ones, so this share looks better than the work left. Made by `python3 scripts/status.py`.

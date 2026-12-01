@@ -9,6 +9,22 @@ use crate::{
 
 impl StudioApp {
     fn edit_tool_button(&mut self, ui: &mut Ui, ctx: &Context, label: &str, act: Act, hint: &str) {
+        // The frame translator runs after layout. Measure localized labels now,
+        // reserving the widest translation so toolbar geometry stays stable when
+        // the language changes. The theme installs every language's fallback fonts.
+        let shown = crate::i18n::translate_ui(crate::i18n::current(), label).unwrap_or(label);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let widest = crate::i18n::Language::ALL
+            .into_iter()
+            .map(|language| {
+                let text = crate::i18n::translate_ui(language, label).unwrap_or(label);
+                ui.painter()
+                    .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max);
+        let width = widest + 2.0 * ui.spacing().button_padding.x;
         let keys = menu::keys_of(act).join(" / ");
         let tooltip = if keys.is_empty() {
             hint.to_string()
@@ -18,7 +34,9 @@ impl StudioApp {
         if ui
             .add_enabled(
                 self.act_enabled(act),
-                egui::Button::new(label).selected(self.act_checked(act).unwrap_or(false)),
+                egui::Button::new(shown)
+                    .selected(self.act_checked(act).unwrap_or(false))
+                    .min_size(egui::vec2(width, 0.0)),
             )
             .on_hover_text(tooltip)
             .clicked()
@@ -279,6 +297,11 @@ mod tests {
 
     #[test]
     fn toolbar_buttons_switch_exclusive_tools() {
+        let _language = crate::i18n::CHANGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = crate::i18n::current();
+        crate::i18n::set(crate::i18n::Language::English);
         let ctx = Context::default();
         let mut app = demo(&ctx);
         let frame = |app: &mut StudioApp, events: Vec<egui::Event>, label: &str| {
@@ -332,5 +355,6 @@ mod tests {
                 1
             );
         }
+        crate::i18n::set(previous);
     }
 }
