@@ -1,0 +1,56 @@
+#![cfg(target_os = "linux")]
+use std::{path::PathBuf, process::Command};
+
+// A fresh runner process for each mode avoids changing global environment in parallel tests.
+fn exercise(mode: &str, success: bool, expected: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture = std::env::temp_dir().join(format!(
+        "picasso-ofx-test-{}-{mode}.ofx",
+        std::process::id()
+    ));
+    let status = Command::new("gcc")
+        .args(["-shared", "-fPIC", "-O0"])
+        .arg("-I")
+        .arg(root.join("vendor/include"))
+        .arg(root.join("tests/fixture.c"))
+        .arg("-o")
+        .arg(&fixture)
+        .status()?;
+    assert!(status.success(), "fixture compilation failed");
+    let started = std::time::Instant::now();
+    let result = Command::new(env!("CARGO_BIN_EXE_picasso-ofx"))
+        .arg("--inspect")
+        .arg(&fixture)
+        .env("PICASSO_OFX_FIXTURE", mode)
+        .output()?;
+    std::fs::remove_file(fixture)?;
+    assert_eq!(result.status.success(), success);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(text.contains(expected), "{text}");
+    assert!(started.elapsed().as_secs() < 15);
+    Ok(())
+}
+#[test]
+fn real_c_abi_inventory() -> Result<(), Box<dyn std::error::Error>> {
+    exercise("normal", true, "org.picasso.test")
+}
+#[test]
+fn contains_plugin_crash() -> Result<(), Box<dyn std::error::Error>> {
+    exercise("crash", false, "worker failed")
+}
+#[test]
+fn terminates_plugin_hang() -> Result<(), Box<dyn std::error::Error>> {
+    exercise("hang", false, "timed out")
+}
+#[test]
+fn rejects_unbounded_plugin_counts() -> Result<(), Box<dyn std::error::Error>> {
+    exercise("count", false, "Invalid plugin count")
+}
+#[test]
+fn rejects_null_descriptors() -> Result<(), Box<dyn std::error::Error>> {
+    exercise("null", false, "Null descriptor")
+}
