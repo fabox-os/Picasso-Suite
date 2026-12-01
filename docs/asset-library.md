@@ -19,7 +19,7 @@ Use the category buttons to narrow the results. Only visible list rows are drawn
 | Video, overlays, film textures, transition clips | A still from the middle | Import into Media Pool |
 | WAV, MP3 and other supported sound | Audition up to 15 seconds, with Stop | Import into Media Pool |
 | PNG/JPEG | Image | Import into Media Pool |
-| DRFX and SETTING | Compatibility explanation | Catalogue only; Fusion rendering is not implemented |
+| DRFX and SETTING | Compatibility explanation | Catalogue only; effect rendering is not implemented |
 | ZIP | Extraction instructions | Catalogue only; extract the pack and add its folder |
 
 After import, use the existing Media Pool/timeline workflow. This first version
