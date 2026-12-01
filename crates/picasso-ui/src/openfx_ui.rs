@@ -18,7 +18,7 @@ pub(crate) enum PictureAction {
 enum Reply {
     Picture {
         action: PictureAction,
-        png: Vec<u8>,
+        result: Result<Vec<u8>, String>,
         revision: u64,
         frame: u64,
         clip: Option<ClipId>,
@@ -115,7 +115,7 @@ impl StudioApp {
                     }
                     Ok(Reply::Picture {
                         action,
-                        png,
+                        result,
                         revision,
                         frame,
                         clip,
@@ -124,7 +124,10 @@ impl StudioApp {
                             self.info(
                                 "The project changed while the still was rendering. Try again.",
                             );
-                        } else {
+                        } else if let Err(error) = result.as_ref() {
+                            self.openfx_ui.message = error.clone();
+                            self.fail(error);
+                        } else if let Ok(png) = result {
                             match action {
                                 PictureAction::Pool => self.finish_pool_picture(png, frame),
                                 PictureAction::Export => crate::platform::save_as(
@@ -218,12 +221,12 @@ impl StudioApp {
             } else {
                 (project.width, project.height)
             };
-            let picture = picasso_render::render_frame(&project, &cache, frame, width, height)
-                .map_err(|e| e.to_string())?;
-            let png = picasso_render::encode_png(&picture).map_err(|e| e.to_string())?;
+            let result = picasso_render::render_frame(&project, &cache, frame, width, height)
+                .and_then(|picture| picasso_render::encode_png(&picture))
+                .map_err(|e| e.to_string());
             Ok(Reply::Picture {
                 action,
-                png,
+                result,
                 revision,
                 frame,
                 clip,
@@ -591,6 +594,33 @@ mod tests {
 mod revision_tests {
     use super::*;
     use picasso_render::OpenFxProcessor;
+    #[test]
+    fn failed_stills_only_report_errors_for_the_current_revision(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        for stale in [true, false] {
+            let revision = app.session.revision();
+            let (tx, rx) = mpsc::channel();
+            app.openfx_ui.rx = Some(rx);
+            tx.send(Ok(Reply::Picture {
+                action: PictureAction::Export,
+                result: Err("still rendering failed".into()),
+                revision,
+                frame: 0,
+                clip: None,
+            }))?;
+            if stale {
+                app.run(Command::RenameProject {
+                    name: "Edited".into(),
+                });
+            }
+            app.poll_openfx(&ctx);
+            assert_eq!(app.openfx_ui.message == "still rendering failed", !stale);
+            assert!(app.openfx_ui.rx.is_none());
+        }
+        Ok(())
+    }
     #[test]
     fn obsolete_render_errors_do_not_stop_the_new_revision(
     ) -> Result<(), Box<dyn std::error::Error>> {

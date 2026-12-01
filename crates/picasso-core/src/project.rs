@@ -1700,6 +1700,11 @@ impl Project {
             }
             let mut previous_end = 0;
             for c in &t.clips {
+                if c.openfx.len() > crate::MAX_OPENFX_EFFECTS
+                    || c.openfx.iter().any(|effect| !effect.valid())
+                {
+                    return bad("a clip has invalid OpenFX settings");
+                }
                 if !ids.insert(c.id.0) {
                     return bad("two items share an id");
                 }

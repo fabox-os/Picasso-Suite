@@ -242,7 +242,14 @@ fn compose_tracks(
                 at,
                 project.fps.as_f64() as f32,
             );
-            crate::openfx::apply(project, clip, cache, at, (w, h), &mut layer)?;
+            crate::openfx::apply(
+                project,
+                clip,
+                cache,
+                clip.source_frame_at(at),
+                (w, h),
+                &mut layer,
+            )?;
             let placed = clip.transform_at(at);
             let warp = clip_warp(clip, at, (w, h));
             if !placed.is_identity() || warp.is_some() {
@@ -343,7 +350,7 @@ fn draw_clip(
     }
     clip.apply_nodes(layer, w, h);
     apply_clip_effects(project, clip, item, cache, at, (w, h), layer);
-    crate::openfx::apply(project, clip, cache, at, (w, h), layer)?;
+    crate::openfx::apply(project, clip, cache, frame, (w, h), layer)?;
     let placed = clip.transform_at(at);
     let warp = clip_warp(clip, at, (w, h));
     if !placed.is_identity() || warp.is_some() {

@@ -1558,6 +1558,8 @@ impl StudioApp {
     /// the question about the frame rate, if there is one, is answered `change`).
     #[cfg(test)]
     pub(crate) fn settle_imports(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ctx = self.ctx.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
             self.process_inbox();
@@ -1858,6 +1860,8 @@ impl StudioApp {
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.process_inbox();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_openfx(&ctx);
         self.refresh_proxies_if_needed();
         self.watch_for_close(&ctx);
         self.tick_autosave(&ctx);
@@ -2384,6 +2388,20 @@ fn track_window(
 #[cfg(test)]
 mod interface_scale_tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn production_ui_resets_openfx_authorization_after_project_change(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        let binary = std::env::current_exe()?;
+        app.openfx_ui.host.allow(&binary)?;
+        app.epoch += 1;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+        assert!(!app.openfx_ui.host.is_allowed(&binary));
+        Ok(())
+    }
 
     #[test]
     fn fit_window_always_fills_the_width() {

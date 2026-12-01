@@ -157,6 +157,38 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn loading_rejects_invalid_settings_in_active_and_stored_timelines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for stored in [false, true] {
+            for too_many in [false, true] {
+                let mut project = Project::demo();
+                let mut setting = effect();
+                // Disabled settings must also be valid so they can be enabled later.
+                setting.enabled = false;
+                let effects = if too_many {
+                    vec![setting; MAX_OPENFX_EFFECTS + 1]
+                } else {
+                    setting.parameters.insert("mix".into(), 2.0);
+                    vec![setting]
+                };
+                project.tracks[0].clips[0].openfx = effects;
+                if stored {
+                    project.timelines.push(crate::Timeline {
+                        id: 100_000,
+                        name: "Stored".into(),
+                        tracks: std::mem::take(&mut project.tracks),
+                        markers: vec![],
+                        mark_in: None,
+                        mark_out: None,
+                        compound: false,
+                    });
+                }
+                assert!(Project::from_json(&project.to_json()?).is_err());
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn old_projects_default_to_no_plugins_and_invalid_edits_are_atomic(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let project = Project::demo();
