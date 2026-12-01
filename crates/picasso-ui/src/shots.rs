@@ -49,6 +49,26 @@ struct Driver {
 const SIZE: egui::Vec2 = egui::vec2(1920.0, 1700.0);
 const SCALE: f32 = 2.0;
 
+/// A LUT browser opened by a toolbar/menu action must still accept input on later frames.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn lut_window_keeps_the_import_button_visible_between_frames() {
+    let mut d = Driver::sized(egui::vec2(1920.0, 1080.0), 1.0);
+    assert!(d.find("Open a .cube file...").is_none());
+
+    d.app.lut_dialog(&d.ctx);
+    d.frames(4, vec![]);
+    assert!(d.find("Open a .cube file...").is_some());
+
+    // The visibility flag used by the window's close button hides it until reopened.
+    d.app.show_luts = false;
+    d.frames(4, vec![]);
+    assert!(d.find("Open a .cube file...").is_none());
+    d.app.lut_dialog(&d.ctx);
+    d.frames(4, vec![]);
+    assert!(d.find("Open a .cube file...").is_some());
+}
+
 impl Driver {
     fn new() -> Self {
         Self::sized(SIZE, SCALE)
@@ -396,3 +416,4 @@ fn responsive_shots() {
         save(&mut d, &format!("deliver-form-{name}"));
     }
 }
+
