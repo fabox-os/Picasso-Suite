@@ -2499,6 +2499,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "picasso-ofx"
+version = "0.9.0"
+dependencies = [
+ "libloading",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "picasso-render"
 version = "0.9.0"
 dependencies = [
