@@ -766,6 +766,11 @@ fn pro_tools(
             format!("{stem_base}_A{audio_number}.wav")
         };
         let wav_path = stem_dir.join(&stem_name);
+        if let Err(e) = ensure_free(&wav_path) {
+            cleanup_wavs(&wav_paths);
+            let _ = std::fs::remove_file(&aaf_path);
+            return Err(e);
+        }
         wav_paths.push(wav_path.clone());
         stem_infos.push((*track_idx, wav_path.clone()));
 
@@ -830,12 +835,21 @@ fn pro_tools(
         drop(out);
     }
 
-    // If no audio track had clips, write a silent WAV so Pro Tools always gets audio.
+    // If no audio track has clips in range, give the first audio track a silent stem so the AAF
+    // still has audio to reference. A project with no audio track at all gets no stem.
     if track_indices.is_empty() {
-        let wav_path = stem_dir.join(format!("{stem_base}.wav"));
-        wav_paths.push(wav_path.clone());
-        write_silent_wav(&wav_path, range_samples)?;
-        stem_infos.push((0, wav_path));
+        if let Some(audio_track) = project.tracks.iter().position(|t| t.kind == TrackKind::Audio) {
+            let wav_path = stem_dir.join(format!("{stem_base}.wav"));
+            let written = ensure_free(&wav_path)
+                .and_then(|()| write_silent_wav(&wav_path, range_samples));
+            if let Err(e) = written {
+                cleanup_wavs(&wav_paths);
+                let _ = std::fs::remove_file(&aaf_path);
+                return Err(e);
+            }
+            wav_paths.push(wav_path.clone());
+            stem_infos.push((audio_track, wav_path));
+        }
     }
 
     // Build the cloned project: add new MediaItems and replace audio-track clips with clean
@@ -846,8 +860,11 @@ fn pro_tools(
         std::collections::HashMap::new();
 
     let range_frames = settings.end.saturating_sub(settings.start).max(1);
+    // Media IDs come from a counter, so after a removal the count can repeat an existing ID.
+    let mut next_media_id = free_media_id(&project_clone.media);
     for (track_idx, wav_path) in &stem_infos {
-        let media_id = MediaId(project_clone.media.len() as u64);
+        let media_id = MediaId(next_media_id);
+        next_media_id += 1;
         let name = wav_path
             .file_name()
             .map_or("audio".to_string(), |s| s.to_string_lossy().into_owned());
@@ -916,11 +933,34 @@ fn pro_tools(
     Ok(())
 }
 
-/// Removes every WAV file in `paths` that still exists, ignoring errors.
+/// Removes every WAV file in `paths` that still exists, ignoring errors. Only call this with
+/// paths this export created: a stem that already existed is refused by `ensure_free`.
 fn cleanup_wavs(paths: &[PathBuf]) {
     for path in paths {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// Refuses to write over a file the export did not create, so a stem can never replace (or be
+/// deleted as part of cleaning up after) a file the user already has in that folder.
+fn ensure_free(path: &Path) -> Result<(), ExportError> {
+    if path.exists() {
+        return Err(ExportError::Write(format!(
+            "{} already exists; choose another name for the Pro Tools export",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The first media ID after the largest one in use. IDs are not always 0..len: removing media
+/// leaves gaps, so the count can repeat an ID that is still in the project.
+fn free_media_id(media: &[MediaItem]) -> u64 {
+    media
+        .iter()
+        .map(|m| m.id.0)
+        .max()
+        .map_or(0, |max| max.saturating_add(1))
 }
 
 /// Writes `frames` frames of silent 16-bit PCM stereo at 48 kHz to `path`.
@@ -1375,6 +1415,10 @@ mod tests {
 
         let aaf_path = std::env::temp_dir().join("picasso_protools.aaf");
         let _ = std::fs::remove_file(&aaf_path);
+        // A stem left by an earlier run would now be refused, so clear them first.
+        for name in ["picasso_protools_A1.wav", "picasso_protools_A2.wav"] {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(name));
+        }
 
         let s = Settings {
             preset: Preset::ProTools,
@@ -1383,12 +1427,9 @@ mod tests {
             end: 48,
             options: Options::default(),
         };
-        match render(&p, &MediaCache::new(), &s, &mut |_, _| true) {
-            Ok(()) => {}
-            Err(e) => {
-                return;
-            }
-        }
+        // A render failure is a test failure, not a skipped test.
+        render(&p, &MediaCache::new(), &s, &mut |_, _| true)
+            .unwrap_or_else(|e| panic!("Pro Tools render: {e}"));
 
         // Both WAV stems should exist.
         let stem1 = std::env::temp_dir().join("picasso_protools_A1.wav");
@@ -1429,6 +1470,44 @@ mod tests {
         let _ = std::fs::remove_file(&stem2);
         let _ = std::fs::remove_file(&wav1);
         let _ = std::fs::remove_file(&wav2);
+    }
+
+    /// Removing media leaves a gap in the IDs; the next ID must not repeat one still in use.
+    #[test]
+    fn media_ids_after_a_removal_do_not_repeat() {
+        let mut p = Project::new("ids");
+        let mut add = |p: &mut Project| {
+            let Ok(Outcome::Media(id)) = (Command::AddMedia {
+                name: "m".into(),
+                source: MediaSource::Solid { rgb: [0; 3] },
+                length: None,
+                default_duration: 24,
+            })
+            .apply(p) else {
+                panic!("AddMedia");
+            };
+            id
+        };
+        let a = add(&mut p);
+        let _b = add(&mut p);
+        let c = add(&mut p);
+        Command::RemoveMedia { media: a }.apply(&mut p).unwrap();
+        let next = free_media_id(&p.media);
+        assert!(p.media.iter().all(|m| m.id.0 != next), "ID {next} is in use");
+        assert_eq!(next, c.0 + 1);
+        assert_eq!(free_media_id(&[]), 0);
+    }
+
+    /// A stem that already exists is refused, never overwritten or deleted by the export.
+    #[test]
+    fn ensure_free_refuses_an_existing_file() {
+        let path = std::env::temp_dir().join(format!("picasso_ensure_free_{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(ensure_free(&path).is_ok());
+        std::fs::write(&path, b"the user's file").unwrap();
+        assert!(ensure_free(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"the user's file");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The silent WAV written when a project has no audio tracks declares the frames it writes,
@@ -1477,6 +1556,9 @@ mod tests {
         // Pro Tools cancellation.
         let aaf_path = std::env::temp_dir().join("picasso_protools_cancel.aaf");
         let _ = std::fs::remove_file(&aaf_path);
+        for name in ["picasso_protools_cancel_A1.wav", "picasso_protools_cancel_A2.wav"] {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(name));
+        }
         let s = Settings {
             preset: Preset::ProTools,
             path: aaf_path.clone(),
