@@ -656,7 +656,8 @@ impl<'a> Timeline<'a> {
             .collect();
         // Pictures first, then sound, each in the order of their track numbers.
         tracks.sort_by_key(|(kind, number, i, _)| (*kind == TrackKind::Audio, *number, *i));
-        visited.remove(&key);
+        // Keep `key` in `visited` so a shared composition is read only once: removing it here
+        // lets sibling clips re-expand the same composition exponentially.
         tracks.into_iter().map(|(_, _, _, t)| t).collect()
     }
 }
@@ -714,6 +715,11 @@ pub fn read_aaf(bytes: &[u8], fps: Fps) -> Result<OtioTimeline, String> {
     };
     let mut skipped = 0;
     let mut visited = HashSet::new();
+    // Put the top-level composition in `visited` first so a clip that refers back to it does
+    // not re-expand it through a sibling path.
+    if let Some(id) = top.data(pid::MOB_ID) {
+        visited.insert(id.to_vec());
+    }
     let mut tracks: Vec<(TrackKind, u32, usize, OtioTrack)> = top
         .list(pid::SLOTS)
         .iter()
@@ -984,7 +990,8 @@ mod tests {
             .track(slot, &mut visited, 0, &mut skipped)
             .ok_or("the track is read")?;
         assert_eq!(skipped, 2, "the loop and the empty composition are counted");
-        assert!(visited.is_empty(), "the visited set is cleared");
+        // The composition stays in `visited` (read once, not re-expanded through the cycle).
+        assert!(visited.contains(mob_id.as_slice()), "the composition stays in visited");
         // The nested composition is kept as a compound clip, but its own track is empty.
         assert_eq!(track.clips.len(), 1);
         assert!(track.clips[0].nested.iter().all(|t| t.clips.is_empty()));

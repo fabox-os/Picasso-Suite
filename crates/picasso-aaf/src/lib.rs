@@ -1131,7 +1131,13 @@ pub fn to_aaf_at(project: &Project, now: Stamp) -> std::io::Result<Written> {
                             f.sound_slot()
                         };
                         length += n;
-                        components.push(if (speed - 1.0).abs() > 1e-4 || reverse || freeze {
+                        // Audio clips must not reference a Picture-typed time-warp operation
+                        // (VIDEO_SPEED_CONTROL / VIDEO_REPEAT) while carrying a Sound data
+                        // definition. Leave audio time-warp out of the AAF; the clip is already
+                        // counted in `retimed` by `pieces()`.
+                        components.push(if kind == TrackKind::Audio {
+                            source_clip(data_kind, n, start, &f.master_id(), source_slot)
+                        } else if (speed - 1.0).abs() > 1e-4 || reverse || freeze {
                             time_warped(
                                 data_kind,
                                 n,
@@ -1505,7 +1511,7 @@ mod tests {
         let input = format!("{at}/InputSegments-b02{{0}}");
         assert_eq!(prop(&mut cf, &input, pid::LENGTH), 1i64.to_le_bytes());
         // A frame repeat takes no parameter.
-        assert!(!cf.is_storage(&format!("{at}/Parameters-b03{{0}}")));
+        assert!(!cf.is_storage(format!("{at}/Parameters-b03{{0}}").as_str()));
     }
 
     #[test]

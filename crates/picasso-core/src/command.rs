@@ -2788,15 +2788,15 @@ fn import_track_clips(
             } else {
                 1.0
             };
+        let span = if c.freeze {
+            1
+        } else {
+            (c.duration as f64 * f64::from(speed)).ceil() as u64
+        };
         let (media, fits) = if c.nested.is_empty() {
             let Some(media) = c.media else { continue };
             let Some(item) = q.media(media) else {
                 continue;
-            };
-            let span = if c.freeze {
-                1
-            } else {
-                (c.duration as f64 * f64::from(speed)).ceil() as u64
             };
             let fits = item.source.fits(kind)
                 && item
@@ -2809,11 +2809,16 @@ fn import_track_clips(
                 continue;
             }
             // A nested sequence becomes a compound clip: its tracks get a timeline of their own,
-            // and the clip shows that timeline.
+            // and the clip shows that timeline. The requested source span must fit within the
+            // built compound timeline's length (one-frame rule for freezes already applied by
+            // `span` = 1 when frozen).
             let Some(media) = import_compound(q, &c.name, &c.nested, depth) else {
                 continue;
             };
-            (media, true)
+            let fits = q
+                .media(media)
+                .is_some_and(|item| item.length.is_none_or(|l| c.source_in.saturating_add(span) <= l));
+            (media, fits)
         };
         if !fits {
             continue;
@@ -2880,6 +2885,34 @@ fn import_compound(
             fx: Default::default(),
         });
     }
+    // Link matching picture/sound clips inside this compound: clips on different tracks that
+    // share the same media, timeline start and source_in are treated as one linked pair, so
+    // they stay together when the compound is decomposed.
+    use std::collections::HashMap;
+    let mut groups: HashMap<(MediaId, u64, u64), Vec<ClipId>> = HashMap::new();
+    for track in &tracks {
+        for clip in &track.clips {
+            if clip.link.is_none() {
+                groups
+                    .entry((clip.media, clip.start, clip.source_in))
+                    .or_default()
+                    .push(clip.id);
+            }
+        }
+    }
+    for ids in groups.values() {
+        if ids.len() >= 2 {
+            let link = q.fresh_id();
+            for track in &mut tracks {
+                for clip in &mut track.clips {
+                    if ids.contains(&clip.id) {
+                        clip.link = Some(link);
+                    }
+                }
+            }
+        }
+    }
+
     if !has_video || length == 0 {
         return None;
     }

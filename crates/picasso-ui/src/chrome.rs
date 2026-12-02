@@ -1032,7 +1032,7 @@ impl StudioApp {
                     ),
                     it(Icon::Wand, "Effects", self.effects_library_open, false),
                     it(Icon::ListBullets, "Index", false, false),
-                    it(Icon::MusicLines, "Sound Library", false, false),
+                    it(Icon::MusicLines, "Asset Library", false, false),
                     it(Icon::Diamonds, "Keyframes", false, false),
                 ],
                 vec![
@@ -1077,7 +1077,7 @@ impl StudioApp {
                     it(Icon::Wand, "Effects", false, false),
                     it(Icon::ListBullets, "Index", false, false),
                     it(Icon::Grid3, "Groups", false, false),
-                    it(Icon::MusicLines, "Sound Library", false, false),
+                    it(Icon::MusicLines, "Asset Library", false, false),
                     it(Icon::Mic, "ADR", false, false),
                 ],
                 vec![
@@ -1107,6 +1107,8 @@ impl StudioApp {
         };
         use crate::app::Page as P;
         match (page, name) {
+            #[cfg(not(target_arch = "wasm32"))]
+            (_, "Asset Library") => self.asset_library.show(ctx, false),
             (P::Edit, "Media Pool") => {
                 self.effects_library_open = false;
                 ctx.request_repaint();

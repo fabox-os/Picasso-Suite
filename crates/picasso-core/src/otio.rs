@@ -469,6 +469,7 @@ fn read_track(
     items: &mut usize,
     skipped: &mut usize,
     depth: usize,
+    track_source_range: Option<(u64, u64)>,
 ) -> OtioTrack {
     let kind = if track["kind"].as_str() == Some("Audio") {
         TrackKind::Audio
@@ -498,13 +499,66 @@ fn read_track(
             continue;
         }
         let reference = &item["media_reference"];
+
+        // Stack items: read before the range check so an untrimmed stack (no source_range) is
+        // still expanded instead of being silently skipped.
+        if is(item, "Stack") {
+            let nested = if depth < MAX_NESTING_DEPTH {
+                stack_tracks(item, fps, items, skipped, depth + 1)
+            } else {
+                Vec::new()
+            };
+            if nested.is_empty() {
+                *skipped += 1;
+                continue;
+            }
+            // Use source_range if present, otherwise fall back to the media's available range.
+            let (stack_source_in, stack_duration) =
+                range_of(&item["source_range"], fps)
+                    .or_else(|| range_of(&reference["available_range"], fps))
+                    .unwrap_or((0, stack_duration(&nested)));
+            let media_start =
+                range_of(&reference["available_range"], fps).map_or(0, |r| r.0);
+            clips.push(OtioClip {
+                name: item["name"].as_str().unwrap_or("").to_string(),
+                media_name: item["name"].as_str().unwrap_or("Nested").to_string(),
+                media: OtioMedia::Missing,
+                available: None,
+                record: cursor,
+                source_in: stack_source_in.saturating_sub(media_start),
+                duration: stack_duration,
+                speed: 1.0,
+                reverse: false,
+                freeze: false,
+                enabled: item["enabled"].as_bool().unwrap_or(true),
+                transition: pending.take(),
+                nested,
+            });
+            cursor = cursor.saturating_add(stack_duration);
+            pending = None;
+            continue;
+        }
+
         let range = range_of(&item["source_range"], fps)
             .or_else(|| range_of(&reference["available_range"], fps));
         let Some((source_in, duration)) = range else {
             *skipped += 1;
             continue;
         };
-        if is(item, "Clip") && duration > 0 {
+        // Apply the track's source_range (if any) to clip durations before pushing.
+        let mut clip_duration = duration;
+        if let Some((track_start, track_len)) = track_source_range {
+            let track_end = track_start.saturating_add(track_len);
+            let clip_end = cursor.saturating_add(duration);
+            if clip_end <= track_start || cursor >= track_end {
+                // Entirely outside the track's source range: skip, but advance the timeline.
+                pending = None;
+                cursor = cursor.saturating_add(duration);
+                continue;
+            }
+            clip_duration = clip_end.min(track_end).saturating_sub(cursor);
+        }
+        if is(item, "Clip") && clip_duration > 0 {
             let media = media_of(reference);
             let media_name = match &media {
                 OtioMedia::File { path } => {
@@ -522,7 +576,7 @@ fn read_track(
                 available: range_of(&reference["available_range"], fps).map(|r| r.1),
                 record: cursor,
                 source_in: source_in.saturating_sub(media_start),
-                duration,
+                duration: clip_duration,
                 speed,
                 reverse,
                 freeze,
@@ -530,39 +584,12 @@ fn read_track(
                 transition: pending.take(),
                 nested: vec![],
             });
-        } else if is(item, "Stack") {
-            // A nested stack (compound clip): read its tracks as nested timeline data. A stack
-            // with nothing to read, or one nested deeper than MAX_NESTING_DEPTH, is left out.
-            let nested = if depth < MAX_NESTING_DEPTH {
-                stack_tracks(item, fps, items, skipped, depth + 1)
-            } else {
-                Vec::new()
-            };
-            if nested.is_empty() {
-                *skipped += 1;
-            } else {
-                clips.push(OtioClip {
-                    name: item["name"].as_str().unwrap_or("").to_string(),
-                    media_name: item["name"].as_str().unwrap_or("Nested").to_string(),
-                    media: OtioMedia::Missing,
-                    available: None,
-                    record: cursor,
-                    source_in: 0,
-                    duration,
-                    speed: 1.0,
-                    reverse: false,
-                    freeze: false,
-                    enabled: item["enabled"].as_bool().unwrap_or(true),
-                    transition: pending.take(),
-                    nested,
-                });
-            }
-        } else if !is(item, "Gap") {
+        } else if !is(item, "Gap") && !is(item, "Stack") {
             // Something unknown: its time is kept.
             *skipped += 1;
         }
         pending = None;
-        cursor = cursor.saturating_add(duration);
+        cursor = cursor.saturating_add(clip_duration);
     }
     OtioTrack {
         kind,
@@ -572,6 +599,7 @@ fn read_track(
 }
 
 /// Reads a nested Stack.1 item's tracks into `Vec<OtioTrack>`, recursing into further nesting.
+/// Applies each child track's `source_range` so only the selected interval appears.
 fn stack_tracks(
     stack: &Value,
     fps: f64,
@@ -588,11 +616,23 @@ fn stack_tracks(
             continue;
         }
         if is(child, "Track") {
-            out.push(read_track(child, fps, items, skipped, depth));
+            let track_range = range_of(&child["source_range"], fps);
+            out.push(read_track(child, fps, items, skipped, depth, track_range));
         }
         // Unknown child schemas inside a stack are left out.
     }
     out
+}
+
+/// Computes a stack's duration from its nested tracks when no explicit range is given: the
+/// latest `record + duration` across every nested clip, or 0 when there are none.
+fn stack_duration(nested: &[OtioTrack]) -> u64 {
+    nested
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| c.record.saturating_add(c.duration))
+        .max()
+        .unwrap_or(0)
 }
 
 /// Reads the first timeline of an OTIO file (a timeline, or a collection holding timelines),
@@ -620,7 +660,7 @@ pub fn read_otio(text: &str, fps: crate::Fps) -> Result<OtioTimeline, String> {
         .into_iter()
         .flatten()
         .filter(|t| is(t, "Track"))
-        .map(|t| read_track(t, rate, &mut items, &mut skipped, 0))
+        .map(|t| read_track(t, rate, &mut items, &mut skipped, 0, None))
         .collect();
     let markers = stack["markers"]
         .as_array()

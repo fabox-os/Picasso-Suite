@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at 0.9.0 and what was made since.
+Status at 0.9.1 and what was made since.
 
 ## Done
 
@@ -24,6 +24,7 @@ Status at 0.9.0 and what was made since.
 - [x] Fixes: Media and Deliver no longer flash black when opened; clips dropped anywhere on the Cut page's timelines land on a track; dragging the playhead no longer flashes black
 - [x] Deliver: AV1 (MP4), VP9 (WebM), DNxHR LB to 444 (QuickTime), lossless FFV1 (Matroska) and MP3; 10-bit H.264, H.265, AV1 and VP9
 - [x] Deliver: graphics card encoders (NVIDIA NVENC, Intel Quick Sync, AMD AMF, Apple VideoToolbox, VA-API) for H.264, H.265 and AV1, checked at start so those without a card are greyed out
+- [x] Deliver: MXF preset (FFmpeg's MXF muxer: MPEG-2/DNxHD/H.264 video, 48 kHz PCM audio) and Pro Tools renders baked .wav audio plus an AAF that references it (absolute stem paths; not yet opened in Pro Tools)
 - [x] Decoding on the graphics card (D3D11, VideoToolbox, VA-API, CUDA) with a System Preferences switch, falling back to the processor
 - [x] Keyboard Customization: every command's keys can be changed, a taken key is moved after asking, saved in the preferences
 - [x] Interchange: OpenTimelineIO export (File > Export > Timeline: OpenTimelineIO)
@@ -123,12 +124,14 @@ Status at 0.9.0 and what was made since.
 - [x] Audio: Clip > Dip Music Under Voice and Clip > Remove Voice Dip (the selected clips go down 12 dB where the clips on the other tracks are loud, with a ramp down before and up after, kept with the clip in frames of the timeline, applied by the mixer and the export, one undo step), built on Picasso's own technology (the Rust mixer of `picasso-audio`, the command and undo system of `picasso-core`, and a level detector that needs no model download)
 - [x] Interface: the page tabs Fusion and Fairlight are called Spectra and Decibel (same icons; `--page=spectra` and `--page=decibel`)
 - [x] Interface: System Preferences > Interface > Largest size (Fit window, or 100% to 200% of the system scale) keeps the interface from growing past a size in a big window, with the layout centred (issue #66)
+- [x] Media: Asset Library (Edit and Audio page toolbars, and the Color page's LUT window): linked folders scanned in the background and remembered, search by file, folder and category, previews (LUT colour ramps, a still, a 15 second sound audition), import into the Media Pool, and `.cube` LUTs applied to the selected clip or node as one undo step
+- [x] Plugins: OpenFX groundwork in the `picasso-ofx` crate: finding `.ofx.bundle` binaries, listing the plugins of a binary in a disposable child process, and describing and rendering one frame of a CPU Filter effect there (developer commands `--list`, `--inspect`, `--describe` and `--render`)
 - [x] Interchange: speed changes, reverse and freeze in AAF (written with time-warp operation groups, read back with them), markers in AAF (written and read as locators), nested sequences in OTIO, XML and AAF imports (a nested stack, sequence or composition becomes a compound clip); OTIO export from `picasso-bridge` (`export-otio` command)
 
 ## To do
 
 - [ ] Interface density: finish the pages measured on the 1080p screenshots (`docs/reference/resolve-1080p`). Done: page bar, labelled top toolbars, Cut, Edit, Spectra, Decibel, Photo, Color, Media, Deliver. Every page is at Resolve's 1080p size; next, check the same pages at 4K and at small windows
-- [ ] Deliver: IMF Generic and Pro Tools presets (listed, greyed out) need an MXF writer and AAF with embedded or rendered sound
+- [ ] Deliver: a real IMF package (CPL, PKL and ASSETMAP around the MXF essence) and a Pro Tools AAF tried in Pro Tools
 - [ ] Effects: Color Palette (a strip of the picture's main colours), Dust Buster and Patch Replacer (they need a region you place), and the time effects seeing the effects before them in the stack
 - [ ] Transitions: motion blur, border and reverse on Slide Out, Split and Barn Door, and the Wipe Reverse option
 - [ ] Keys with a colour picked from the picture (Custom Key Color, HSL Key by hue, 3D Keyer colours), the matte and status views, and spill removal for other colours
@@ -148,7 +151,7 @@ Status at 0.9.0 and what was made since.
 - [ ] Project: a single-file project that holds the edit and its media (a ZIP64 file with crash-safe saves), and project libraries
 - [ ] Audio: the voice dip's amount (12 dB), ramps and sensitivity are fixed; a window to set them, and telling speech from other sound
 - [ ] More effects and looks not made yet: the depth effects (fog, depth of field, relight, view and Behind Subject need a depth model), the face effects (alien head, big eyes, fat and slim face, fisheye, swirl, wide mouth, retouch, swap, 3D mesh and props need face landmarks), Audio Spectrum Bars and Audio Waveform Line (need the sound in the renderer), Motion Smoothing (frame interpolation), and 11 of its 23 effect templates (most use those effects)
-- [ ] Plugins: OpenFX (OFX) image effect plugins, the open standard: find and load plugins from the standard folders, show their parameters in the inspector, run them on a clip and in an export, on the processor first and then the graphics card
+- [ ] Plugins: OpenFX (OFX) image effect plugins on clips: show their parameters in the Inspector, run them on a clip, in the preview and in an export, animated parameters, other contexts than Filter, and the graphics card (finding and rendering one frame in a worker is made)
 - [ ] Platforms: macOS (Metal), Linux (Vulkan), browser limits
 - [ ] Linux: native Wayland drag and drop: not possible yet. eframe 0.37 uses winit 0.30.13, which takes no files dropped on a Wayland window; winit's own work on it (rust-windowing/winit#4773 is open, #4009 was closed unmerged) is in no release, 0.31 is a beta. Until then the window opens through XWayland. Writing it here against Wayland's data device would be a second, untestable copy of what winit will do. Meanwhile the XWayland path is made sturdier (a copy of winit 0.30.13 with its X11 drop reader changed, `third_party/winit`: each file of a drag is read on its own, a drop that comes before the file manager's list waits for it, and every failure is a warning in the session log; File > Media Management says so on Wayland). It compiles for Linux and its list reading is tested, but it has not been tried on a Wayland desktop: a tester with Nautilus and a large batch is needed, and the session log says which cause it was if files are still lost
 - [ ] Linux: Flathub submission, for the project's owner: a pull request to flathub/flathub with the manifest. The linter's findings on it: the id `io.github.fabox_os.PicassoSuite` does not match the repository's name (`appid-url-not-reachable`: it looks for github.com/fabox-os/picassosuite, the repository is Picasso-Suite; changing the id would make it a new app for people with the current Flatpak, so the id stays and the request for an exception is written in `packaging/flathub/README.md`); the X11 + Wayland sockets (exception text in `packaging/flathub/README.md`); and a newer runtime (26.08)

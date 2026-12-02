@@ -756,18 +756,28 @@ fn nested_tracks(
     let mut out = Vec::new();
     if let Some(media) = seq.child("media") {
         // A stereo pair inside the nested sequence is heard once, as on the timeline.
+        // Read inner tracks at the nested sequence's own frame rate (falling back to the
+        // enclosing rate when the nested sequence has none), so a 48 fps nested shot in a
+        // 24 fps project lands at half speed instead of full speed.
+        let nested_seq_rate = rate_of(Some(seq)).unwrap_or(ctx.seq_rate);
+        let nested_ctx = Ctx {
+            files: ctx.files,
+            sequences: ctx.sequences,
+            seq_rate: nested_seq_rate,
+            fps: ctx.fps,
+        };
         let mut taken = HashSet::new();
         for (kind, part) in [(TrackKind::Video, "video"), (TrackKind::Audio, "audio")] {
             for track in media.child(part).into_iter().flat_map(|m| m.all("track")) {
                 out.push(read_xml_track(
-                    track, kind, ctx, &mut taken, visited, depth, skipped,
+                    track, kind, &nested_ctx, &mut taken, visited, depth, skipped,
                 ));
             }
         }
     }
-    if let Some(id) = id {
-        visited.remove(&id);
-    }
+    // Keep `id` in `visited` so a shared nested sequence is expanded only once across the
+    // whole document. The active-path set still stops cycles within a single path; not removing
+    // here also bounds total expansion work across sibling branches.
     out
 }
 
@@ -805,7 +815,19 @@ pub fn read_xmeml(text: &str, fps: crate::Fps) -> Result<OtioTimeline, String> {
     let mut sequences: HashMap<String, &Node> = HashMap::new();
     for s in seq_nodes {
         if let Some(id) = s.attr("id") {
-            sequences.entry(id.to_string()).or_insert(s);
+            // A full sequence definition (with <media>) takes precedence over an earlier
+            // ID-only reference with the same id, so a lookup always finds the definition.
+            let has_media = s.child("media").is_some();
+            match sequences.entry(id.to_string()) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(s);
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    if has_media {
+                        e.insert(s);
+                    }
+                }
+            }
         }
     }
     let ctx = Ctx {

@@ -10,6 +10,34 @@
 
 - The AAF speed, reverse, freeze and marker forms follow the Edit Protocol and are checked against Picasso's own reader and `pyaaf2`, but they have not been tried in Media Composer, Pro Tools or Premiere yet.
 
+## 0.9.1
+
+Delivery to MXF and for Pro Tools, a linked Asset Library for your own LUTs, overlays and sounds, and the first groundwork for OpenFX plugins. Most of this version was written by GMNEdits and giovaceciliato.
+
+**Status at 0.9.1:** 609 of 638 menu entries work (95.45%) and 122 of 158 roadmap items are done (77.22%).
+
+### ✨ New
+
+- ✅ **Deliver: MXF and Pro Tools presets.** **MXF** writes an MXF file with MPEG-2, DNxHD or H.264 video and 48 kHz PCM sound through FFmpeg's MXF muxer. **Pro Tools** renders one 48 kHz 16-bit PCM WAV stem per audio track and writes an AAF that references the stems. The AAF uses absolute stem paths and has not been opened in Pro Tools yet; a real IMF package (CPL, PKL and ASSETMAP) is still to do. (GMNEdits)
+- ✅ **Asset Library:** **Asset Library** in the top toolbar of the Edit and Audio pages (and **Browse Asset Library** in the Color page's LUT window) links folders of your own files, scans them in the background, remembers them between launches, and searches file, folder and category names. A `.cube` LUT shows an original and graded colour ramp and applies to the selected clip or node as one undo step; a video, overlay, film texture or transition clip shows a still and imports into the Media Pool; a sound can be auditioned for up to 15 seconds before it is imported; PNG and JPEG import too. DRFX, SETTING and ZIP files are only catalogued. It reads at most 32 folders, 50,000 assets and 200,000 entries, skips symlinks and hidden files, and is on the desktop only. (giovaceciliato)
+- ✅ **OpenFX groundwork (developer commands):** a new `picasso-ofx` crate finds OpenFX bundles in the standard folders (`--list`), lists the plugins a binary exports in a disposable child process that is stopped after five seconds (`--inspect`), and describes and renders one frame of a CPU Filter effect there (`--describe` and `--render`: RGBA8 straight alpha, static number, whole-number, on/off and choice parameters). It is not connected to clips, the Inspector, the preview or the export yet, and a plugin's own code runs in the child process, which keeps a crash or hang away from the editor but is not a security sandbox. (giovaceciliato)
+
+### 🐛 Fixed
+
+- 🐛 **LUT window:** on the desktop it no longer disappears after its first frame, so files can be imported from it. (giovaceciliato)
+- 🐛 **Asset Library:** a pack called "Overlays Pack" no longer turns every video in it into an overlay (the categories now come from the folders inside the linked folder), and an audition pauses the timeline once instead of on every frame.
+- 🐛 **Pro Tools export:** a stem's media ID is no longer reused after a removal; a stem whose file already exists is refused instead of overwritten, and a cancelled or failed export removes only the files it made; the silent stem now goes on the first audio track, where it is used.
+
+### 🔧 Changed
+
+- 🔧 Deliver: the fixed PCM choice for MXF and Pro Tools now shows as **PCM**, and the queued job keeps PCM even if the Audio tab was never opened.
+
+### ⚠️ Known limitations
+
+- ❌ The Pro Tools AAF has not been tried in Pro Tools, and the IMF Generic preset writes an MXF file, not a full IMF package.
+- ❌ The Asset Library does not drag assets onto the timeline, play moving previews or choose blend modes by itself.
+- ❌ OpenFX plugins cannot be used on clips yet.
+
 ## 0.9.0
 
 Built on Picasso's own Rust engine: two new effects, music that gets out of the way of speech, fade curves for every fade, two more test patterns, a size limit for the interface, and new names for two pages: **Spectra** and **Decibel**.
