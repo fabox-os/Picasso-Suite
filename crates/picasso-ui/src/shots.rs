@@ -57,7 +57,8 @@ fn asset_library_remains_open_across_frames_and_can_close() {
     d.app.asset_library.open = true;
     d.frames(4, vec![]);
     assert!(d.find("Add folder").is_some());
-    assert!(d.find("0 matching assets").is_some());
+    assert!(d.find("0 matching assets · 0 in catalogue").is_some());
+    assert!(d.find("Deep scan subfolders").is_some());
     d.app.asset_library.open = false;
     d.frames(4, vec![]);
     assert!(d.find("Add folder").is_none());
