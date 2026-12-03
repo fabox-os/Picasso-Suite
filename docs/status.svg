@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Menu entries 95.45% done (609 of 638); roadmap items 77.22% done (122 of 158)">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Menu entries 95.45% done (609 of 638); roadmap items 77.85% done (123 of 158)">
 <rect width="900" height="420" rx="8" fill="#16181d"/>
 <g transform="translate(12,12)" font-size="11" font-weight="600"><rect width="100" height="20" rx="3" fill="#555"/><rect x="100" width="56" height="20" rx="3" fill="#4c1"/><rect x="97" width="6" height="20" fill="#4c1"/><text x="8" y="14" fill="#fff">menu entries</text><text x="107" y="14" fill="#fff">95.45%</text></g>
-<g transform="translate(162,12)" font-size="11" font-weight="600"><rect width="65" height="20" rx="3" fill="#555"/><rect x="65" width="56" height="20" rx="3" fill="#97ca00"/><rect x="62" width="6" height="20" fill="#97ca00"/><text x="8" y="14" fill="#fff">roadmap</text><text x="72" y="14" fill="#fff">77.22%</text></g>
+<g transform="translate(162,12)" font-size="11" font-weight="600"><rect width="65" height="20" rx="3" fill="#555"/><rect x="65" width="56" height="20" rx="3" fill="#97ca00"/><rect x="62" width="6" height="20" fill="#97ca00"/><text x="8" y="14" fill="#fff">roadmap</text><text x="72" y="14" fill="#fff">77.85%</text></g>
 <text x="12" y="70" font-size="13" fill="#e6e6ea">Menu entries: 95.45% (609/638)</text>
-<text x="458.0" y="70" font-size="13" fill="#e6e6ea">Roadmap items: 77.22% (122/158)</text>
+<text x="458.0" y="70" font-size="13" fill="#e6e6ea">Roadmap items: 77.85% (123/158)</text>
 <rect x="12.0" y="78.0" width="14.7" height="15.1" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
 <rect x="26.7" y="78.0" width="14.7" height="15.1" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
 <rect x="41.5" y="78.0" width="14.7" height="15.1" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
@@ -743,7 +743,7 @@
 <rect x="550.5" y="382.3" width="35.0" height="25.7" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
 <rect x="585.5" y="331.0" width="23.3" height="38.5" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
 <rect x="608.8" y="331.0" width="23.3" height="38.5" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
-<rect x="585.5" y="369.5" width="23.3" height="38.5" fill="#3a3d44" stroke="#2a2c31" stroke-width="1"/>
+<rect x="585.5" y="369.5" width="23.3" height="38.5" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>
 <rect x="608.8" y="369.5" width="23.3" height="38.5" fill="#3a3d44" stroke="#2a2c31" stroke-width="1"/>
 <rect x="550.5" y="331.0" width="81.6" height="77.0" fill="none" stroke="#16181d" stroke-width="2"/>
 <rect x="632.2" y="78.0" width="28.4" height="31.6" fill="#2ea043" stroke="#1b7f32" stroke-width="1"/>

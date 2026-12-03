@@ -3,6 +3,8 @@
 //! ```text
 //! picasso-bridge info <file.drp>              what the file holds, and which media is missing
 //! picasso-bridge convert <file.drp> [out]     writes a Picasso Suite project (default: next to it)
+//! picasso-bridge export-otio <file.drp> [out.otio]
+//!                                           writes an OpenTimelineIO file (default: next to it)
 //! picasso-bridge install-linux [--exec PATH]  opens Resolve files with Picasso Suite from the
 //!                                             desktop (Linux: a .desktop entry and MIME types)
 //! ```
@@ -16,6 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   picasso-bridge info <file.drp>
   picasso-bridge convert <file.drp> [out.picasso]
+  picasso-bridge export-otio <file.drp> [out.otio]
   picasso-bridge install-linux [--exec /path/to/picasso-suite]";
 
 fn main() -> ExitCode {
@@ -26,6 +29,10 @@ fn main() -> ExitCode {
             .get(1)
             .ok_or(USAGE.to_string())
             .and_then(|f| convert(f, args.get(2).map(String::as_str))),
+        Some("export-otio") => args
+            .get(1)
+            .ok_or(USAGE.to_string())
+            .and_then(|f| export_otio(f, args.get(2).map(String::as_str))),
         Some("install-linux") => {
             let exec = args
                 .iter()
@@ -104,6 +111,33 @@ fn convert(file: &str, out: Option<&str>) -> Result<(), String> {
         out.display(),
         project.media.len()
     );
+    Ok(())
+}
+
+fn export_otio(file: &str, out: Option<&str>) -> Result<(), String> {
+    let p = read(file)?;
+    let project = picasso_drp::to_project(&p, &stem(file));
+    // DRP timeline reconstruction is not available: `to_project` imports media-pool entries
+    // but does not rebuild timeline clips. `to_otio` serialises track clips, so exporting a
+    // nonempty DRP edit would write empty tracks without media references. Report the
+    // limitation instead of claiming success.
+    let has_clips = project
+        .timelines
+        .iter()
+        .any(|t| t.tracks.iter().any(|tr| !tr.clips.is_empty()));
+    if !project.media.is_empty() && !has_clips {
+        return Err(format!(
+            "{file}: DRP timeline reconstruction is not available; media was imported but no \
+             timeline clips were rebuilt. Use 'convert' to import the media pool only."
+        ));
+    }
+    let otio = picasso_core::otio::to_otio(&project);
+    let out = out.map_or_else(
+        || Path::new(file).with_extension("otio"),
+        PathBuf::from,
+    );
+    std::fs::write(&out, otio).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("Wrote {}", out.display());
     Ok(())
 }
 

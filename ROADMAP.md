@@ -126,6 +126,7 @@ Status at 0.9.1 and what was made since.
 - [x] Interface: System Preferences > Interface > Largest size (Fit window, or 100% to 200% of the system scale) keeps the interface from growing past a size in a big window, with the layout centred (issue #66)
 - [x] Media: Asset Library (Edit and Audio page toolbars, and the Color page's LUT window): linked folders scanned in the background and remembered, search by file, folder and category, previews (LUT colour ramps, a still, a 15 second sound audition), import into the Media Pool, and `.cube` LUTs applied to the selected clip or node as one undo step
 - [x] Plugins: OpenFX groundwork in the `picasso-ofx` crate: finding `.ofx.bundle` binaries, listing the plugins of a binary in a disposable child process, and describing and rendering one frame of a CPU Filter effect there (developer commands `--list`, `--inspect`, `--describe` and `--render`)
+- [x] Interchange: speed changes, reverse and freeze in AAF (written with time-warp operation groups, read back with them), markers in AAF (written and read as locators), nested sequences in OTIO, XML and AAF imports (a nested stack, sequence or composition becomes a compound clip); OTIO export from `picasso-bridge` (`export-otio` command)
 
 ## To do
 
@@ -163,5 +164,4 @@ Status at 0.9.1 and what was made since.
 - [ ] Titles: letter-by-letter and word-by-word animation (a stagger), animations out as well as in, and a pack of styles (karaoke, neon, chrome, handwritten)
 - [ ] Project: video layout favourites and a custom size in the chooser
 - [ ] Interchange: try the AAF in Media Composer, Pro Tools and Premiere, and the XML in Final Cut Pro 7, Premiere and Resolve (CI checks every export with pyaaf2 and an XML parser, and the AAF reader reads an Avid-style file written by pyaaf2; the editors themselves need testers)
-- [ ] Interchange: speed changes, reverse and freeze in AAF (written at normal speed, read without them), markers in AAF, nested sequences in OTIO, XML and AAF imports; OTIO export from `picasso-bridge`
 - [ ] Interface: more translations: the text of dialogs, tooltips and status messages (the menus and about 190 pieces of text of the pages are done in all thirty-nine languages), right-to-left layout for Arabic (the pages are not mirrored, and a wrapped sentence reads in the wrong line order), and more languages
