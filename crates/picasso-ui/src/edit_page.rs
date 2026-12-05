@@ -476,7 +476,10 @@ impl StudioApp {
         e.p.circle_stroke(e.at(961.0, y - 2.0), 2.5, Stroke::new(1.0, DIM));
         e.dots(1320.0, y, GREY);
         e.vline(1294.0, 100.0, TOOLBAR2_END);
-        for (x, name) in [(717.0, "Source viewer mode"), (1320.0, "Source viewer options")] {
+        for (x, name) in [
+            (717.0, "Source viewer mode"),
+            (1320.0, "Source viewer options"),
+        ] {
             if hit(ui, e, "edit_tb2", x, y, 20.0, name) {
                 self.planned(name);
             }
@@ -1001,7 +1004,12 @@ impl StudioApp {
         e.icon(sx(1488.0), y, Icon::Grid2, ICON, 0.85);
         let buttons: [(f32, Icon, Act, &str); 6] = [
             (1540.0, Icon::ToStart, Act::GoFirst, "Go to the first frame"),
-            (1592.0, Icon::PlayReverse, Act::PreviousFrame, "Previous frame"),
+            (
+                1592.0,
+                Icon::PlayReverse,
+                Act::PreviousFrame,
+                "Previous frame",
+            ),
             (1641.0, Icon::Stop, Act::Stop, "Stop"),
             (1689.0, Icon::Play, Act::TogglePlay, "Play"),
             (1742.0, Icon::ToEnd, Act::GoLast, "Go to the last frame"),
@@ -1235,6 +1243,10 @@ impl StudioApp {
             self.match_move_controls(ui, ctx, id);
         });
         self.effect_controls(ui, ctx, id);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.openfx_controls(ui, ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        self.openfx_browser_controls(ui, id);
         heading(ui, "Color");
         ui.horizontal(|ui| {
             ui.label(if graded { "Graded" } else { "Not graded" });
@@ -1348,11 +1360,12 @@ impl StudioApp {
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Slider::new(&mut e.amount, 0.0..=100.0)
-                        .text("Amount"),
-                );
-                if ui.button("Reset").on_hover_text("Reset to defaults").clicked() {
+                ui.add(egui::Slider::new(&mut e.amount, 0.0..=100.0).text("Amount"));
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Reset to defaults")
+                    .clicked()
+                {
                     let mut reset = picasso_core::Effect::new(e.kind);
                     reset.enabled = e.enabled;
                     e = reset;
@@ -1364,9 +1377,7 @@ impl StudioApp {
                 EffectKind::RgbMixer => {
                     // The 3x3 matrix: 9 values, each 0..2 where 1.0 = passthrough.
                     // Layout: row-major [R→R, R→G, R→B, G→R, G→G, G→B, B→R, B→G, B→B].
-                    ui.label(
-                        egui::RichText::new("RGB Mixer Matrix").size(14.0),
-                    );
+                    ui.label(egui::RichText::new("RGB Mixer Matrix").size(14.0));
                     ui.label(egui::RichText::new(
                         "Each cell is how much of that input channel goes into\nthat output channel. 1.00 = normal, 0.00 = none.",
                     ).size(11.0));
@@ -1396,11 +1407,12 @@ impl StudioApp {
                         "-100 = cooler (~10000 K, bluer), 0 = neutral (~6600 K),\n+100 = warmer (~3200 K, oranger).",
                     ).size(11.0));
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut e.params[0], -100.0..=100.0)
-                                .text("Shift"),
-                        );
-                        if ui.button("Neutral").on_hover_text("Reset to 0 (neutral)").clicked() {
+                        ui.add(egui::Slider::new(&mut e.params[0], -100.0..=100.0).text("Shift"));
+                        if ui
+                            .button("Neutral")
+                            .on_hover_text("Reset to 0 (neutral)")
+                            .clicked()
+                        {
                             e.params[0] = 0.0;
                         }
                     });
@@ -1410,16 +1422,16 @@ impl StudioApp {
                     ui.label(egui::RichText::new(
                         "Blur direction in degrees, 0 = to the right, 90 = down.\nAmount stretches it.",
                     ).size(11.0));
-                    ui.add(
-                        egui::Slider::new(&mut e.params[0], 0.0..=359.0)
-                            .text("Angle"),
-                    );
+                    ui.add(egui::Slider::new(&mut e.params[0], 0.0..=359.0).text("Angle"));
                 }
                 EffectKind::Diffusion => {
                     ui.label(egui::RichText::new("Diffusion").size(14.0));
-                    ui.label(egui::RichText::new(
-                        "Blurred duplicate, screen-blended back\nfor a soft glow look.",
-                    ).size(11.0));
+                    ui.label(
+                        egui::RichText::new(
+                            "Blurred duplicate, screen-blended back\nfor a soft glow look.",
+                        )
+                        .size(11.0),
+                    );
                 }
                 _ => {}
             }
@@ -1627,12 +1639,7 @@ impl StudioApp {
     }
 
     /// Position, scale, rotation and crop of the clip's picture.
-    fn stabilization_controls(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        id: picasso_core::ClipId,
-    ) {
+    fn stabilization_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
         let Some((_, clip)) = self.project().clip(id) else {
             return;
         };
@@ -1666,9 +1673,7 @@ impl StudioApp {
                     }
                 });
             if s.crop_mode == StabilizationCropMode::AutoZoom {
-                ui.add(
-                    egui::Slider::new(&mut s.crop_percent, 0.0..=50.0).text("Auto-zoom crop %"),
-                );
+                ui.add(egui::Slider::new(&mut s.crop_percent, 0.0..=50.0).text("Auto-zoom crop %"));
             }
             let analysing = self.stab_rx.is_some();
             if ui
@@ -1688,12 +1693,7 @@ impl StudioApp {
 
     /// Match Move: track a point through the clip on a background thread and drive the clip'"'"'s
     /// transform from the tracked data.
-    fn match_move_controls(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        id: picasso_core::ClipId,
-    ) {
+    fn match_move_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
         let Some((_, clip)) = self.project().clip(id) else {
             return;
         };
@@ -1726,9 +1726,17 @@ impl StudioApp {
         heading(ui, "Match Move");
         ui.horizontal(|ui| {
             ui.label("Track point:");
-            ui.add(egui::DragValue::new(&mut td.points[0].x).range(0.0..=1.0).speed(0.01));
+            ui.add(
+                egui::DragValue::new(&mut td.points[0].x)
+                    .range(0.0..=1.0)
+                    .speed(0.01),
+            );
             ui.label("x");
-            ui.add(egui::DragValue::new(&mut td.points[0].y).range(0.0..=1.0).speed(0.01));
+            ui.add(
+                egui::DragValue::new(&mut td.points[0].y)
+                    .range(0.0..=1.0)
+                    .speed(0.01),
+            );
             ui.label("y");
         });
         let analysing = self.match_move_rx.is_some();
@@ -1739,9 +1747,7 @@ impl StudioApp {
             self.start_match_move_analysis(ctx, id, path, td.points[0].clone());
         }
         if !td.analyzed_frames.is_empty() {
-            ui.label(
-                RichText::new(format!("{} frames tracked", td.analyzed_frames.len())).small(),
-            );
+            ui.label(RichText::new(format!("{} frames tracked", td.analyzed_frames.len())).small());
             if ui.button("Clear tracking data").clicked() {
                 self.run(Command::SetTrackingData {
                     clip: id,
@@ -1928,9 +1934,12 @@ fn text_plus_controls(ui: &mut Ui, st: &mut picasso_core::TextStyle) {
                 });
             ui.add_enabled(
                 st.animation != picasso_core::TitleAnimation::None,
-                egui::Slider::new(&mut st.animation_ms, picasso_core::title_animation::ANIMATION_MS)
-                    .text("Duration")
-                    .suffix(" ms"),
+                egui::Slider::new(
+                    &mut st.animation_ms,
+                    picasso_core::title_animation::ANIMATION_MS,
+                )
+                .text("Duration")
+                .suffix(" ms"),
             );
             ui.separator();
             ui.horizontal(|ui| {
@@ -2351,6 +2360,27 @@ mod tests {
                     "inspector={inspector}: the {tip:?} tooltip closes when the pointer leaves"
                 );
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl StudioApp {
+    fn openfx_browser_controls(&mut self, ui: &mut Ui, clip: picasso_core::ClipId) {
+        let Some((_, original)) = self.project().clip(clip) else {
+            return;
+        };
+        let mut effects = original.openfx.clone();
+        if effects.is_empty() {
+            return;
+        }
+        ui.heading("OpenFX filters");
+        ui.label("OpenFX requires the desktop app. Bypass these filters to render in the browser.");
+        if ui.button("Bypass OpenFX filters").clicked() {
+            for effect in &mut effects {
+                effect.enabled = false;
+            }
+            self.run(Command::SetOpenFxEffects { clip, effects });
         }
     }
 }

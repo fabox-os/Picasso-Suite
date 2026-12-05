@@ -334,6 +334,31 @@ fn prefer_x11_for_drops(mut options: eframe::NativeOptions) -> eframe::NativeOpt
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // Native plugin workers dispatch before window/audio/GPU initialization.
+    let worker_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(
+        worker_args.first().and_then(|a| a.to_str()),
+        Some("--ofx-worker" | "--ofx-cpu-worker")
+    ) {
+        let result = if worker_args.len() != 3 {
+            Err("Invalid OpenFX worker arguments".into())
+        } else if worker_args[0] == "--ofx-worker" {
+            picasso_ofx::worker_entry(
+                std::path::Path::new(&worker_args[1]),
+                std::path::Path::new(&worker_args[2]),
+            )
+        } else {
+            picasso_ofx::cpu::cpu_worker_entry(
+                std::path::Path::new(&worker_args[1]),
+                std::path::Path::new(&worker_args[2]),
+            )
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--menu-status") {
         println!("{}", picasso_ui::menu_status_markdown());
         return Ok(());

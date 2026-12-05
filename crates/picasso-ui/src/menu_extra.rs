@@ -787,6 +787,10 @@ impl StudioApp {
     /// Clip > Add to Media Pool as Stills: the picture at the playhead, at the project's size,
     /// becomes a still in the media pool (kept as a PNG in the app's Stills folder).
     pub(crate) fn still_to_pool(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.queue_openfx_picture(crate::openfx_ui::PictureAction::Pool) {
+            return;
+        }
         let (w, h) = (self.project().width, self.project().height);
         let png = match picasso_render::render_frame(
             self.session.project(),
@@ -803,7 +807,11 @@ impl StudioApp {
                 return;
             }
         };
-        let tc = self.tc(self.playhead as i64).replace(':', "_");
+        self.finish_pool_picture(png, self.playhead);
+    }
+
+    pub(crate) fn finish_pool_picture(&mut self, png: Vec<u8>, frame: u64) {
+        let tc = self.tc(frame as i64).replace(':', "_");
         let name = format!("Still {tc}.png");
         // On the desktop the picture is kept as a file, so the project can find it again.
         // (Tests leave the user's folder alone.)
@@ -856,7 +864,10 @@ impl StudioApp {
                     }
                 });
                 ui.add(egui::Slider::new(&mut volume, 0.0..=1.0).text("Monitor volume"));
-                ui.checkbox(&mut scrubbing, "Audio scrubbing (sound while the playhead is dragged)");
+                ui.checkbox(
+                    &mut scrubbing,
+                    "Audio scrubbing (sound while the playhead is dragged)",
+                );
                 ui.separator();
                 ui.heading("Interface");
                 ui.horizontal(|ui| {

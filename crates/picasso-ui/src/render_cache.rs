@@ -74,6 +74,17 @@ impl RenderCache {
             };
             parts.push(file_stamp(path));
         }
+        for track in project
+            .tracks
+            .iter()
+            .chain(project.timelines.iter().flat_map(|t| t.tracks.iter()))
+        {
+            for clip in &track.clips {
+                for effect in &clip.openfx {
+                    parts.push(file_stamp(&effect.binary));
+                }
+            }
+        }
         let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         let hash = content_hash(&slices);
         self.content = Some((stamp, hash));

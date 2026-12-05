@@ -91,3 +91,6 @@ pub fn menu_status_markdown() -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use update::{update_from_file, version_line};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod openfx_ui;

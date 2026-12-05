@@ -20,6 +20,7 @@ pub enum RenderError {
     /// The size is zero or too big.
     Size,
     Decode(String),
+    OpenFx(String),
     Encode(String),
     /// An exported frame could not be written.
     Sink(String),
@@ -30,6 +31,7 @@ impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Size => f.write_str("the picture size is zero or too big"),
+            Self::OpenFx(e) => write!(f, "OpenFX filter failed: {e}"),
             Self::Decode(e) => write!(f, "the image cannot be read: {e}"),
             Self::Encode(e) => write!(f, "the frame cannot be encoded: {e}"),
             Self::Sink(e) => write!(f, "the frame cannot be written: {e}"),
@@ -89,8 +91,44 @@ pub fn render_frame_alpha(
     if width == 0 || height == 0 || pixels > MAX_PIXELS {
         return Err(RenderError::Size);
     }
-    let (w, h) = (width as usize, height as usize);
-    let (rgba, exact) = compose_tracks(project, &project.tracks, cache, at, (w, h), alpha, 0);
+    // The first native host only supports scale 1. Run effects at project size,
+    // then resize the composed frame, so pixel-unit controls match export.
+    let has_openfx = project
+        .tracks
+        .iter()
+        .chain(project.timelines.iter().flat_map(|t| t.tracks.iter()))
+        .flat_map(|t| &t.clips)
+        .any(|c| c.openfx.iter().any(|e| e.enabled));
+    let native_size = has_openfx && (width != project.width || height != project.height);
+    let (draw_width, draw_height) = if native_size {
+        (project.width, project.height)
+    } else {
+        (width, height)
+    };
+    if draw_width == 0
+        || draw_height == 0
+        || u64::from(draw_width) * u64::from(draw_height) > MAX_PIXELS
+    {
+        return Err(RenderError::Size);
+    }
+    let (rgba, exact) = compose_tracks(
+        project,
+        &project.tracks,
+        cache,
+        at,
+        (draw_width as usize, draw_height as usize),
+        alpha,
+        0,
+    )?;
+    let rgba = if native_size {
+        let image =
+            image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(draw_width, draw_height, rgba)
+                .ok_or(RenderError::Size)?;
+        image::imageops::resize(&image, width, height, image::imageops::FilterType::Triangle)
+            .into_raw()
+    } else {
+        rgba
+    };
     Ok((
         Frame {
             width,
@@ -114,7 +152,7 @@ fn compose_tracks(
     (w, h): (usize, usize),
     alpha: bool,
     depth: u32,
-) -> (Vec<u8>, bool) {
+) -> Result<(Vec<u8>, bool), RenderError> {
     let mut out = [0u8, 0, 0, 255].repeat(w * h);
     let mut layer = vec![0u8; w * h * 4];
     let mut moved = Vec::new();
@@ -139,7 +177,7 @@ fn compose_tracks(
                     depth,
                     &mut first,
                     &mut moved,
-                );
+                )?;
             }
             if right.enabled {
                 exact &= draw_clip(
@@ -151,7 +189,7 @@ fn compose_tracks(
                     depth,
                     &mut layer,
                     &mut moved,
-                );
+                )?;
             } else {
                 layer.fill(0);
             }
@@ -204,6 +242,14 @@ fn compose_tracks(
                 at,
                 project.fps.as_f64() as f32,
             );
+            crate::openfx::apply(
+                project,
+                clip,
+                cache,
+                clip.source_frame_at(at),
+                (w, h),
+                &mut layer,
+            )?;
             let placed = clip.transform_at(at);
             let warp = clip_warp(clip, at, (w, h));
             if !placed.is_identity() || warp.is_some() {
@@ -225,7 +271,7 @@ fn compose_tracks(
                 depth,
                 &mut layer,
                 &mut moved,
-            );
+            )?;
             transform::blend(&mut out, &layer, opacity, clip.blend);
             for (c, px) in coverage.iter_mut().zip(layer.chunks_exact(4)) {
                 let a = f32::from(px[3]) / 255.0 * opacity;
@@ -245,7 +291,7 @@ fn compose_tracks(
         }
         px[3] = (c * 255.0).round() as u8;
     }
-    (out, exact)
+    Ok((out, exact))
 }
 
 /// The stabilization and match-move warp of `clip` at timeline frame `at`, on a picture of
@@ -272,10 +318,10 @@ fn draw_clip(
     depth: u32,
     layer: &mut [u8],
     moved: &mut Vec<u8>,
-) -> bool {
+) -> Result<bool, RenderError> {
     let Some(item) = project.media(clip.media) else {
         layer.fill(0);
-        return true;
+        return Ok(true);
     };
     let mut frame = clip.source_frame_at(at);
     if item.length.is_some_and(|l| frame >= l) {
@@ -286,7 +332,7 @@ fn draw_clip(
         match project.timeline_tracks(timeline) {
             Some(inner) if depth < MAX_DEPTH => {
                 let (nested, ok) =
-                    compose_tracks(project, inner, cache, frame, (w, h), true, depth + 1);
+                    compose_tracks(project, inner, cache, frame, (w, h), true, depth + 1)?;
                 layer.copy_from_slice(&nested);
                 exact = ok;
             }
@@ -304,6 +350,7 @@ fn draw_clip(
     }
     clip.apply_nodes(layer, w, h);
     apply_clip_effects(project, clip, item, cache, at, (w, h), layer);
+    crate::openfx::apply(project, clip, cache, frame, (w, h), layer)?;
     let placed = clip.transform_at(at);
     let warp = clip_warp(clip, at, (w, h));
     if !placed.is_identity() || warp.is_some() {
@@ -311,7 +358,7 @@ fn draw_clip(
         transform::apply(layer, moved, (w, h), &placed, warp.as_ref());
         layer.copy_from_slice(moved);
     }
-    exact
+    Ok(exact)
 }
 
 /// Applies the effects of `clip` in order. The ones that read other frames of the clip (Echo,
@@ -443,7 +490,7 @@ pub fn render_thumbnail_exact(
     let mut exact = true;
     if let MediaSource::Compound { timeline } = item.source {
         if let Some(inner) = project.timeline_tracks(timeline) {
-            let (nested, ok) = compose_tracks(project, inner, cache, 0, (w, h), true, 1);
+            let (nested, ok) = compose_tracks(project, inner, cache, 0, (w, h), true, 1)?;
             layer.copy_from_slice(&nested);
             exact = ok;
         }
@@ -480,7 +527,7 @@ pub fn render_media_frame(
     let mut layer = vec![0u8; w * h * 4];
     if let MediaSource::Compound { timeline } = item.source {
         if let Some(inner) = project.timeline_tracks(timeline) {
-            let (nested, _) = compose_tracks(project, inner, cache, frame, (w, h), true, 1);
+            let (nested, _) = compose_tracks(project, inner, cache, frame, (w, h), true, 1)?;
             layer.copy_from_slice(&nested);
         }
     } else {

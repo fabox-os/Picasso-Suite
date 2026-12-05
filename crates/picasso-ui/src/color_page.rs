@@ -402,9 +402,7 @@ fn measure_scope_pixels(frame: &Frame, kind: ScopeKind) -> (Option<ColorImage>, 
             }
             (Some(ColorImage::new([vs.size, vs.size], pixels)), None)
         }
-        ScopeKind::Histogram => {
-            (None, Some(histogram(&frame.rgba, w, h)))
-        }
+        ScopeKind::Histogram => (None, Some(histogram(&frame.rgba, w, h))),
     }
 }
 
@@ -417,12 +415,7 @@ fn measure_curve_pixels(frame: &Frame, mode: usize) -> (Option<Histogram>, Optio
     } else {
         (
             None,
-            Some(curve_histogram(
-                &frame.rgba,
-                w,
-                h,
-                curve_input_of(mode),
-            )),
+            Some(curve_histogram(&frame.rgba, w, h, curve_input_of(mode))),
         )
     }
 }
@@ -564,10 +557,7 @@ impl ColorPage {
         if let Some(img) = image {
             match &mut self.texture {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
-                None => {
-                    self.texture =
-                        Some(ctx.load_texture("scope", img, TextureOptions::LINEAR))
-                }
+                None => self.texture = Some(ctx.load_texture("scope", img, TextureOptions::LINEAR)),
             }
         }
         self.measured = Some((generation, self.kind));
@@ -1033,7 +1023,10 @@ fn paint_curve_input_histogram(p: &Painter, graph: Rect, bins: &[u32; 256], colo
     }
     p.add(egui::Shape::mesh(mesh));
     let edge: Vec<Pos2> = (0..256).map(|i| point(i, smooth(i))).collect();
-    p.add(egui::Shape::line(edge, Stroke::new(1.2, Color32::from_rgb(236, 236, 238))));
+    p.add(egui::Shape::line(
+        edge,
+        Stroke::new(1.2, Color32::from_rgb(236, 236, 238)),
+    ));
 }
 
 /// One wheel: its name, the value of an untouched channel, how far the puck reaches and how
@@ -1384,6 +1377,10 @@ impl StudioApp {
 
     /// Grabs the picture at the playhead, with the grade of its clip, into the gallery.
     pub(crate) fn grab_still(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.queue_openfx_picture(crate::openfx_ui::PictureAction::Gallery) {
+            return;
+        }
         let Some(clip) = self.current_clip() else {
             self.fail("there is no clip at the playhead");
             return;
@@ -1405,11 +1402,21 @@ impl StudioApp {
             self.fail("could not make the still's picture");
             return;
         };
+        self.finish_gallery_picture(grade, nodes, png, self.playhead);
+    }
+
+    pub(crate) fn finish_gallery_picture(
+        &mut self,
+        grade: picasso_core::ColorGrade,
+        nodes: Vec<picasso_core::ColorGrade>,
+        png: Vec<u8>,
+        frame: u64,
+    ) {
         let name = format!("1.{}.1", self.project().stills.len() + 1);
         if self
             .run(Command::GrabStill {
                 name: name.clone(),
-                frame: self.playhead,
+                frame,
                 grade,
                 nodes,
                 png: picasso_core::base64::encode(&png),
@@ -2849,9 +2856,17 @@ impl StudioApp {
             c.p.line_segment([pos2(graph.left(), y), pos2(graph.right(), y)], grid);
         }
         if self.current_clip().is_some() {
-            self.color
-                .measure_curve(ui.ctx(), self.viewer.frame.clone(), self.viewer.generation, mode);
-            match (hue_mode, &self.color.curve_input, &self.color.curve_histogram) {
+            self.color.measure_curve(
+                ui.ctx(),
+                self.viewer.frame.clone(),
+                self.viewer.generation,
+                mode,
+            );
+            match (
+                hue_mode,
+                &self.color.curve_input,
+                &self.color.curve_histogram,
+            ) {
                 (Some(m), Some(bins), _) => {
                     paint_curve_input_histogram(c.p, graph, bins, hue_curve_color(m));
                 }
@@ -2917,17 +2932,13 @@ impl StudioApp {
                     None => curves.add_point(k, x, y),
                 }
             };
-            let drag = |curves: &mut Curves, i: usize, x: f32, y: f32| {
-                match hue_mode {
-                    Some(m) => curves.move_hue_point(m, i, x, y),
-                    None => curves.move_point(k, i, x, y),
-                }
+            let drag = |curves: &mut Curves, i: usize, x: f32, y: f32| match hue_mode {
+                Some(m) => curves.move_hue_point(m, i, x, y),
+                None => curves.move_point(k, i, x, y),
             };
-            let pop = |curves: &mut Curves, i: usize| {
-                match hue_mode {
-                    Some(m) => curves.remove_hue_point(m, i),
-                    None => curves.remove_point(k, i),
-                }
+            let pop = |curves: &mut Curves, i: usize| match hue_mode {
+                Some(m) => curves.remove_hue_point(m, i),
+                None => curves.remove_point(k, i),
             };
             // Curves edited together take the edited curve's points.
             let sync = |curves: &mut Curves| {
@@ -3050,185 +3061,186 @@ impl StudioApp {
             }
         }
         if hue_mode.is_none() {
-        // Edit: which channels a drag on the curve changes, and how strongly each curve acts.
-        c.label(
-            1208.0,
-            738.0,
-            Align2::LEFT_CENTER,
-            "Edit",
-            10.5,
-            TEXT,
-            false,
-        );
-        paint_link(c, 1275.0, 738.0, self.color.curve_link);
-        if ui
-            .interact(
-                c.rect(1266.0, 729.0, 1284.0, 747.0),
-                ui.id().with("curve_link"),
-                Sense::click(),
-            )
-            .on_hover_text("Edit the channels together")
-            .clicked()
-        {
-            self.color.curve_link ^= true;
-        }
-        let channels = [
-            (
-                "Y",
-                Color32::from_rgb(214, 214, 216),
-                Color32::from_rgb(30, 30, 32),
-            ),
-            ("R", Color32::from_rgb(226, 40, 40), theme::WHITE),
-            ("G", Color32::from_rgb(40, 172, 64), theme::WHITE),
-            ("B", Color32::from_rgb(46, 92, 230), theme::WHITE),
-        ];
-        for (i, (name, fill, text)) in channels.iter().enumerate() {
-            let x = 1298.0 + 26.7 * i as f32;
-            let rect = c.rect(x - 10.0, 729.0, x + 10.0, 747.0);
-            let on = self.color.curve_channels[i];
-            c.p.rect_filled(
-                rect,
-                2.0,
-                if on { *fill } else { fill.gamma_multiply(0.35) },
+            // Edit: which channels a drag on the curve changes, and how strongly each curve acts.
+            c.label(
+                1208.0,
+                738.0,
+                Align2::LEFT_CENTER,
+                "Edit",
+                10.5,
+                TEXT,
+                false,
             );
-            crate::i18n::paint_text(&c.p,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *name,
-                theme::semibold(9.5 * R),
-                *text,
-            );
-            if ui
-                .interact(rect, ui.id().with(("curve_channel", i)), Sense::click())
-                .clicked()
-            {
-                self.color.curve_channels[i] ^= true;
-            }
-        }
-        c.icon(1421.0, 738.0, Icon::Reset, GREY, 0.5);
-        if ui
-            .interact(
-                c.rect(1411.0, 728.0, 1431.0, 748.0),
-                ui.id().with("curve_reset"),
-                Sense::click(),
-            )
-            .on_hover_text("Reset the chosen curves")
-            .clicked()
-        {
-            let straight = Curves::default();
-            for &t in &targets {
-                curves.points[t] = straight.points[t].clone();
-                curves.intensity[t] = 100.0;
-            }
-        }
-        let knobs = [
-            Color32::from_rgb(232, 232, 234),
-            Color32::from_rgb(226, 40, 40),
-            Color32::from_rgb(40, 172, 64),
-            Color32::from_rgb(46, 92, 230),
-        ];
-        for (i, knob) in knobs.into_iter().enumerate() {
-            let y = 770.0 + 25.0 * i as f32;
-            let value = curves.intensity[i];
-            c.line((1211.0, y), (1332.0, y), 1.0, Color32::from_rgb(70, 70, 76));
-            let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
-            c.p.circle_filled(c.at(kx, y), 3.6 * R, knob);
-            if let Some(v) = value_box(
-                ui,
-                c,
-                ("curve_intensity", i),
-                (1342.0, y - 9.0, 1390.0, y + 9.0),
-                value,
-                &format!("{value:.0}"),
-                0.5,
-                100.0,
-            ) {
-                curves.intensity[i] = v.clamp(0.0, 100.0);
-            }
-            c.icon(1421.0, y, Icon::Reset, GREY, 0.5);
+            paint_link(c, 1275.0, 738.0, self.color.curve_link);
             if ui
                 .interact(
-                    c.rect(1411.0, y - 10.0, 1431.0, y + 10.0),
-                    ui.id().with(("curve_intensity_reset", i)),
+                    c.rect(1266.0, 729.0, 1284.0, 747.0),
+                    ui.id().with("curve_link"),
+                    Sense::click(),
+                )
+                .on_hover_text("Edit the channels together")
+                .clicked()
+            {
+                self.color.curve_link ^= true;
+            }
+            let channels = [
+                (
+                    "Y",
+                    Color32::from_rgb(214, 214, 216),
+                    Color32::from_rgb(30, 30, 32),
+                ),
+                ("R", Color32::from_rgb(226, 40, 40), theme::WHITE),
+                ("G", Color32::from_rgb(40, 172, 64), theme::WHITE),
+                ("B", Color32::from_rgb(46, 92, 230), theme::WHITE),
+            ];
+            for (i, (name, fill, text)) in channels.iter().enumerate() {
+                let x = 1298.0 + 26.7 * i as f32;
+                let rect = c.rect(x - 10.0, 729.0, x + 10.0, 747.0);
+                let on = self.color.curve_channels[i];
+                c.p.rect_filled(
+                    rect,
+                    2.0,
+                    if on { *fill } else { fill.gamma_multiply(0.35) },
+                );
+                crate::i18n::paint_text(
+                    &c.p,
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *name,
+                    theme::semibold(9.5 * R),
+                    *text,
+                );
+                if ui
+                    .interact(rect, ui.id().with(("curve_channel", i)), Sense::click())
+                    .clicked()
+                {
+                    self.color.curve_channels[i] ^= true;
+                }
+            }
+            c.icon(1421.0, 738.0, Icon::Reset, GREY, 0.5);
+            if ui
+                .interact(
+                    c.rect(1411.0, 728.0, 1431.0, 748.0),
+                    ui.id().with("curve_reset"),
+                    Sense::click(),
+                )
+                .on_hover_text("Reset the chosen curves")
+                .clicked()
+            {
+                let straight = Curves::default();
+                for &t in &targets {
+                    curves.points[t] = straight.points[t].clone();
+                    curves.intensity[t] = 100.0;
+                }
+            }
+            let knobs = [
+                Color32::from_rgb(232, 232, 234),
+                Color32::from_rgb(226, 40, 40),
+                Color32::from_rgb(40, 172, 64),
+                Color32::from_rgb(46, 92, 230),
+            ];
+            for (i, knob) in knobs.into_iter().enumerate() {
+                let y = 770.0 + 25.0 * i as f32;
+                let value = curves.intensity[i];
+                c.line((1211.0, y), (1332.0, y), 1.0, Color32::from_rgb(70, 70, 76));
+                let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
+                c.p.circle_filled(c.at(kx, y), 3.6 * R, knob);
+                if let Some(v) = value_box(
+                    ui,
+                    c,
+                    ("curve_intensity", i),
+                    (1342.0, y - 9.0, 1390.0, y + 9.0),
+                    value,
+                    &format!("{value:.0}"),
+                    0.5,
+                    100.0,
+                ) {
+                    curves.intensity[i] = v.clamp(0.0, 100.0);
+                }
+                c.icon(1421.0, y, Icon::Reset, GREY, 0.5);
+                if ui
+                    .interact(
+                        c.rect(1411.0, y - 10.0, 1431.0, y + 10.0),
+                        ui.id().with(("curve_intensity_reset", i)),
+                        Sense::click(),
+                    )
+                    .clicked()
+                {
+                    curves.intensity[i] = 100.0;
+                }
+            }
+
+            // Soft Clip: how the curve rolls off at black and white, as four numbers.
+            c.label(
+                1207.0,
+                888.0,
+                Align2::LEFT_CENTER,
+                "Soft Clip",
+                10.5,
+                TEXT,
+                false,
+            );
+            paint_link(c, 1302.0, 888.0, true);
+            for (i, (name, fill, _)) in channels.iter().skip(1).enumerate() {
+                let x = 1325.0 + 27.0 * i as f32;
+                let rect = c.rect(x - 10.0, 879.0, x + 10.0, 897.0);
+                c.p.rect_filled(rect, 2.0, *fill);
+                crate::i18n::paint_text(
+                    &c.p,
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *name,
+                    theme::semibold(9.5 * R),
+                    theme::WHITE,
+                );
+            }
+            c.icon(1421.0, 888.0, Icon::Reset, GREY, 0.5);
+            if ui
+                .interact(
+                    c.rect(1411.0, 878.0, 1431.0, 898.0),
+                    ui.id().with("soft_clip_reset"),
                     Sense::click(),
                 )
                 .clicked()
             {
-                curves.intensity[i] = 100.0;
+                curves.soft_clip = SOFT_CLIP_NONE;
             }
-        }
-
-        // Soft Clip: how the curve rolls off at black and white, as four numbers.
-        c.label(
-            1207.0,
-            888.0,
-            Align2::LEFT_CENTER,
-            "Soft Clip",
-            10.5,
-            TEXT,
-            false,
-        );
-        paint_link(c, 1302.0, 888.0, true);
-        for (i, (name, fill, _)) in channels.iter().skip(1).enumerate() {
-            let x = 1325.0 + 27.0 * i as f32;
-            let rect = c.rect(x - 10.0, 879.0, x + 10.0, 897.0);
-            c.p.rect_filled(rect, 2.0, *fill);
-            crate::i18n::paint_text(&c.p,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *name,
-                theme::semibold(9.5 * R),
-                theme::WHITE,
-            );
-        }
-        c.icon(1421.0, 888.0, Icon::Reset, GREY, 0.5);
-        if ui
-            .interact(
-                c.rect(1411.0, 878.0, 1431.0, 898.0),
-                ui.id().with("soft_clip_reset"),
-                Sense::click(),
-            )
-            .clicked()
-        {
-            curves.soft_clip = SOFT_CLIP_NONE;
-        }
-        // Low, High, then L.S. and H.S. (low soft and high soft), as numbers from 0 to 100.
-        for (i, (name, label_right, x0, x1, y)) in [
-            ("Low", 1243.0, 1252.0, 1297.0, 931.0),
-            ("High", 1352.0, 1360.0, 1405.0, 931.0),
-            ("L.S.", 1243.0, 1252.0, 1297.0, 957.0),
-            ("H.S.", 1352.0, 1360.0, 1405.0, 957.0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // The array is low, low soft, high, high soft; the screen is low, high, L.S., H.S.
-            let slot = [0, 2, 1, 3][i];
-            c.label(
-                label_right,
-                y,
-                Align2::RIGHT_CENTER,
-                name,
-                10.5,
-                LABEL,
-                false,
-            );
-            let value = curves.soft_clip[slot] * 100.0;
-            if let Some(v) = value_box(
-                ui,
-                c,
-                ("soft_clip", i),
-                (x0, y - 9.0, x1, y + 9.0),
-                value,
-                &format!("{value:.1}"),
-                0.5,
-                SOFT_CLIP_NONE[slot] * 100.0,
-            ) {
-                curves.soft_clip[slot] = (v / 100.0).clamp(0.0, 1.0);
+            // Low, High, then L.S. and H.S. (low soft and high soft), as numbers from 0 to 100.
+            for (i, (name, label_right, x0, x1, y)) in [
+                ("Low", 1243.0, 1252.0, 1297.0, 931.0),
+                ("High", 1352.0, 1360.0, 1405.0, 931.0),
+                ("L.S.", 1243.0, 1252.0, 1297.0, 957.0),
+                ("H.S.", 1352.0, 1360.0, 1405.0, 957.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The array is low, low soft, high, high soft; the screen is low, high, L.S., H.S.
+                let slot = [0, 2, 1, 3][i];
+                c.label(
+                    label_right,
+                    y,
+                    Align2::RIGHT_CENTER,
+                    name,
+                    10.5,
+                    LABEL,
+                    false,
+                );
+                let value = curves.soft_clip[slot] * 100.0;
+                if let Some(v) = value_box(
+                    ui,
+                    c,
+                    ("soft_clip", i),
+                    (x0, y - 9.0, x1, y + 9.0),
+                    value,
+                    &format!("{value:.1}"),
+                    0.5,
+                    SOFT_CLIP_NONE[slot] * 100.0,
+                ) {
+                    curves.soft_clip[slot] = (v / 100.0).clamp(0.0, 1.0);
+                }
             }
-        }
-        }
-        else {
+        } else {
             // Hue/sat/lum curves get one intensity slider for the curve being edited.
             let m = hue_mode.unwrap_or(0);
             c.label(
@@ -3241,7 +3253,12 @@ impl StudioApp {
                 false,
             );
             let value = curves.hue_intensity[m];
-            c.line((1211.0, 770.0), (1332.0, 770.0), 1.0, Color32::from_rgb(70, 70, 76));
+            c.line(
+                (1211.0, 770.0),
+                (1332.0, 770.0),
+                1.0,
+                Color32::from_rgb(70, 70, 76),
+            );
             let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
             c.p.circle_filled(c.at(kx, 770.0), 3.6 * R, hue_curve_color(m));
             if let Some(v) = value_box(

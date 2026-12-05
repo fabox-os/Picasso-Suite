@@ -17,6 +17,7 @@ picasso-ui.workspace = true
 
 # Agents.md: "Graphics: wgpu only, no glow". The desktop app draws with wgpu (Vulkan, Metal, DX12).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+picasso-ofx.workspace = true
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }  # MIT OR Apache-2.0
 image.workspace = true
 picasso-decode.workspace = true  # the graphics check asks whether video decodes on the card

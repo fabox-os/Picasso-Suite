@@ -8,6 +8,10 @@ const MAX_REQUEST_BYTES: u64 = 16 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct FrameRequest {
     pub plugin_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<[u32; 2]>,
     pub width: u32,
     pub height: u32,
     /// OFX frame time, not seconds. Only this input frame is available.
@@ -19,6 +23,8 @@ impl FrameRequest {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             plugin_index: 0,
+            expected_identifier: None,
+            expected_version: None,
             width,
             height,
             time: 0.0,

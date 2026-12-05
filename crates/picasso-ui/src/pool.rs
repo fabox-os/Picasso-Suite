@@ -143,7 +143,7 @@ impl Pool {
         let (frame, exact) = render_thumbnail_exact(
             project,
             item,
-            &cache.for_thumbnails(),
+            &cache.for_thumbnails().without_openfx_processor(),
             THUMB.x as u32,
             THUMB.y as u32,
         )

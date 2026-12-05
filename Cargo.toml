@@ -11,6 +11,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # internal
+picasso-ofx = { path = "crates/picasso-ofx" }
 picasso-color = { path = "crates/picasso-color" }
 picasso-audio = { path = "crates/picasso-audio" }
 picasso-export = { path = "crates/picasso-export" }
@@ -41,8 +42,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 winit = { path = "third_party/winit" }
 
 [workspace.lints.rust]
-# Denied everywhere; picasso-decode's `hw` module (FFmpeg's hardware devices, which ffmpeg-next
-# does not wrap) is the one place that allows it.
+# Denied by default. Narrow FFI boundaries opt in: picasso-decode hardware devices
+# and picasso-ofx's disposable native worker. Core and renderer remain safe Rust.
 unsafe_code = "deny"
 
 [workspace.lints.clippy]

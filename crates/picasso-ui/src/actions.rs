@@ -38,6 +38,7 @@ pub(crate) struct ClipCopy {
     blend: picasso_core::BlendMode,
     sound: bool,
     nodes: Vec<ColorGrade>,
+    openfx: Vec<picasso_core::OpenFxEffect>,
     /// The link the copied clip had, so pasted copies of linked clips are linked again.
     link: Option<u64>,
 }
@@ -394,6 +395,7 @@ impl StudioApp {
                 blend: c.blend,
                 sound: c.sound,
                 nodes: c.nodes,
+                openfx: c.openfx,
                 link: c.link,
                 reverse: c.reverse,
                 freeze: c.freeze,
@@ -448,6 +450,7 @@ impl StudioApp {
                     blend: c.blend,
                     sound: c.sound,
                     nodes: c.nodes.clone(),
+                    openfx: c.openfx.clone(),
                     reverse: c.reverse,
                     freeze: c.freeze,
                 })
@@ -563,6 +566,7 @@ impl StudioApp {
                             blend: picasso_core::BlendMode::Normal,
                             sound: true,
                             nodes: Vec::new(),
+                            openfx: Vec::new(),
                             reverse: c.reverse,
                             freeze: c.freeze,
                         })
@@ -1187,31 +1191,36 @@ impl StudioApp {
             Act::DipMusic => self.dip_music(),
             Act::RemoveVoiceDip => self.remove_voice_dip(),
             Act::AutoSubtitles => self.open_auto_subtitles(),
-            Act::ApplyLook(i) => match (self.target_clip(), picasso_core::effect_looks::LOOKS.get(i)) {
-                (Some(clip), Some(look)) => {
-                    let mut effects = self
-                        .project()
-                        .clip(clip)
-                        .map(|(_, c)| c.effects.clone())
-                        .unwrap_or_default();
-                    if effects.len() + look.effects.len() > picasso_core::MAX_EFFECTS {
-                        self.fail(format!(
-                            "{} adds {} effects: a clip has at most {}",
-                            look.label,
-                            look.effects.len(),
-                            picasso_core::MAX_EFFECTS
-                        ));
-                    } else {
-                        effects.extend(look.effect_list());
-                        if self.run(Command::SetEffects { clip, effects }).is_some() {
-                            self.inspector_open = true;
-                            self.info(format!("Added the look {}: change it in the Inspector", look.label));
+            Act::ApplyLook(i) => {
+                match (self.target_clip(), picasso_core::effect_looks::LOOKS.get(i)) {
+                    (Some(clip), Some(look)) => {
+                        let mut effects = self
+                            .project()
+                            .clip(clip)
+                            .map(|(_, c)| c.effects.clone())
+                            .unwrap_or_default();
+                        if effects.len() + look.effects.len() > picasso_core::MAX_EFFECTS {
+                            self.fail(format!(
+                                "{} adds {} effects: a clip has at most {}",
+                                look.label,
+                                look.effects.len(),
+                                picasso_core::MAX_EFFECTS
+                            ));
+                        } else {
+                            effects.extend(look.effect_list());
+                            if self.run(Command::SetEffects { clip, effects }).is_some() {
+                                self.inspector_open = true;
+                                self.info(format!(
+                                    "Added the look {}: change it in the Inspector",
+                                    look.label
+                                ));
+                            }
                         }
                     }
+                    (None, _) => self.fail("select a clip first"),
+                    (_, None) => {}
                 }
-                (None, _) => self.fail("select a clip first"),
-                (_, None) => {}
-            },
+            }
             Act::AddEffect(kind) => match self.target_clip() {
                 Some(clip) => {
                     if self.run(Command::AddEffect { clip, kind }).is_some() {
@@ -1589,9 +1598,7 @@ impl StudioApp {
             Act::ExportLog => self.export_log(ctx),
             // The browser build's messages are in the browser's console.
             #[cfg(target_arch = "wasm32")]
-            Act::ExportLog => {
-                self.info("the browser's console (F12) holds this page's log")
-            }
+            Act::ExportLog => self.info("the browser's console (F12) holds this page's log"),
             #[cfg(not(target_arch = "wasm32"))]
             Act::CheckForUpdates => self.updater.check(ctx),
             // The browser build is the page itself: reloading it gets the latest version.

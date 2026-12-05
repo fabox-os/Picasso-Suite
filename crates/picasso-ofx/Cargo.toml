@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+editor = ["dep:picasso-core", "dep:picasso-render"]
+
 [dependencies]
+picasso-core = { workspace = true, optional = true }
+picasso-render = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
