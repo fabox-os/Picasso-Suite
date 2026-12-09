@@ -2057,6 +2057,10 @@ impl StudioApp {
                 warp: Default::default(),
             }
         };
+        // The pool's rect is rewritten by whichever page draws it this frame; a page that
+        // hides its pool (the Edit page's Effects Library, say) must not leave a stale one
+        // for Ctrl+A to hit.
+        self.pool_rect = None;
         if self.page == Page::Cut {
             self.cut_page(ui, ctx, &s);
         } else if self.page == Page::Deliver {
