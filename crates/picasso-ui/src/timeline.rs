@@ -1439,26 +1439,72 @@ impl StudioApp {
                 ..
             } => {
                 if new_track {
-                    // Create the track first, then move the clip onto it, as one undo step.
-                    let kind = self
+                    // The selection keeps its shape: one new track per source track the
+                    // movers came from (in source order), then every clip lands on its own
+                    // new track at the same time offset — a single undo step, all or none.
+                    let Some((pt, pc)) = self.project().clip(clip) else {
+                        return;
+                    };
+                    let Some(primary_from_track) = self
                         .project()
-                        .clip(clip)
-                        .map(|(t, _)| t.kind)
-                        .unwrap_or(TrackKind::Video);
-                    if let Err(e) = self.session.dispatch_all_then(
-                        vec![Command::AddTrack { kind }],
-                        |outcomes| {
-                            let new_track_id = match outcomes.first() {
-                                Some(Outcome::Track(id)) => *id,
-                                _ => return Vec::new(),
-                            };
-                            vec![Command::MoveClip {
-                                clip,
-                                track: new_track_id,
-                                start,
-                            }]
-                        },
-                    ) {
+                        .tracks
+                        .iter()
+                        .position(|t| t.id == pt.id)
+                    else {
+                        return;
+                    };
+                    let dt = start as i64 - pc.start as i64;
+                    // The source tracks the movers leave, deduplicated and sorted: each
+                    // becomes one new track, so members keep their track offsets.
+                    let mut origins = vec![primary_from_track];
+                    for m in &group {
+                        if !origins.contains(&m.from_track) {
+                            origins.push(m.from_track);
+                        }
+                    }
+                    origins.sort_unstable();
+                    let add: Vec<Command> = origins
+                        .iter()
+                        .map(|&ti| Command::AddTrack {
+                            kind: self.project().tracks[ti].kind,
+                        })
+                        .collect();
+                    // (clip, position of its source track in `origins`, start frame)
+                    let mut movers: Vec<(ClipId, usize, u64)> = vec![(
+                        clip,
+                        origins.iter().position(|&t| t == primary_from_track).unwrap_or(0),
+                        start,
+                    )];
+                    for m in &group {
+                        if let Some(pos) = origins.iter().position(|&t| t == m.from_track) {
+                            movers.push((
+                                m.clip,
+                                pos,
+                                (m.from_start as i64 + dt).max(0) as u64,
+                            ));
+                        }
+                    }
+                    let result = self.session.dispatch_all_then(add, |outcomes| {
+                        let new_ids: Vec<picasso_core::TrackId> = outcomes
+                            .iter()
+                            .filter_map(|o| match o {
+                                Outcome::Track(id) => Some(*id),
+                                _ => None,
+                            })
+                            .collect();
+                        if new_ids.len() != origins.len() {
+                            return Vec::new();
+                        }
+                        movers
+                            .iter()
+                            .map(|(c, pos, s)| Command::MoveClip {
+                                clip: *c,
+                                track: new_ids[*pos],
+                                start: *s,
+                            })
+                            .collect()
+                    });
+                    if let Err(e) = result {
                         self.fail(e);
                     }
                     return;
@@ -4009,6 +4055,69 @@ mod drop_tests {
         assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary keeps its start");
         assert_eq!(p.clip(b).unwrap().0.id, v2, "the member stays on V2");
         assert_eq!(p.clip(b).unwrap().1.start, 300, "the member keeps its start");
+    }
+
+    /// A grouped drag dropped above the top row creates one new track per source track and
+    /// lands every member on its own, keeping the time offset — one undo step.
+    #[test]
+    fn a_group_drag_to_a_new_track_moves_the_whole_selection() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        // AddTrack appends: V2 lands at index 2, after A1.
+        app.run(Command::AddTrack {
+            kind: TrackKind::Video,
+        });
+        let v2 = app.project().tracks[2].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v2, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 50,
+            ok: true,
+            new_track: true,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 2,
+                from_start: 300,
+                track: 2,
+                start: 300,
+                ok: false,
+            }],
+        };
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.tracks.len(), 5, "two new tracks for two source tracks");
+        let (ta, ca) = p.clip(a).unwrap();
+        let (tb, cb) = p.clip(b).unwrap();
+        assert_ne!(ta.id, v1, "the primary left V1");
+        assert_ne!(tb.id, v2, "the member left V2");
+        assert_ne!(ta.id, tb.id, "each member got its own new track");
+        assert_eq!(ca.start, 50, "the primary keeps the drop's time");
+        assert_eq!(cb.start, 350, "the member keeps its offset");
+        assert!(
+            p.tracks.iter().all(|t| t.kind == TrackKind::Video || t.id == p.tracks[1].id),
+            "only video tracks were added"
+        );
+
+        // One undo takes the whole drop back.
+        assert!(app.session.undo());
+        let p = app.project();
+        assert_eq!(p.tracks.len(), 3, "the new tracks are gone");
+        assert_eq!(p.clip(a).unwrap().0.id, v1);
+        assert_eq!(p.clip(a).unwrap().1.start, 0);
+        assert_eq!(p.clip(b).unwrap().0.id, v2);
+        assert_eq!(p.clip(b).unwrap().1.start, 300);
     }
 
     /// Dropping several chosen pool clips places them all back to back, one undo step.
