@@ -1283,17 +1283,25 @@ impl StudioApp {
                             .map(|m| {
                                 let n_tracks = self.project().tracks.len() as i64;
                                 let mut nt = m.from_track as i64 + dk;
-                                if nt < 0
-                                    || nt >= n_tracks
-                                    || self.project().tracks[nt as usize].kind
-                                        != self.project().tracks[m.from_track].kind
-                                {
+                                let dest_valid = nt >= 0
+                                    && nt < n_tracks
+                                    && self.project().tracks[nt as usize].kind
+                                        == self.project().tracks[m.from_track].kind;
+                                if !dest_valid {
                                     nt = m.from_track as i64;
                                 }
-                                let ns = (m.from_start as i64 + dt).max(0) as u64;
+                                // A member whose destination is unusable is a no-op: it keeps
+                                // its place, and the whole drag is refused on release rather
+                                // than leaving the selection split apart.
+                                let ns = if dest_valid {
+                                    (m.from_start as i64 + dt).max(0) as u64
+                                } else {
+                                    m.from_start
+                                };
                                 // Whether the member's destination is usable; whether the
                                 // whole set fits is checked together when the drag ends.
-                                let ok = !self.project().tracks[nt as usize].locked
+                                let ok = dest_valid
+                                    && !self.project().tracks[nt as usize].locked
                                     && self.project().clip(m.clip).is_some_and(|(t, c)| {
                                         !t.locked && !c.locked
                                     });
@@ -1314,6 +1322,8 @@ impl StudioApp {
                     // track and clip are not locked.
                     self.project().clip(clip).is_some_and(|(t, c)| !t.locked && !c.locked)
                 } else {
+                    // The primary only goes where every member of the selection can follow:
+                    // a member that cannot keeps its place, so the whole move is refused.
                     self.project().tracks.get(target_track).is_some_and(|t| !t.locked)
                         && self.would_work(
                             view,
@@ -1323,6 +1333,7 @@ impl StudioApp {
                                 start: eff_start,
                             },
                         )
+                        && group.iter().all(|m| m.ok)
                 };
                 view.drag = Drag::Move {
                     clip,
@@ -1476,7 +1487,7 @@ impl StudioApp {
                     let mut moves: Vec<(ClipId, picasso_core::TrackId, u64, u64)> =
                         vec![(clip, track_id, start, primary_from)];
                     for m in &group {
-                        if m.start == m.from_start && m.track == m.from_track {
+                        if !m.ok || (m.start == m.from_start && m.track == m.from_track) {
                             continue;
                         }
                         if let Some(t) = self.project().tracks.get(m.track) {
@@ -3921,6 +3932,83 @@ mod drop_tests {
         let p = app.project();
         assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary stays too");
         assert_eq!(p.clip(b).unwrap().1.start, 300);
+    }
+
+    /// V2 on top, V1 below it, A1 at the bottom: three tracks, two of them video.
+    fn three_track_geo() -> Geo {
+        let mut order = [0u8; MAX_ROWS];
+        let mut row_of = [HIDDEN_ROW; MAX_ROWS];
+        order[0] = 2; // V2
+        order[1] = 0; // V1
+        order[2] = 1; // A1
+        row_of[2] = 0;
+        row_of[0] = 1;
+        row_of[1] = 2;
+        Geo {
+            left: 0.0,
+            top: 0.0,
+            zoom: 1.0,
+            scroll: 0.0,
+            tracks: 3,
+            ruler_h: 20.0,
+            row_h: 100.0,
+            order,
+            row_of,
+            videos: 2,
+            body_top: 100.0,
+            audio_h: 30.0,
+            vscroll: 0.0,
+        }
+    }
+
+    /// A member whose track offset would leave the project makes the whole drag a no-op:
+    /// the primary does not move either, so the selection never comes apart.
+    #[test]
+    fn a_group_drag_with_a_member_off_the_tracks_moves_nothing() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        // AddTrack appends: V2 lands at index 2, after A1.
+        app.run(Command::AddTrack {
+            kind: TrackKind::Video,
+        });
+        let v2 = app.project().tracks[2].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v2, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = three_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 2,
+                from_start: 300,
+                track: 2,
+                start: 300,
+                ok: true,
+            }],
+        };
+        // The primary lands on V2 (a valid video row), but the member's track offset
+        // (+2) would take it to index 4, past the last track: nothing may move.
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().0.id, v1, "the primary stays on V1");
+        assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary keeps its start");
+        assert_eq!(p.clip(b).unwrap().0.id, v2, "the member stays on V2");
+        assert_eq!(p.clip(b).unwrap().1.start, 300, "the member keeps its start");
     }
 
     /// Dropping several chosen pool clips places them all back to back, one undo step.
