@@ -629,13 +629,22 @@ impl StudioApp {
     /// `pool_item_rects` holds this frame's rects and clips enter the selection as the
     /// rectangle reaches them.
     fn pool_marquee_tick(&mut self, background: &egui::Response, ui: &mut Ui) {
+        // The pointer positions are global; the pool's rects are in its layer's coordinates
+        // (the Media page draws the pool scaled), so both ends are brought into it.
+        let to_layer = |p: Pos2| {
+            ui.ctx()
+                .layer_transform_from_global(ui.layer_id())
+                .map_or(p, |t| t * p)
+        };
         if background.drag_started() {
-            self.pool_marquee = ui.input(|i| i.pointer.press_origin());
+            self.pool_marquee = ui
+                .input(|i| i.pointer.press_origin())
+                .map(to_layer);
         }
         if background.dragged() {
             if let (Some(a), Some(b)) = (
                 self.pool_marquee,
-                ui.input(|i| i.pointer.interact_pos()),
+                ui.input(|i| i.pointer.interact_pos()).map(to_layer),
             ) {
                 self.pool_marquee_select(a, b);
             }
@@ -648,9 +657,14 @@ impl StudioApp {
 
     /// The drag-selection rectangle, while a marquee drag on the pool's empty part lasts.
     fn draw_pool_marquee(&self, ui: &mut Ui) {
+        let to_layer = |p: Pos2| {
+            ui.ctx()
+                .layer_transform_from_global(ui.layer_id())
+                .map_or(p, |t| t * p)
+        };
         let (Some(a), Some(b)) = (
             self.pool_marquee,
-            ui.input(|i| i.pointer.interact_pos()),
+            ui.input(|i| i.pointer.interact_pos()).map(to_layer),
         ) else {
             return;
         };

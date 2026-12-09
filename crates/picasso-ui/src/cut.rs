@@ -365,10 +365,12 @@ impl StudioApp {
         let label_x = l.p(219.0, 0.0).x;
         for (name, audio, has_sel, track, row_top, h) in &rows {
             // Clicking the track's name selects its clips, as Resolve's does. Registered before
-            // the buttons below so they keep their own clicks.
+            // the buttons below so they keep their own clicks. A sound row's name sits above
+            // its strip, so the hit area reaches up to it.
+            let hit_top = if *audio { row_top - 14.0 * R } else { *row_top };
             let label_hit = ui.interact(
                 Rect::from_min_max(
-                    pos2(column, *row_top),
+                    pos2(column, hit_top),
                     pos2(l.p(233.0, 0.0).x, row_top + h),
                 ),
                 ui.id().with(("cut_track_label", *track)),

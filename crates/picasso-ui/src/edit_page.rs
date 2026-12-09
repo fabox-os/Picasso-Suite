@@ -698,6 +698,8 @@ impl StudioApp {
 
     /// The media pool: the clips of the Master bin, or a note when there are none.
     fn edit_pool(&mut self, ui: &mut Ui, ctx: &Context, e: &Ed) {
+        // Where the pool is, so Ctrl+A over it picks its clips (see `run_shortcuts`).
+        self.pool_rect = Some(e.rect(243.0, 196.0, 682.0, PAGE_BAR - 6.0));
         e.band(235.0, TOOLBAR2_END + 1.0, 688.0, PAGE_BAR, BG);
         e.label(
             247.0,

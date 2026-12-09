@@ -162,15 +162,17 @@ impl StudioApp {
         let anchor = self
             .selection
             .or_else(|| self.selected_more.iter().next().copied());
+        // The range runs between the two clips' starts: a clip that begins where the endpoint
+        // ends is past it, not inside it.
         let range = anchor
             .and_then(|a| project.clip(a).map(|(_, c)| c.start))
-            .zip(project.clip(id).map(|(_, c)| (c.start, c.end())));
-        let Some((a_start, (b_start, b_end))) = range else {
+            .zip(project.clip(id).map(|(_, c)| c.start));
+        let Some((a_start, b_start)) = range else {
             self.select_only(id);
             return;
         };
         let (lo, hi) = if a_start <= b_start {
-            (a_start, b_end)
+            (a_start, b_start)
         } else {
             (b_start, a_start)
         };
@@ -1779,7 +1781,7 @@ impl StudioApp {
             if ctx.input_mut(|i| i.consume_shortcut(&binding.shortcut)) {
                 // Select All over the media pool picks its clips; anywhere else, the timeline's.
                 if binding.act == Act::SelectAll
-                    && matches!(self.page, Page::Cut | Page::Media)
+                    && matches!(self.page, Page::Cut | Page::Media | Page::Edit)
                     && ctx
                         .input(|i| i.pointer.hover_pos())
                         .is_some_and(|p| self.pool_rect.is_some_and(|r| r.contains(p)))

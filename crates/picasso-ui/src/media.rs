@@ -1356,8 +1356,13 @@ impl StudioApp {
             FILE_TEXT,
         );
         let area = s.r(STORAGE_RIGHT + 1.0, y0 + rx(31.0), VIEWER_RIGHT - 1.0, y1);
-        // Where the pool is, so Ctrl+A over it picks its clips (see `run_shortcuts`).
-        self.pool_rect = Some(area);
+        // Where the pool is, so Ctrl+A over it picks its clips (see `run_shortcuts`). The page
+        // is drawn in a scaled layer, so the rect goes back to global coordinates.
+        self.pool_rect = Some(
+            ui.ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .map_or(area, |t| t * area),
+        );
         if self.project().media.is_empty() {
             // Shown in the file browser above while it has no folder open,
             // in the pool when the browser lists a folder's files.

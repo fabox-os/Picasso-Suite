@@ -1035,13 +1035,14 @@ impl StudioApp {
                 Drag::Scrub { scroll: geo.scroll }
             }
             Hit::Clip { clip, track, part } => {
-                // The same picks a click makes: Ctrl toggles, Shift takes the range, a plain
-                // press selects only this clip.
+                // The same picks a click makes: Ctrl toggles, Shift takes the range. A plain
+                // press on a clip that is already selected keeps the whole selection so the
+                // drag carries it; on an unselected clip it selects only that one.
                 if mods.command {
                     self.toggle_selected(clip);
                 } else if mods.shift {
                     self.select_range_to(clip);
-                } else {
+                } else if !self.is_selected(clip) {
                     self.select_only(clip);
                 }
                 // The overview is a navigator: its clips can be picked, not moved.
@@ -1246,25 +1247,19 @@ impl StudioApp {
                     _ if own_kind == Some(TrackKind::Audio) && below_bottom => (n_tracks, true),
                     _ => (track, false),
                 };
-                let ok = if new_track {
-                    // A new track is unlocked and empty, so the move works whenever the source
-                    // track and clip are not locked.
-                    self.project().clip(clip).is_some_and(|(t, c)| !t.locked && !c.locked)
-                } else {
-                    self.project().tracks.get(target_track).is_some_and(|t| !t.locked)
-                        && self.would_work(
-                            view,
-                            Command::MoveClip {
-                                clip,
-                                track: self.project().tracks[target_track].id,
-                                start: start as u64,
-                            },
-                        )
-                };
                 // The rest of the selection follows the dragged clip: same time offset, same
-                // track offset. A drop that makes a new track moves only the dragged clip.
-                let group = if new_track || old_group.is_empty() {
+                // track offset. The time delta is clamped once for the whole selection, so a
+                // member never crosses frame 0 while the others keep their offsets. A drop
+                // that makes a new track moves only the dragged clip, but the members are kept
+                // (hidden) so coming back to a row restores them.
+                let mut eff_start = start as u64;
+                let group = if old_group.is_empty() {
                     Vec::new()
+                } else if new_track {
+                    old_group
+                        .iter()
+                        .map(|m| GroupMove { ok: false, ..*m })
+                        .collect()
                 } else {
                     let origin = self.project().clip(clip).and_then(|(t, c)| {
                         self.project()
@@ -1274,7 +1269,14 @@ impl StudioApp {
                             .map(|ti| (ti, c.start))
                     });
                     origin.map_or_else(Vec::new, |(o_track, o_start)| {
-                        let dt = start as i64 - o_start as i64;
+                        let min_orig = old_group
+                            .iter()
+                            .map(|m| m.from_start)
+                            .min()
+                            .unwrap_or(o_start)
+                            .min(o_start);
+                        let dt = (start as i64 - o_start as i64).max(-(min_orig as i64));
+                        eff_start = (o_start as i64 + dt).max(0) as u64;
                         let dk = target_track as i64 - o_track as i64;
                         old_group
                             .iter()
@@ -1289,17 +1291,12 @@ impl StudioApp {
                                     nt = m.from_track as i64;
                                 }
                                 let ns = (m.from_start as i64 + dt).max(0) as u64;
-                                // `ok` says the member fits where the drag would put it; the
-                                // whole selection lands or none of it does.
+                                // Whether the member's destination is usable; whether the
+                                // whole set fits is checked together when the drag ends.
                                 let ok = !self.project().tracks[nt as usize].locked
-                                    && self.would_work(
-                                        view,
-                                        Command::MoveClip {
-                                            clip: m.clip,
-                                            track: self.project().tracks[nt as usize].id,
-                                            start: ns,
-                                        },
-                                    );
+                                    && self.project().clip(m.clip).is_some_and(|(t, c)| {
+                                        !t.locked && !c.locked
+                                    });
                                 GroupMove {
                                     clip: m.clip,
                                     from_track: m.from_track,
@@ -1312,11 +1309,26 @@ impl StudioApp {
                             .collect()
                     })
                 };
+                let ok = if new_track {
+                    // A new track is unlocked and empty, so the move works whenever the source
+                    // track and clip are not locked.
+                    self.project().clip(clip).is_some_and(|(t, c)| !t.locked && !c.locked)
+                } else {
+                    self.project().tracks.get(target_track).is_some_and(|t| !t.locked)
+                        && self.would_work(
+                            view,
+                            Command::MoveClip {
+                                clip,
+                                track: self.project().tracks[target_track].id,
+                                start: eff_start,
+                            },
+                        )
+                };
                 view.drag = Drag::Move {
                     clip,
                     grab,
                     track: target_track,
-                    start: start as u64,
+                    start: eff_start,
                     ok,
                     new_track,
                     group,
@@ -1450,30 +1462,56 @@ impl StudioApp {
                 if unchanged {
                     return;
                 }
-                // All of it or none of it: a member that does not fit cancels the whole move,
-                // so the selection never comes apart.
-                if ok && group.iter().all(|m| m.ok) {
-                    let mut commands = vec![Command::MoveClip {
-                        clip,
-                        track: track_id,
-                        start,
-                    }];
-                    commands.extend(group.iter().filter_map(|m| {
+                // All of it or none of it. The commands land one after another, so they go
+                // outermost-first in the direction of the move: moving right, the rightmost
+                // clip goes first — its old spot would otherwise still be held when the ones
+                // behind it arrive.
+                if ok {
+                    let primary_from = self
+                        .project()
+                        .clip(clip)
+                        .map(|(_, c)| c.start)
+                        .unwrap_or(start);
+                    let dt = start as i64 - primary_from as i64;
+                    let mut moves: Vec<(ClipId, picasso_core::TrackId, u64, u64)> =
+                        vec![(clip, track_id, start, primary_from)];
+                    for m in &group {
                         if m.start == m.from_start && m.track == m.from_track {
-                            return None;
+                            continue;
                         }
-                        self.project()
-                            .tracks
-                            .get(m.track)
-                            .map(|t| Command::MoveClip {
-                                clip: m.clip,
-                                track: t.id,
-                                start: m.start,
-                            })
-                    }));
-                    self.run_all(commands);
+                        if let Some(t) = self.project().tracks.get(m.track) {
+                            moves.push((m.clip, t.id, m.start, m.from_start));
+                        }
+                    }
+                    moves.sort_by(|a, b| {
+                        let ord = a.3.cmp(&b.3);
+                        if dt > 0 {
+                            ord.reverse()
+                        } else {
+                            ord
+                        }
+                    });
+                    let commands: Vec<Command> = moves
+                        .iter()
+                        .map(|(c, t, s, _)| Command::MoveClip {
+                            clip: *c,
+                            track: *t,
+                            start: *s,
+                        })
+                        .collect();
+                    // The same order dispatch_all will apply, checked on a scratch project:
+                    // members vacate their old spots as the set lands.
+                    let mut sim = self.project().clone();
+                    let fits = commands
+                        .iter()
+                        .all(|c| c.clone().apply(&mut sim).is_ok());
+                    if fits {
+                        self.run_all(commands);
+                    } else {
+                        self.fail("the selection does not fit there");
+                    }
                 } else {
-                    self.fail("the selection does not fit there");
+                    self.fail("the clip does not fit there");
                 }
             }
             Drag::Roll {
