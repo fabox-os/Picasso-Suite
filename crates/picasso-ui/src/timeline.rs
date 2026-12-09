@@ -1974,9 +1974,6 @@ impl StudioApp {
         // Rows.
         for (i, track) in project.tracks.iter().enumerate() {
             let top = geo.row_top(i);
-            // A track holding a selected clip lights its whole row in the selection's
-            // orange, as Resolve's does.
-            let has_sel = track.clips.iter().any(|c| self.is_selected(c.id));
             if mode == Mode::Edit {
                 let row =
                     Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + geo.row_h));
@@ -2008,18 +2005,6 @@ impl StudioApp {
                         );
                     }
                 }
-            }
-            // A track holding a selected clip keeps a faint orange wash behind its clips, so
-            // the row reads as "has the selection" in the gaps without dyeing the pictures.
-            if has_sel && mode != Mode::Overview {
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        pos2(area.left(), top),
-                        pos2(area.right(), top + geo.track_h(i)),
-                    ),
-                    0.0,
-                    Color32::from_rgba_unmultiplied(232, 120, 60, 22),
-                );
             }
             for clip in &track.clips {
                 let rect = geo.clip_rect(i, clip.start, clip.end());
