@@ -668,6 +668,11 @@ impl StudioApp {
         ) else {
             return;
         };
+        // A marquee left over from a drag that ended elsewhere (a page switch mid-drag)
+        // is not drawn: there is no button down to move it.
+        if !ui.input(|i| i.pointer.primary_down()) {
+            return;
+        }
         let rect = Rect::from_two_pos(a, b);
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(70, 140, 240, 40));

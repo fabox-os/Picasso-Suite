@@ -1468,7 +1468,16 @@ impl StudioApp {
                     else {
                         return;
                     };
-                    let dt = start as i64 - pc.start as i64;
+                    // The time delta is clamped for the whole selection, as on a same-track
+                    // move: the earliest member never crosses frame 0 while the rest keep
+                    // their offsets.
+                    let min_start = group
+                        .iter()
+                        .map(|m| m.from_start)
+                        .min()
+                        .unwrap_or(pc.start)
+                        .min(pc.start);
+                    let dt = (start as i64 - pc.start as i64).max(-(min_start as i64));
                     // An undo mid-drag can remove a member's clip or its source track; a
                     // member whose origin is gone cancels the whole drop.
                     for m in &group {
@@ -1505,7 +1514,7 @@ impl StudioApp {
                     let mut movers: Vec<(ClipId, usize, u64)> = vec![(
                         clip,
                         primary_from_track - lo,
-                        start,
+                        (pc.start as i64 + dt).max(0) as u64,
                     )];
                     for m in &group {
                         movers.push((
