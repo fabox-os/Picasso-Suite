@@ -97,7 +97,8 @@ enum Drag {
     },
     /// `track` is an index; `ok` says whether releasing here would work. `new_track` is set when
     /// the pointer is above the top video track or below the bottom audio track, meaning a new
-    /// track of that kind must be created on drop.
+    /// track of that kind must be created on drop. `group` holds the rest of the selection when
+    /// a multi-selected clip is dragged: each member keeps its offset from the dragged clip.
     Move {
         clip: ClipId,
         grab: i64,
@@ -105,6 +106,7 @@ enum Drag {
         start: u64,
         ok: bool,
         new_track: bool,
+        group: Vec<GroupMove>,
     },
     TrimStart {
         clip: ClipId,
@@ -123,6 +125,18 @@ enum Drag {
         to: u64,
         ok: bool,
     },
+}
+
+/// A selected clip dragged along with the primary one: where it was, where it would land, and
+/// whether landing there works.
+#[derive(Clone, Copy, Debug)]
+struct GroupMove {
+    clip: ClipId,
+    from_track: usize,
+    from_start: u64,
+    track: usize,
+    start: u64,
+    ok: bool,
 }
 
 pub(crate) struct TimelineView {
@@ -681,7 +695,7 @@ impl StudioApp {
 
         // The Cut page labels the rows beside the timeline (V1, A1).
         if mode != Mode::Edit {
-            let rows: Vec<(String, bool, f32, f32)> = (0..geo.tracks.min(MAX_ROWS))
+            let rows: Vec<(String, bool, bool, usize, f32, f32)> = (0..geo.tracks.min(MAX_ROWS))
                 .filter_map(|row| {
                     let track = self.project().tracks.get(usize::from(geo.order[row]))?;
                     let h = geo.height_of_row(row);
@@ -689,6 +703,8 @@ impl StudioApp {
                         (
                             track.name.clone(),
                             track.kind == TrackKind::Audio,
+                            track.clips.iter().any(|c| self.is_selected(c.id)),
+                            usize::from(geo.order[row]),
                             geo.top_of_row(row),
                             h,
                         )
@@ -706,7 +722,8 @@ impl StudioApp {
         if resp.drag_started() {
             if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                 let alt = ui.input(|i| i.modifiers.alt);
-                view.drag = self.begin_drag(&geo, p, mode, alt);
+                let mods = ui.input(|i| i.modifiers);
+                view.drag = self.begin_drag(&geo, p, mode, alt, mods);
             }
         }
         if resp.dragged() {
@@ -724,7 +741,16 @@ impl StudioApp {
                         self.playing = false;
                         self.go_to(geo.frame(p.x).max(0.0) as u64);
                     }
-                    Hit::Clip { clip, .. } => self.select_only(clip),
+                    Hit::Clip { clip, .. } => {
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.command {
+                            self.toggle_selected(clip);
+                        } else if mods.shift {
+                            self.select_range_to(clip);
+                        } else {
+                            self.select_only(clip);
+                        }
+                    }
                     Hit::Empty => {
                         if mode != Mode::Overview {
                             self.clear_selection();
@@ -961,8 +987,10 @@ impl StudioApp {
         }
     }
 
-    fn hit(&self, geo: &Geo, p: Pos2, mode: Mode) -> Hit {
-        if mode == Mode::Overview || p.y < geo.top + geo.ruler_h {
+    fn hit(&self, geo: &Geo, p: Pos2, _mode: Mode) -> Hit {
+        // Only the ruler strip moves the playhead; pressing a clip or the empty lanes does
+        // not, even on the Cut page's overview.
+        if p.y < geo.top + geo.ruler_h {
             return Hit::Ruler;
         }
         let Some(track) = geo.track_at(p.y) else {
@@ -992,7 +1020,14 @@ impl StudioApp {
         Hit::Empty
     }
 
-    fn begin_drag(&mut self, geo: &Geo, p: Pos2, mode: Mode, alt: bool) -> Drag {
+    fn begin_drag(
+        &mut self,
+        geo: &Geo,
+        p: Pos2,
+        mode: Mode,
+        alt: bool,
+        mods: egui::Modifiers,
+    ) -> Drag {
         match self.hit(geo, p, mode) {
             Hit::Ruler => {
                 self.playing = false;
@@ -1000,7 +1035,19 @@ impl StudioApp {
                 Drag::Scrub { scroll: geo.scroll }
             }
             Hit::Clip { clip, track, part } => {
-                self.select_only(clip);
+                // The same picks a click makes: Ctrl toggles, Shift takes the range, a plain
+                // press selects only this clip.
+                if mods.command {
+                    self.toggle_selected(clip);
+                } else if mods.shift {
+                    self.select_range_to(clip);
+                } else {
+                    self.select_only(clip);
+                }
+                // The overview is a navigator: its clips can be picked, not moved.
+                if mode == Mode::Overview {
+                    return Drag::None;
+                }
                 let Some((t, c)) = self.project().clip(clip) else {
                     return Drag::None;
                 };
@@ -1033,14 +1080,43 @@ impl StudioApp {
                     }
                 }
                 match part {
-                    Part::Body => Drag::Move {
-                        clip,
-                        grab: geo.frame(p.x) as i64 - start as i64,
-                        track,
-                        start,
-                        ok: true,
-                        new_track: false,
-                    },
+                    Part::Body => {
+                        // Dragging a clip that is part of a multi-selection carries the rest
+                        // of it along, keeping each member's offset.
+                        let group = if self.is_selected(clip) {
+                            self.selected_ids()
+                                .into_iter()
+                                .filter(|id| *id != clip)
+                                .filter_map(|id| {
+                                    let (t, c) = self.project().clip(id)?;
+                                    let from_track = self
+                                        .project()
+                                        .tracks
+                                        .iter()
+                                        .position(|tr| tr.id == t.id)?;
+                                    Some(GroupMove {
+                                        clip: id,
+                                        from_track,
+                                        from_start: c.start,
+                                        track: from_track,
+                                        start: c.start,
+                                        ok: true,
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        Drag::Move {
+                            clip,
+                            grab: geo.frame(p.x) as i64 - start as i64,
+                            track,
+                            start,
+                            ok: true,
+                            new_track: false,
+                            group,
+                        }
+                    }
                     Part::Start => Drag::TrimStart {
                         clip,
                         to: start,
@@ -1108,7 +1184,11 @@ impl StudioApp {
             Drag::None => {}
             Drag::Scrub { .. } => self.go_to(frame.max(0) as u64),
             Drag::Move {
-                clip, grab, track, ..
+                clip,
+                grab,
+                track,
+                group: old_group,
+                ..
             } => {
                 let Some((_, c)) = self.project().clip(clip) else {
                     return;
@@ -1168,6 +1248,57 @@ impl StudioApp {
                             },
                         )
                 };
+                // The rest of the selection follows the dragged clip: same time offset, same
+                // track offset. A drop that makes a new track moves only the dragged clip.
+                let group = if new_track || old_group.is_empty() {
+                    Vec::new()
+                } else {
+                    let origin = self.project().clip(clip).and_then(|(t, c)| {
+                        self.project()
+                            .tracks
+                            .iter()
+                            .position(|tr| tr.id == t.id)
+                            .map(|ti| (ti, c.start))
+                    });
+                    origin.map_or_else(Vec::new, |(o_track, o_start)| {
+                        let dt = start as i64 - o_start as i64;
+                        let dk = target_track as i64 - o_track as i64;
+                        old_group
+                            .iter()
+                            .map(|m| {
+                                let n_tracks = self.project().tracks.len() as i64;
+                                let mut nt = m.from_track as i64 + dk;
+                                if nt < 0
+                                    || nt >= n_tracks
+                                    || self.project().tracks[nt as usize].kind
+                                        != self.project().tracks[m.from_track].kind
+                                {
+                                    nt = m.from_track as i64;
+                                }
+                                let ns = (m.from_start as i64 + dt).max(0) as u64;
+                                let moves = ns != m.from_start || nt != m.from_track as i64;
+                                let ok = moves
+                                    && !self.project().tracks[nt as usize].locked
+                                    && self.would_work(
+                                        view,
+                                        Command::MoveClip {
+                                            clip: m.clip,
+                                            track: self.project().tracks[nt as usize].id,
+                                            start: ns,
+                                        },
+                                    );
+                                GroupMove {
+                                    clip: m.clip,
+                                    from_track: m.from_track,
+                                    from_start: m.from_start,
+                                    track: nt as usize,
+                                    start: ns,
+                                    ok,
+                                }
+                            })
+                            .collect()
+                    })
+                };
                 view.drag = Drag::Move {
                     clip,
                     grab,
@@ -1175,6 +1306,7 @@ impl StudioApp {
                     start: start as u64,
                     ok,
                     new_track,
+                    group,
                 };
             }
             Drag::TrimStart { clip, .. } => {
@@ -1267,6 +1399,7 @@ impl StudioApp {
                 start,
                 ok,
                 new_track,
+                group,
                 ..
             } => {
                 if new_track {
@@ -1305,11 +1438,23 @@ impl StudioApp {
                     return;
                 }
                 if ok {
-                    self.run(Command::MoveClip {
+                    // The whole selection lands as one undo step.
+                    let mut commands = vec![Command::MoveClip {
                         clip,
                         track: track_id,
                         start,
-                    });
+                    }];
+                    commands.extend(group.iter().filter(|m| m.ok).filter_map(|m| {
+                        self.project()
+                            .tracks
+                            .get(m.track)
+                            .map(|t| Command::MoveClip {
+                                clip: m.clip,
+                                track: t.id,
+                                start: m.start,
+                            })
+                    }));
+                    self.run_all(commands);
                 } else {
                     self.fail("the clip does not fit there");
                 }
@@ -1375,21 +1520,41 @@ impl StudioApp {
             .snap_target(view, geo, start, ClipId(0))
             .unwrap_or(start)
             .max(0) as u64;
-        // A video dropped on a video track brings its sound along on an audio track; dropped on
-        // an audio track, it is the sound alone.
         let on_video = self
             .project()
             .track(track)
             .is_some_and(|t| t.kind == TrackKind::Video);
-        let with_sound = on_video && self.has_sound(media);
-        if let Some(Outcome::Clip(id)) = self.run(Command::AddClip {
-            track,
-            media,
-            start,
-            duration: None,
-            with_sound,
-        }) {
-            self.select_only(id);
+        // Every clip chosen in the pool goes down together, in the pool's order, one after
+        // the other; a clip that is not part of the choice goes alone.
+        let media_ids: Vec<MediaId> = if self.pool_is_selected(media) {
+            self.pool_items()
+                .into_iter()
+                .filter(|m| self.pool_is_selected(m.id))
+                .map(|m| m.id)
+                .collect()
+        } else {
+            vec![media]
+        };
+        let mut at = start;
+        let mut placed = Vec::new();
+        for m in media_ids {
+            // A video dropped on a video track brings its sound along on an audio track;
+            // dropped on an audio track, it is the sound alone.
+            let with_sound = on_video && self.has_sound(m);
+            if let Some(Outcome::Clip(id)) = self.run(Command::AddClip {
+                track,
+                media: m,
+                start: at,
+                duration: None,
+                with_sound,
+            }) {
+                at += self.project().clip(id).map_or(0, |(_, c)| c.duration);
+                placed.push(id);
+            }
+        }
+        if let Some((first, rest)) = placed.split_first() {
+            self.selection = Some(*first);
+            self.selected_more = rest.iter().copied().collect();
         }
     }
 
@@ -1408,6 +1573,15 @@ impl StudioApp {
         let column_resp = ui.interact(column, ui.id().with("track_column"), Sense::click());
         self.remember_for_menu(ui, &column_resp, geo, menu_id);
         column_resp.context_menu(|ui| self.track_header_menu(ui, menu_id));
+        // Clicking a track's header selects its clips, as Resolve's does; the solo, mute and
+        // lock widgets are registered later and keep their own clicks.
+        if column_resp.clicked() {
+            if let Some(p) = column_resp.interact_pointer_pos() {
+                if let Some(track) = geo.track_at(p.y) {
+                    self.select_track_clips(track);
+                }
+            }
+        }
         // The rows are drawn and clicked only below the timecode ruler: a track scrolled under it
         // would otherwise still answer clicks while it cannot be seen.
         let rows_area = Rect::from_min_max(
@@ -1440,8 +1614,15 @@ impl StudioApp {
             .iter()
             .map(|t| t.clips.len())
             .collect();
+        let track_sel: Vec<bool> = self
+            .project()
+            .tracks
+            .iter()
+            .map(|t| t.clips.iter().any(|c| self.is_selected(c.id)))
+            .collect();
         let mut counts = (0, 0);
         for (i, id, kind, name, locked, muted, solo) in tracks {
+            let has_sel = track_sel[i];
             let video = kind == TrackKind::Video;
             let label = if video {
                 counts.0 += 1;
@@ -1452,6 +1633,15 @@ impl StudioApp {
             };
             let top = geo.row_top(i);
             let rect = Rect::from_min_size(pos2(avail.left(), top), vec2(header_w, geo.track_h(i)));
+            // A track holding a selected clip lights its header in the selection's
+            // orange, as Resolve's does.
+            if has_sel {
+                painter.rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(232, 120, 60, 36),
+                );
+            }
             painter.line_segment(
                 [rect.left_bottom(), rect.right_bottom()],
                 Stroke::new(1.0, Color32::from_rgb(9, 9, 9)),
@@ -1473,11 +1663,27 @@ impl StudioApp {
             // The track's patch: the source and the destination, each its name in a red frame.
             for x in [33.0, 75.0] {
                 let badge = Rect::from_center_size(at(x), vec2(28.0 * r, 18.0 * r));
-                painter.rect_filled(badge, 2.0, Color32::from_rgb(62, 36, 36));
+                let targeted = has_sel && x == 75.0;
+                painter.rect_filled(
+                    badge,
+                    2.0,
+                    if targeted {
+                        Color32::from_rgba_unmultiplied(232, 120, 60, 60)
+                    } else {
+                        Color32::from_rgb(62, 36, 36)
+                    },
+                );
                 painter.rect_stroke(
                     badge,
                     2.0,
-                    Stroke::new(1.2, Color32::from_rgb(214, 70, 58)),
+                    Stroke::new(
+                        1.2,
+                        if targeted {
+                            Color32::from_rgb(232, 120, 60)
+                        } else {
+                            Color32::from_rgb(214, 70, 58)
+                        },
+                    ),
                     StrokeKind::Inside,
                 );
                 crate::i18n::paint_text(&painter,
@@ -1697,10 +1903,21 @@ impl StudioApp {
         // Rows.
         for (i, track) in project.tracks.iter().enumerate() {
             let top = geo.row_top(i);
+            // A track holding a selected clip lights its whole row in the selection's
+            // orange, as Resolve's does.
+            let has_sel = track.clips.iter().any(|c| self.is_selected(c.id));
             if mode == Mode::Edit {
                 let row =
                     Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + geo.row_h));
-                painter.rect_filled(row, 0.0, Color32::from_rgb(40, 40, 45));
+                painter.rect_filled(
+                    row,
+                    0.0,
+                    if has_sel {
+                        Color32::from_rgba_unmultiplied(232, 120, 60, 30)
+                    } else {
+                        Color32::from_rgb(40, 40, 45)
+                    },
+                );
                 // A light line where the video tracks end and the sound tracks begin.
                 let first_audio = geo.audio_top().is_some_and(|y| (y - top).abs() < 0.5);
                 let (width, color) = if track.kind == TrackKind::Audio && first_audio {
@@ -1716,6 +1933,16 @@ impl StudioApp {
                     Stroke::new(width, color),
                 );
             } else if mode == Mode::Detail {
+                if has_sel {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(area.left(), top),
+                            pos2(area.right(), top + geo.track_h(i)),
+                        ),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(232, 120, 60, 30),
+                    );
+                }
                 // Resolve's grey lead-in: the empty timeline before a track's first clip.
                 if let Some(first) = track.clips.iter().map(|c| c.start).min().filter(|&f| f > 0) {
                     let left = geo.x(0.0).max(area.left());
@@ -1734,8 +1961,12 @@ impl StudioApp {
                 if rect.right() < area.left() || rect.left() > area.right() {
                     continue;
                 }
-                let dragged_away =
-                    matches!(&view.drag, Drag::Move { clip: c, .. } if *c == clip.id);
+                let dragged_away = match &view.drag {
+                    Drag::Move { clip: c, group, .. } => {
+                        *c == clip.id || group.iter().any(|g| g.clip == clip.id)
+                    }
+                    _ => false,
+                };
                 if mode == Mode::Overview {
                     // Resolve's overview: the picture as one thin blue bar, no sound.
                     if track.kind == TrackKind::Audio {
@@ -1772,6 +2003,18 @@ impl StudioApp {
                     );
                 }
             }
+            // A track holding a selected clip washes its whole row in the selection's orange,
+            // over the clips too, so it reads at a glance.
+            if has_sel && mode != Mode::Overview {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(area.left(), top),
+                        pos2(area.right(), top + geo.track_h(i)),
+                    ),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(232, 120, 60, 42),
+                );
+            }
         }
 
         // The preview of a drag.
@@ -1781,14 +2024,63 @@ impl StudioApp {
                 track,
                 start,
                 ok,
+                group,
                 ..
             } => {
-                if let Some((_, c)) = project.clip(*clip) {
-                    ghost(
-                        &painter,
-                        geo.clip_rect(*track, *start, start + c.duration),
-                        *ok,
+                if let Some((t, c)) = project.clip(*clip) {
+                    let r = geo.clip_rect(*track, *start, start + c.duration);
+                    let color = if *ok { theme::ACCENT } else { theme::ERROR };
+                    painter.rect_filled(r, 4.0, color.gamma_multiply(0.35));
+                    // What moves is what was clicked: the clip's own pictures and name ride
+                    // along in the ghost, so a drag shows the clip and not a colour block.
+                    if *ok && t.kind != TrackKind::Audio {
+                        if let Some(texture) = thumbs.get(&c.media).copied() {
+                            let shown = painter.clip_rect().intersect(r);
+                            let w = (r.height() * 16.0 / 9.0).max(8.0);
+                            let mut x = r.left().max(shown.left());
+                            while x < r.right().min(shown.right()) {
+                                let tile = Rect::from_min_size(
+                                    pos2(x, r.top()),
+                                    vec2(w, r.height()),
+                                );
+                                painter.image(
+                                    texture,
+                                    tile,
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                x += w;
+                            }
+                        }
+                    }
+                    painter.rect_stroke(
+                        r,
+                        4.0,
+                        Stroke::new(2.0, color),
+                        StrokeKind::Inside,
                     );
+                    if r.width() > 44.0 {
+                        let label = painter.with_clip_rect(r.shrink2(vec2(4.0, 0.0)));
+                        crate::i18n::paint_text(&label,
+                            pos2(r.left() + 6.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            project
+                                .media(c.media)
+                                .map_or_else(|| c.name.clone(), |m| m.name.clone()),
+                            regular(11.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                // The rest of the selection rides along as plain ghosts.
+                for m in group.iter().filter(|m| m.ok) {
+                    if let Some((_, c)) = project.clip(m.clip) {
+                        ghost(
+                            &painter,
+                            geo.clip_rect(m.track, m.start, m.start + c.duration),
+                            *ok,
+                        );
+                    }
                 }
             }
             Drag::TrimStart { clip, to, ok } => {
@@ -2322,6 +2614,41 @@ impl StudioApp {
             }
             paint_keys(&painter, rect, clip);
         }
+        // The clip's name, so one picture can be told from the next: a bar along the bottom
+        // of a picture clip, and beside the length tag of a sound strip, which is too thin
+        // for a bar of its own.
+        let name = project
+            .media(clip.media)
+            .map_or_else(|| clip.name.clone(), |m| m.name.clone());
+        if track.kind == TrackKind::Audio {
+            if rect.width() > 120.0 {
+                let x = if rect.width() > 70.0 {
+                    rect.left() + 64.0
+                } else {
+                    rect.left() + 5.0
+                };
+                crate::i18n::paint_text(&painter,
+                    pos2(x, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &name,
+                    regular(9.5),
+                    Color32::from_rgb(222, 232, 242),
+                );
+            }
+        } else {
+            let bar_h = rect.height().min(16.0);
+            if rect.width() > 60.0 && bar_h > 10.0 {
+                let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_h), rect.max);
+                painter.rect_filled(bar, 0.0, Color32::from_black_alpha(150));
+                crate::i18n::paint_text(&painter,
+                    pos2(rect.left() + 5.0, bar.center().y),
+                    Align2::LEFT_CENTER,
+                    &name,
+                    regular(10.5),
+                    Color32::from_white_alpha(230),
+                );
+            }
+        }
         if clip.locked {
             paint_lock(&painter, rect.right_center() + vec2(-12.0, 0.0));
         }
@@ -2335,12 +2662,15 @@ impl StudioApp {
                 StrokeKind::Inside,
             );
         } else if track.kind != TrackKind::Audio {
+            // Each media's own colour along the top, so neighbouring clips read apart.
+            let edge = clip_color(clip)
+                .unwrap_or_else(|| theme::media_color(clip.media.0));
             painter.line_segment(
                 [
                     rect.left_top() + vec2(0.0, 0.5),
                     rect.right_top() + vec2(0.0, 0.5),
                 ],
-                Stroke::new(1.5, Color32::from_rgb(74, 108, 136)),
+                Stroke::new(1.5, edge),
             );
         }
     }
@@ -2649,6 +2979,7 @@ mod detail_tests {
             start: 10,
             ok: true,
             new_track: false,
+            group: Vec::new(),
         };
         assert!(!view.scrubbing());
     }
@@ -2840,6 +3171,7 @@ mod drop_tests {
             start: 0,
             ok: true,
             new_track: false,
+            group: Vec::new(),
         };
 
         // Geo: V1 row starts at body_top = 100.0, pointer above it at y = 50.0.

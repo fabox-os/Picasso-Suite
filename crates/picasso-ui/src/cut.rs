@@ -243,13 +243,17 @@ impl StudioApp {
             UiBuilder::new().max_rect(l.r(234.0, 523.0, 1919.0, 615.0)),
             |ui| self.timeline_ui(ui, ctx, Mode::Overview),
         );
-        for (name, _, top, h) in &self.cut_rows_overview {
+        for (name, _, has_sel, _, top, h) in &self.cut_rows_overview {
             crate::i18n::paint_text(&painter,
                 pos2(l.p(219.0, 0.0).x, top + h / 2.0),
                 Align2::CENTER_CENTER,
                 name,
                 semibold(10.0 * R),
-                TRACK_RED,
+                if *has_sel {
+                    Color32::from_rgb(255, 150, 80)
+                } else {
+                    TRACK_RED
+                },
             );
         }
 
@@ -347,7 +351,7 @@ impl StudioApp {
         let painter = ui.painter().clone();
         let rows = self.cut_rows_detail.clone();
         let Some(first) = rows.first() else { return };
-        let top = first.2 - 2.0 * R;
+        let top = first.4 - 2.0 * R;
         let left = l.p(0.0, 0.0).x;
         let column = l.p(203.5, 0.0).x;
         painter.line_segment(
@@ -359,7 +363,20 @@ impl StudioApp {
             Stroke::new(1.0, Color32::from_rgb(8, 7, 12)),
         );
         let label_x = l.p(219.0, 0.0).x;
-        for (name, audio, row_top, h) in &rows {
+        for (name, audio, has_sel, track, row_top, h) in &rows {
+            // Clicking the track's name selects its clips, as Resolve's does. Registered before
+            // the buttons below so they keep their own clicks.
+            let label_hit = ui.interact(
+                Rect::from_min_max(
+                    pos2(column, *row_top),
+                    pos2(l.p(233.0, 0.0).x, row_top + h),
+                ),
+                ui.id().with(("cut_track_label", *track)),
+                Sense::click(),
+            );
+            if label_hit.clicked() {
+                self.select_track_clips(*track);
+            }
             let y = if *audio {
                 row_top - 7.0 * R
             } else {
@@ -375,7 +392,11 @@ impl StudioApp {
                 Align2::CENTER_CENTER,
                 name,
                 semibold(10.0 * R),
-                TRACK_RED,
+                if *has_sel {
+                    Color32::from_rgb(255, 150, 80)
+                } else {
+                    TRACK_RED
+                },
             );
         }
         // One row of buttons, level with V1 (the lowest picture row), acting on the track of
@@ -398,7 +419,7 @@ impl StudioApp {
             return;
         };
         let dim = Color32::from_rgb(92, 92, 98);
-        if let Some((_, _, row_top, h)) = rows.iter().rfind(|r| !r.1) {
+        if let Some((_, _, _, _, row_top, h)) = rows.iter().rfind(|r| !r.1) {
             let y = row_top + h / 2.0 + 9.0 * R;
             let at = |x: f32| pos2(l.p(x, 0.0).x, y);
             // Up and down arrows: the height of the picture rows. Each is bright while it can
@@ -853,6 +874,8 @@ impl StudioApp {
     }
 
     fn pool_region(&mut self, ui: &mut Ui, ctx: &Context, l: &Lay) {
+        // Where the pool is, so Ctrl+A over it picks its clips (see `run_shortcuts`).
+        self.pool_rect = Some(l.r(0.0, 70.0, 960.0, 478.0));
         let painter = ui.painter().clone();
         l.band(&painter, 0.0, 70.0, 960.0, 99.0, theme::POOL_HEADER_BG);
         l.hline(&painter, 0.0, 960.0, 99.5, Color32::from_rgb(7, 6, 11));
