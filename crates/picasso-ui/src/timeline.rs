@@ -1486,35 +1486,33 @@ impl StudioApp {
                             return;
                         }
                     }
-                    // The source tracks the movers leave, deduplicated and sorted: each
-                    // becomes one new track, so members keep their track offsets.
-                    let mut origins = vec![primary_from_track];
-                    for m in &group {
-                        if !origins.contains(&m.from_track) {
-                            origins.push(m.from_track);
-                        }
-                    }
-                    origins.sort_unstable();
-                    let add: Vec<Command> = origins
+                    // Every track index between the topmost and bottommost source track
+                    // becomes a new track, empty ones included: the selection keeps its
+                    // track offsets, gaps and all, exactly as a same-count move would.
+                    let mut span_tracks: Vec<usize> =
+                        group.iter().map(|m| m.from_track).collect();
+                    span_tracks.push(primary_from_track);
+                    let lo = *span_tracks.iter().min().unwrap_or(&primary_from_track);
+                    let hi = *span_tracks.iter().max().unwrap_or(&primary_from_track);
+                    let span: Vec<usize> = (lo..=hi).collect();
+                    let add: Vec<Command> = span
                         .iter()
                         .map(|&ti| Command::AddTrack {
                             kind: self.project().tracks[ti].kind,
                         })
                         .collect();
-                    // (clip, position of its source track in `origins`, start frame)
+                    // (clip, offset of its source track inside `span`, start frame)
                     let mut movers: Vec<(ClipId, usize, u64)> = vec![(
                         clip,
-                        origins.iter().position(|&t| t == primary_from_track).unwrap_or(0),
+                        primary_from_track - lo,
                         start,
                     )];
                     for m in &group {
-                        if let Some(pos) = origins.iter().position(|&t| t == m.from_track) {
-                            movers.push((
-                                m.clip,
-                                pos,
-                                (m.from_start as i64 + dt).max(0) as u64,
-                            ));
-                        }
+                        movers.push((
+                            m.clip,
+                            m.from_track - lo,
+                            (m.from_start as i64 + dt).max(0) as u64,
+                        ));
                     }
                     // Source order, not pointer order: a linked partner's audio track is
                     // created lazily by MoveClip, and moving the lower tracks first keeps
@@ -1528,7 +1526,7 @@ impl StudioApp {
                                 _ => None,
                             })
                             .collect();
-                        if new_ids.len() != origins.len() {
+                        if new_ids.len() != span.len() {
                             return Vec::new();
                         }
                         movers
@@ -4133,18 +4131,16 @@ mod drop_tests {
         app.finish_drag_inner(&mut view);
 
         let p = app.project();
-        assert_eq!(p.tracks.len(), 5, "two new tracks for two source tracks");
+        // The span V1..V2 covers A1 too, so three tracks are created — the empty one
+        // keeps the clips' track separation.
+        assert_eq!(p.tracks.len(), 6, "one new track per spanned source track");
         let (ta, ca) = p.clip(a).unwrap();
         let (tb, cb) = p.clip(b).unwrap();
-        assert_ne!(ta.id, v1, "the primary left V1");
-        assert_ne!(tb.id, v2, "the member left V2");
-        assert_ne!(ta.id, tb.id, "each member got its own new track");
+        assert_eq!(ta.id, p.tracks[3].id, "the primary lands on the first new track");
+        assert_eq!(tb.id, p.tracks[5].id, "the member keeps its track offset");
+        assert_eq!(p.tracks[4].kind, TrackKind::Audio, "the gap track is audio");
         assert_eq!(ca.start, 50, "the primary keeps the drop's time");
         assert_eq!(cb.start, 350, "the member keeps its offset");
-        assert!(
-            p.tracks.iter().all(|t| t.kind == TrackKind::Video || t.id == p.tracks[1].id),
-            "only video tracks were added"
-        );
 
         // One undo takes the whole drop back.
         assert!(app.session.undo());
