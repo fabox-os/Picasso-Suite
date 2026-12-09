@@ -736,7 +736,7 @@ impl StudioApp {
         }
         if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
-                match self.hit(&geo, p, mode) {
+                match self.hit(&geo, p) {
                     Hit::Ruler => {
                         self.playing = false;
                         self.go_to(geo.frame(p.x).max(0.0) as u64);
@@ -776,7 +776,7 @@ impl StudioApp {
             Drag::Scrub { .. } => {}
             Drag::None => {
                 if let Some(p) = hover {
-                    match self.hit(&geo, p, mode) {
+                    match self.hit(&geo, p) {
                         Hit::Clip {
                             part: Part::Body, ..
                         } => ctx.set_cursor_icon(CursorIcon::Grab),
@@ -987,7 +987,7 @@ impl StudioApp {
         }
     }
 
-    fn hit(&self, geo: &Geo, p: Pos2, _mode: Mode) -> Hit {
+    fn hit(&self, geo: &Geo, p: Pos2) -> Hit {
         // Only the ruler strip moves the playhead; pressing a clip or the empty lanes does
         // not, even on the Cut page's overview.
         if p.y < geo.top + geo.ruler_h {
@@ -1028,7 +1028,7 @@ impl StudioApp {
         alt: bool,
         mods: egui::Modifiers,
     ) -> Drag {
-        match self.hit(geo, p, mode) {
+        match self.hit(geo, p) {
             Hit::Ruler => {
                 self.playing = false;
                 self.go_to(geo.frame(p.x).max(0.0) as u64);
@@ -1082,28 +1082,41 @@ impl StudioApp {
                 match part {
                     Part::Body => {
                         // Dragging a clip that is part of a multi-selection carries the rest
-                        // of it along, keeping each member's offset.
+                        // of it along, keeping each member's offset. Linked partners are left
+                        // out: MoveClip already carries them, and commanding them twice would
+                        // move them twice.
                         let group = if self.is_selected(clip) {
-                            self.selected_ids()
-                                .into_iter()
-                                .filter(|id| *id != clip)
-                                .filter_map(|id| {
-                                    let (t, c) = self.project().clip(id)?;
-                                    let from_track = self
-                                        .project()
-                                        .tracks
-                                        .iter()
-                                        .position(|tr| tr.id == t.id)?;
-                                    Some(GroupMove {
-                                        clip: id,
-                                        from_track,
-                                        from_start: c.start,
-                                        track: from_track,
-                                        start: c.start,
-                                        ok: true,
-                                    })
-                                })
-                                .collect()
+                            let mut covered: std::collections::BTreeSet<ClipId> =
+                                std::iter::once(clip)
+                                    .chain(self.project().partners(clip))
+                                    .collect();
+                            let mut group = Vec::new();
+                            for id in self.selected_ids() {
+                                if covered.contains(&id) {
+                                    continue;
+                                }
+                                let Some((t, c)) = self.project().clip(id) else {
+                                    continue;
+                                };
+                                let Some(from_track) = self
+                                    .project()
+                                    .tracks
+                                    .iter()
+                                    .position(|tr| tr.id == t.id)
+                                else {
+                                    continue;
+                                };
+                                covered.extend(self.project().partners(id));
+                                group.push(GroupMove {
+                                    clip: id,
+                                    from_track,
+                                    from_start: c.start,
+                                    track: from_track,
+                                    start: c.start,
+                                    ok: true,
+                                });
+                            }
+                            group
                         } else {
                             Vec::new()
                         };
@@ -1276,9 +1289,9 @@ impl StudioApp {
                                     nt = m.from_track as i64;
                                 }
                                 let ns = (m.from_start as i64 + dt).max(0) as u64;
-                                let moves = ns != m.from_start || nt != m.from_track as i64;
-                                let ok = moves
-                                    && !self.project().tracks[nt as usize].locked
+                                // `ok` says the member fits where the drag would put it; the
+                                // whole selection lands or none of it does.
+                                let ok = !self.project().tracks[nt as usize].locked
                                     && self.would_work(
                                         view,
                                         Command::MoveClip {
@@ -1437,14 +1450,18 @@ impl StudioApp {
                 if unchanged {
                     return;
                 }
-                if ok {
-                    // The whole selection lands as one undo step.
+                // All of it or none of it: a member that does not fit cancels the whole move,
+                // so the selection never comes apart.
+                if ok && group.iter().all(|m| m.ok) {
                     let mut commands = vec![Command::MoveClip {
                         clip,
                         track: track_id,
                         start,
                     }];
-                    commands.extend(group.iter().filter(|m| m.ok).filter_map(|m| {
+                    commands.extend(group.iter().filter_map(|m| {
+                        if m.start == m.from_start && m.track == m.from_track {
+                            return None;
+                        }
                         self.project()
                             .tracks
                             .get(m.track)
@@ -1456,7 +1473,7 @@ impl StudioApp {
                     }));
                     self.run_all(commands);
                 } else {
-                    self.fail("the clip does not fit there");
+                    self.fail("the selection does not fit there");
                 }
             }
             Drag::Roll {
@@ -1535,26 +1552,42 @@ impl StudioApp {
         } else {
             vec![media]
         };
+        // All of the clips land as one undo step, or none of them does.
         let mut at = start;
-        let mut placed = Vec::new();
+        let mut commands = Vec::new();
         for m in media_ids {
             // A video dropped on a video track brings its sound along on an audio track;
             // dropped on an audio track, it is the sound alone.
-            let with_sound = on_video && self.has_sound(m);
-            if let Some(Outcome::Clip(id)) = self.run(Command::AddClip {
+            let Some(item) = self.project().media(m) else {
+                continue;
+            };
+            commands.push(Command::AddClip {
                 track,
                 media: m,
                 start: at,
                 duration: None,
-                with_sound,
-            }) {
-                at += self.project().clip(id).map_or(0, |(_, c)| c.duration);
-                placed.push(id);
-            }
+                with_sound: on_video && self.has_sound(m),
+            });
+            at += item.default_duration;
         }
-        if let Some((first, rest)) = placed.split_first() {
-            self.selection = Some(*first);
-            self.selected_more = rest.iter().copied().collect();
+        if commands.is_empty() {
+            return;
+        }
+        match self.session.dispatch_all(commands) {
+            Ok(outcomes) => {
+                let placed: Vec<ClipId> = outcomes
+                    .iter()
+                    .filter_map(|o| match o {
+                        Outcome::Clip(id) => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some((first, rest)) = placed.split_first() {
+                    self.selection = Some(*first);
+                    self.selected_more = rest.iter().copied().collect();
+                }
+            }
+            Err(e) => self.fail(e),
         }
     }
 
@@ -1909,15 +1942,7 @@ impl StudioApp {
             if mode == Mode::Edit {
                 let row =
                     Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + geo.row_h));
-                painter.rect_filled(
-                    row,
-                    0.0,
-                    if has_sel {
-                        Color32::from_rgba_unmultiplied(232, 120, 60, 30)
-                    } else {
-                        Color32::from_rgb(40, 40, 45)
-                    },
-                );
+                painter.rect_filled(row, 0.0, Color32::from_rgb(40, 40, 45));
                 // A light line where the video tracks end and the sound tracks begin.
                 let first_audio = geo.audio_top().is_some_and(|y| (y - top).abs() < 0.5);
                 let (width, color) = if track.kind == TrackKind::Audio && first_audio {
@@ -1933,16 +1958,6 @@ impl StudioApp {
                     Stroke::new(width, color),
                 );
             } else if mode == Mode::Detail {
-                if has_sel {
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            pos2(area.left(), top),
-                            pos2(area.right(), top + geo.track_h(i)),
-                        ),
-                        0.0,
-                        Color32::from_rgba_unmultiplied(232, 120, 60, 30),
-                    );
-                }
                 // Resolve's grey lead-in: the empty timeline before a track's first clip.
                 if let Some(first) = track.clips.iter().map(|c| c.start).min().filter(|&f| f > 0) {
                     let left = geo.x(0.0).max(area.left());
@@ -2622,13 +2637,9 @@ impl StudioApp {
             .map_or_else(|| clip.name.clone(), |m| m.name.clone());
         if track.kind == TrackKind::Audio {
             if rect.width() > 120.0 {
-                let x = if rect.width() > 70.0 {
-                    rect.left() + 64.0
-                } else {
-                    rect.left() + 5.0
-                };
+                // Wide enough that the length tag is showing: the name sits beside it.
                 crate::i18n::paint_text(&painter,
-                    pos2(x, rect.center().y),
+                    pos2(rect.left() + 64.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     &name,
                     regular(9.5),
@@ -3748,6 +3759,178 @@ mod drop_tests {
             app.selection,
             Some(picture),
             "clicking clip on V2 selects it"
+        );
+    }
+
+    /// One video row (V1) and one audio row (A1), no scrolling.
+    fn two_track_geo() -> Geo {
+        let mut order = [0u8; MAX_ROWS];
+        let mut row_of = [HIDDEN_ROW; MAX_ROWS];
+        order[0] = 0;
+        order[1] = 1;
+        row_of[0] = 0;
+        row_of[1] = 1;
+        Geo {
+            left: 0.0,
+            top: 0.0,
+            zoom: 1.0,
+            scroll: 0.0,
+            tracks: 2,
+            ruler_h: 20.0,
+            row_h: 100.0,
+            order,
+            row_of,
+            videos: 1,
+            body_top: 100.0,
+            audio_h: 30.0,
+            vscroll: 0.0,
+        }
+    }
+
+    fn add_video_media(app: &mut StudioApp, name: &str) -> MediaId {
+        match app.run(Command::AddMedia {
+            name: name.into(),
+            source: picasso_core::MediaSource::Video {
+                path: format!("{name}.mp4"),
+            },
+            length: Some(2000),
+            default_duration: 96,
+        }) {
+            Some(Outcome::Media(m)) => m,
+            _ => panic!("no media"),
+        }
+    }
+
+    fn add_clip(app: &mut StudioApp, track: picasso_core::TrackId, media: MediaId, start: u64) -> ClipId {
+        match app.run(Command::AddClip {
+            track,
+            media,
+            start,
+            duration: None,
+            with_sound: false,
+        }) {
+            Some(Outcome::Clip(id)) => id,
+            _ => panic!("no clip"),
+        }
+    }
+
+    /// Two selected clips dragged together keep their offset and land as one undo step.
+    #[test]
+    fn a_group_drag_moves_every_selected_clip_as_one_undo_step() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v1, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 0,
+                from_start: 300,
+                track: 0,
+                start: 300,
+                ok: true,
+            }],
+        };
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 100);
+        assert_eq!(p.clip(b).unwrap().1.start, 400, "the offset is kept");
+        assert!(app.session.undo(), "the move is one undo step");
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 0);
+        assert_eq!(p.clip(b).unwrap().1.start, 300, "both back after one undo");
+    }
+
+    /// A member that does not fit cancels the whole move: the selection never comes apart.
+    #[test]
+    fn a_group_drag_that_does_not_fit_moves_nothing() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v1, m, 300);
+        let _blocker = add_clip(&mut app, v1, m, 400);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 0,
+                from_start: 300,
+                track: 0,
+                start: 300,
+                ok: true,
+            }],
+        };
+        // +100 frames: b would land on the blocker at 400.
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary stays too");
+        assert_eq!(p.clip(b).unwrap().1.start, 300);
+    }
+
+    /// Dropping several chosen pool clips places them all back to back, one undo step.
+    #[test]
+    fn dropping_several_pool_clips_is_one_undo_step() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m1 = add_video_media(&mut app, "a");
+        let m2 = add_video_media(&mut app, "b");
+        app.selected_media = Some(m1);
+        app.pool_more.insert(m2);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        app.drop_media(&view, &geo, pos2(50.0, 150.0), m1);
+
+        let p = app.project();
+        let v1 = p.tracks[0].id;
+        let clips: Vec<_> = p
+            .tracks
+            .iter()
+            .find(|t| t.id == v1)
+            .map(|t| t.clips.clone())
+            .unwrap_or_default();
+        assert_eq!(clips.len(), 2, "both pool clips landed");
+        assert_eq!(clips[0].start, 50);
+        assert_eq!(clips[1].start, 50 + clips[0].duration, "one after the other");
+        assert!(app.session.undo(), "the drop is one undo step");
+        assert!(
+            app.project().tracks.iter().all(|t| t.clips.is_empty()),
+            "one undo removes both"
         );
     }
 }
