@@ -150,14 +150,26 @@ pub struct StudioApp {
     pub(crate) media_facts: std::collections::HashMap<MediaId, crate::projectfile::MediaMetadata>,
     pub(crate) pending_saved: Option<String>,
     pub(crate) selected_media: Option<MediaId>,
+    /// The pool's other chosen clips (Ctrl/Cmd+click picks and ranges); `selected_media` is the
+    /// main one.
+    pub(crate) pool_more: BTreeSet<MediaId>,
+    /// Where the media pool was drawn last frame, so Ctrl+A over it picks its clips.
+    pub(crate) pool_rect: Option<egui::Rect>,
+    /// The pool clips' screen rects as last drawn, for the drag-selection marquee.
+    pub(crate) pool_item_rects: Vec<(MediaId, egui::Rect)>,
+    /// Where a drag-selection in the pool started, while it lasts.
+    pub(crate) pool_marquee: Option<egui::Pos2>,
+    /// The pool clip being dragged to the timeline, with its thumbnail, for the floating preview.
+    pub(crate) pool_drag: Option<(MediaId, Option<egui::TextureId>)>,
     pub(crate) viewer: Viewer,
     pub(crate) timeline: TimelineView,
     pub(crate) cut_detail: TimelineView,
     pub(crate) cut_overview: TimelineView,
-    /// The rows the Cut page's timelines showed last frame: name, sound or not, top and height
-    /// (screen points), for the labels beside them.
-    pub(crate) cut_rows_overview: Vec<(String, bool, f32, f32)>,
-    pub(crate) cut_rows_detail: Vec<(String, bool, f32, f32)>,
+    /// The rows the Cut page's timelines showed last frame: name, sound or not, a selected clip
+    /// on the track, the track's index, top and height (screen points), for the labels beside
+    /// them and for selecting a track's clips by clicking its name.
+    pub(crate) cut_rows_overview: Vec<(String, bool, bool, usize, f32, f32)>,
+    pub(crate) cut_rows_detail: Vec<(String, bool, bool, usize, f32, f32)>,
     pub(crate) looping: bool,
     /// Timeline proxy mode: the viewer shows video this many times smaller on each side
     /// (1 is off, then 2, 4 or 8). Exports always use the whole picture.
@@ -341,6 +353,11 @@ impl StudioApp {
             media_facts: std::collections::HashMap::new(),
             pending_saved: None,
             selected_media: None,
+            pool_more: BTreeSet::new(),
+            pool_rect: None,
+            pool_item_rects: Vec::new(),
+            pool_marquee: None,
+            pool_drag: None,
             viewer: Viewer::default(),
             timeline: TimelineView::new(Mode::Edit),
             cut_detail: TimelineView::new(Mode::Detail),
@@ -1118,6 +1135,7 @@ impl StudioApp {
         self.media_generation += 1;
         self.clear_selection();
         self.selected_media = None;
+        self.pool_more.clear();
         self.saved_text = None;
         self.media_facts.clear();
         self.pending_saved = None;
@@ -1296,7 +1314,7 @@ impl StudioApp {
                 self.media_facts.insert(id, facts);
             }
             self.media_generation += 1;
-            self.selected_media = Some(id);
+            self.pool_select_only(id);
             self.info("Imported");
         }
     }
@@ -1470,7 +1488,7 @@ impl StudioApp {
         facts.media = id.0;
         self.media_facts.insert(id, facts);
         self.media_generation += 1;
-        self.selected_media = Some(id);
+        self.pool_select_only(id);
         self.info(if sound_only {
             "Imported sound"
         } else {
@@ -1964,8 +1982,10 @@ impl StudioApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.asset_library_window(&ctx);
         self.action_windows(&ctx);
+        self.paint_pool_drag(&ctx);
         // A drag ends when the pointer is up; the next change is a new undo step.
         if !ctx.input(|i| i.pointer.any_down()) {
+            self.pool_drag = None;
             self.session.end_gesture();
         }
         // The text of the pages and windows, in the language chosen (Help > Language).
@@ -1992,6 +2012,11 @@ impl StudioApp {
             warp: Default::default(),
         };
         ui.painter().rect_filled(rect, 0.0, theme::MENU_BG);
+
+        // The pool's rect is rewritten by whichever page draws it this frame; anything that
+        // hides the pool (the fullscreen viewer, the project manager, the Edit page's
+        // Effects Library) must not leave a stale one for Ctrl+A to hit.
+        self.pool_rect = None;
 
         // The project manager comes before the editor.
         if self.manager.open {
@@ -2084,10 +2109,30 @@ impl StudioApp {
 
     fn update_viewer(&mut self, ctx: &Context) {
         let (width, height) = preview_size(self.project());
-        // Videos are decoded at the size the viewer shows them (half of a 1080p picture for the
-        // 960-point preview), times the proxy: the decoder thread makes the picture small, and
-        // drawing it costs a copy instead of a scale on every frame.
-        let fit = (self.project().width / width.max(1)).max(1);
+        // Videos are decoded at the size the viewer shows them, times the proxy: the decoder
+        // thread makes the picture small, and drawing it costs a copy instead of a scale on
+        // every frame. The size comes from the footage on screen, not the project: 1080p
+        // clips on a 4K timeline decode at preview size, as DaVinci's do, instead of a
+        // quarter of it.
+        let project_w = self.project().width;
+        let media_w = self
+            .project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video && !t.muted && t.picture)
+            .filter_map(|t| Project::clip_at(t, self.playhead))
+            .filter(|c| c.enabled)
+            .map(|c| {
+                self.media_facts
+                    .get(&c.media)
+                    .and_then(|f| f.width)
+                    .unwrap_or(project_w)
+            })
+            // The smallest picture sets the reduction: a 4K background must not force a
+            // 1080p clip in front of it to decode at a quarter of its size.
+            .min()
+            .unwrap_or(project_w);
+        let fit = (media_w / width.max(1)).max(1);
         let reduce = (fit * self.proxy.max(1)).clamp(1, 8);
         // A proxy renders a smaller picture too; the viewer scales it up to the panel.
         let (width, height) = (

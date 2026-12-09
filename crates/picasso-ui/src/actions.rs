@@ -142,6 +142,50 @@ impl StudioApp {
         self.selected_more.clear();
     }
 
+    /// Ctrl/Cmd+click on a clip: it joins the selection, or leaves it when it is in it.
+    pub(crate) fn toggle_selected(&mut self, id: ClipId) {
+        if self.selection == Some(id) {
+            self.selection = self.selected_more.pop_first();
+        } else if self.selected_more.remove(&id) {
+            // It was one of the extra picks: the primary stays.
+        } else if self.selection.is_some() {
+            self.selected_more.insert(id);
+        } else {
+            self.selection = Some(id);
+        }
+    }
+
+    /// Shift+click on a clip: every clip that starts between the selection's anchor and `id`,
+    /// on every track, as Resolve's range selection does.
+    pub(crate) fn select_range_to(&mut self, id: ClipId) {
+        let project = self.project();
+        let anchor = self
+            .selection
+            .or_else(|| self.selected_more.iter().next().copied());
+        // The range runs between the two clips' starts: a clip that begins where the endpoint
+        // ends is past it, not inside it.
+        let range = anchor
+            .and_then(|a| project.clip(a).map(|(_, c)| c.start))
+            .zip(project.clip(id).map(|(_, c)| c.start));
+        let Some((a_start, b_start)) = range else {
+            self.select_only(id);
+            return;
+        };
+        let (lo, hi) = if a_start <= b_start {
+            (a_start, b_start)
+        } else {
+            (b_start, a_start)
+        };
+        let ids: Vec<ClipId> = project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.start >= lo && c.start <= hi)
+            .map(|c| c.id)
+            .collect();
+        self.select_many(ids);
+    }
+
     /// Starts a new, empty timeline named "Timeline N" (the first N not taken) and edits it.
     pub(crate) fn new_timeline(&mut self) {
         let taken: Vec<String> = self
@@ -354,6 +398,20 @@ impl StudioApp {
         let mut ids = ids.into_iter();
         self.selection = ids.next();
         self.selected_more = ids.collect();
+    }
+
+    /// Selects every clip on a track, as clicking its header in Resolve does. Does nothing on
+    /// an empty track.
+    pub(crate) fn select_track_clips(&mut self, track: usize) {
+        let ids: Vec<ClipId> = self
+            .project()
+            .tracks
+            .get(track)
+            .map(|t| t.clips.iter().map(|c| c.id).collect())
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            self.select_many(ids);
+        }
     }
 
     /// The clip a trim or enable acts on: the selected one, else the one under the playhead.
@@ -1720,10 +1778,18 @@ impl StudioApp {
             return;
         }
         for binding in menu::bindings().iter() {
-            if ctx.input_mut(|i| i.consume_shortcut(&binding.shortcut))
-                && self.act_enabled(binding.act)
-            {
-                self.do_act(ctx, binding.act);
+            if ctx.input_mut(|i| i.consume_shortcut(&binding.shortcut)) {
+                // Select All over the media pool picks its clips; anywhere else, the timeline's.
+                if binding.act == Act::SelectAll
+                    && matches!(self.page, Page::Cut | Page::Media | Page::Edit)
+                    && ctx
+                        .input(|i| i.pointer.hover_pos())
+                        .is_some_and(|p| self.pool_rect.is_some_and(|r| r.contains(p)))
+                {
+                    self.pool_select_all();
+                } else if self.act_enabled(binding.act) {
+                    self.do_act(ctx, binding.act);
+                }
             }
         }
         // The three edit tools of the transport row have keys of their own.

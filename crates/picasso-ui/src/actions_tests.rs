@@ -3493,3 +3493,110 @@ fn a_spoken_clip_becomes_subtitles_on_a_new_track() {
     assert_eq!(app.project().tracks.len(), tracks_before);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn ctrl_click_adds_and_removes_clips_from_the_selection() {
+    let mut app = app();
+    let ids: Vec<ClipId> = app.project().tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    app.select_only(ids[0]);
+    app.toggle_selected(ids[1]);
+    app.toggle_selected(ids[2]);
+    assert_eq!(app.selected_ids().len(), 3);
+    assert_eq!(app.selection, Some(ids[0]));
+    app.toggle_selected(ids[1]);
+    assert_eq!(app.selected_ids(), vec![ids[0], ids[2]]);
+    // Removing the primary pick promotes another one.
+    app.toggle_selected(ids[0]);
+    assert_eq!(app.selection, Some(ids[2]));
+    assert!(app.selected_more.is_empty());
+    assert_eq!(app.selected_ids(), vec![ids[2]]);
+}
+
+#[test]
+fn shift_click_selects_the_clips_between_the_anchor_and_the_click() {
+    let mut app = app();
+    let ids: Vec<ClipId> = app.project().tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    app.select_only(ids[0]);
+    app.select_range_to(ids[2]);
+    assert_eq!(app.selected_ids().len(), 3);
+    // The range works backwards too.
+    app.select_only(ids[2]);
+    app.select_range_to(ids[0]);
+    assert_eq!(app.selected_ids().len(), 3);
+}
+
+#[test]
+fn the_pool_selects_many_and_select_all_picks_what_it_shows() {
+    let mut app = app();
+    let items = app.pool_items();
+    assert!(items.len() >= 3, "the demo project has media");
+    let ids: Vec<MediaId> = items.iter().map(|m| m.id).collect();
+    app.pool_select_only(ids[0]);
+    app.pool_toggle(ids[1]);
+    app.pool_toggle(ids[2]);
+    for id in &ids[..3] {
+        assert!(app.pool_is_selected(*id), "{id:?} is chosen");
+    }
+    app.pool_toggle(ids[1]);
+    assert!(!app.pool_is_selected(ids[1]));
+    app.pool_select_all();
+    assert_eq!(
+        app.pool_more.len() + usize::from(app.selected_media.is_some()),
+        items.len()
+    );
+    // A range from the first item to the third picks exactly those three.
+    app.pool_select_only(ids[0]);
+    app.pool_select_range(ids[2]);
+    for id in &ids[..3] {
+        assert!(app.pool_is_selected(*id), "{id:?} is chosen");
+    }
+    if let Some(rest) = ids.get(3) {
+        assert!(!app.pool_is_selected(*rest));
+    }
+}
+
+#[test]
+fn the_pool_marquee_selects_the_clips_it_crosses() {
+    let mut app = app();
+    let items = app.pool_items();
+    assert!(items.len() >= 3, "the demo project has media");
+    let ids: Vec<MediaId> = items.iter().map(|m| m.id).collect();
+    // Where each clip was drawn, as the grid recorded it.
+    app.pool_item_rects = vec![
+        (
+            ids[0],
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 80.0)),
+        ),
+        (
+            ids[1],
+            egui::Rect::from_min_size(egui::pos2(120.0, 0.0), egui::vec2(100.0, 80.0)),
+        ),
+        (
+            ids[2],
+            egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(100.0, 80.0)),
+        ),
+    ];
+    // A drag over the top-left corner picks the first clip only.
+    app.pool_marquee_select(egui::pos2(-10.0, -10.0), egui::pos2(110.0, 90.0));
+    assert!(app.pool_is_selected(ids[0]));
+    assert!(!app.pool_is_selected(ids[1]));
+    assert!(!app.pool_is_selected(ids[2]));
+    // A drag over the whole pool picks all of them.
+    app.pool_marquee_select(egui::pos2(-10.0, -10.0), egui::pos2(300.0, 300.0));
+    for id in &ids[..3] {
+        assert!(app.pool_is_selected(*id), "{id:?} is chosen");
+    }
+    // A tiny drag is a click on the empty pool: the selection stays.
+    app.pool_select_only(ids[1]);
+    app.pool_marquee_select(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    assert!(app.pool_is_selected(ids[1]));
+    assert!(!app.pool_is_selected(ids[0]));
+}
