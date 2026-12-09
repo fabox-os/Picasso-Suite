@@ -2013,6 +2013,11 @@ impl StudioApp {
         };
         ui.painter().rect_filled(rect, 0.0, theme::MENU_BG);
 
+        // The pool's rect is rewritten by whichever page draws it this frame; anything that
+        // hides the pool (the fullscreen viewer, the project manager, the Edit page's
+        // Effects Library) must not leave a stale one for Ctrl+A to hit.
+        self.pool_rect = None;
+
         // The project manager comes before the editor.
         if self.manager.open {
             self.project_manager(ui, ctx, &s);
@@ -2057,10 +2062,6 @@ impl StudioApp {
                 warp: Default::default(),
             }
         };
-        // The pool's rect is rewritten by whichever page draws it this frame; a page that
-        // hides its pool (the Edit page's Effects Library, say) must not leave a stale one
-        // for Ctrl+A to hit.
-        self.pool_rect = None;
         if self.page == Page::Cut {
             self.cut_page(ui, ctx, &s);
         } else if self.page == Page::Deliver {
@@ -2127,7 +2128,9 @@ impl StudioApp {
                     .and_then(|f| f.width)
                     .unwrap_or(project_w)
             })
-            .max()
+            // The smallest picture sets the reduction: a 4K background must not force a
+            // 1080p clip in front of it to decode at a quarter of its size.
+            .min()
             .unwrap_or(project_w);
         let fit = (media_w / width.max(1)).max(1);
         let reduce = (fit * self.proxy.max(1)).clamp(1, 8);

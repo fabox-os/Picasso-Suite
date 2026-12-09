@@ -1283,10 +1283,21 @@ impl StudioApp {
                             .map(|m| {
                                 let n_tracks = self.project().tracks.len() as i64;
                                 let mut nt = m.from_track as i64 + dk;
-                                let dest_valid = nt >= 0
+                                // An undo mid-drag can remove the member's clip or its track:
+                                // a member whose origin is gone makes the whole drag fail
+                                // rather than indexing a track that is no longer there.
+                                let origin = self.project().tracks.get(m.from_track);
+                                let origin_valid = origin.is_some_and(|t| {
+                                    self.project()
+                                        .clip(m.clip)
+                                        .is_some_and(|(ct, _)| ct.id == t.id)
+                                });
+                                let dest_valid = origin_valid
+                                    && nt >= 0
                                     && nt < n_tracks
-                                    && self.project().tracks[nt as usize].kind
-                                        == self.project().tracks[m.from_track].kind;
+                                    && origin.is_some_and(|t| {
+                                        self.project().tracks[nt as usize].kind == t.kind
+                                    });
                                 if !dest_valid {
                                     nt = m.from_track as i64;
                                 }
@@ -1301,7 +1312,11 @@ impl StudioApp {
                                 // Whether the member's destination is usable; whether the
                                 // whole set fits is checked together when the drag ends.
                                 let ok = dest_valid
-                                    && !self.project().tracks[nt as usize].locked
+                                    && self
+                                        .project()
+                                        .tracks
+                                        .get(nt as usize)
+                                        .is_some_and(|t| !t.locked)
                                     && self.project().clip(m.clip).is_some_and(|(t, c)| {
                                         !t.locked && !c.locked
                                     });
@@ -1454,6 +1469,23 @@ impl StudioApp {
                         return;
                     };
                     let dt = start as i64 - pc.start as i64;
+                    // An undo mid-drag can remove a member's clip or its source track; a
+                    // member whose origin is gone cancels the whole drop.
+                    for m in &group {
+                        let origin_valid = self
+                            .project()
+                            .tracks
+                            .get(m.from_track)
+                            .is_some_and(|t| {
+                                self.project()
+                                    .clip(m.clip)
+                                    .is_some_and(|(ct, _)| ct.id == t.id)
+                            });
+                        if !origin_valid {
+                            self.fail("the selection changed during the drag");
+                            return;
+                        }
+                    }
                     // The source tracks the movers leave, deduplicated and sorted: each
                     // becomes one new track, so members keep their track offsets.
                     let mut origins = vec![primary_from_track];
@@ -1484,6 +1516,10 @@ impl StudioApp {
                             ));
                         }
                     }
+                    // Source order, not pointer order: a linked partner's audio track is
+                    // created lazily by MoveClip, and moving the lower tracks first keeps
+                    // those kind indices aligned.
+                    movers.sort_by_key(|(_, pos, _)| *pos);
                     let result = self.session.dispatch_all_then(add, |outcomes| {
                         let new_ids: Vec<picasso_core::TrackId> = outcomes
                             .iter()
