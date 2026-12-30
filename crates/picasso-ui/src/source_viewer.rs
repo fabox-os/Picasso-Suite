@@ -145,7 +145,7 @@ impl StudioApp {
             self.fail("there is no clip at the playhead");
             return;
         };
-        self.selected_media = Some(media);
+        self.pool_select_only(media);
         self.source.media = Some(media);
         self.source_go_to(frame);
         self.page = crate::app::Page::Edit;

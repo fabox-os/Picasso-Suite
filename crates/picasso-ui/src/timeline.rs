@@ -97,7 +97,8 @@ enum Drag {
     },
     /// `track` is an index; `ok` says whether releasing here would work. `new_track` is set when
     /// the pointer is above the top video track or below the bottom audio track, meaning a new
-    /// track of that kind must be created on drop.
+    /// track of that kind must be created on drop. `group` holds the rest of the selection when
+    /// a multi-selected clip is dragged: each member keeps its offset from the dragged clip.
     Move {
         clip: ClipId,
         grab: i64,
@@ -105,6 +106,7 @@ enum Drag {
         start: u64,
         ok: bool,
         new_track: bool,
+        group: Vec<GroupMove>,
     },
     TrimStart {
         clip: ClipId,
@@ -123,6 +125,18 @@ enum Drag {
         to: u64,
         ok: bool,
     },
+}
+
+/// A selected clip dragged along with the primary one: where it was, where it would land, and
+/// whether landing there works.
+#[derive(Clone, Copy, Debug)]
+struct GroupMove {
+    clip: ClipId,
+    from_track: usize,
+    from_start: u64,
+    track: usize,
+    start: u64,
+    ok: bool,
 }
 
 pub(crate) struct TimelineView {
@@ -681,7 +695,7 @@ impl StudioApp {
 
         // The Cut page labels the rows beside the timeline (V1, A1).
         if mode != Mode::Edit {
-            let rows: Vec<(String, bool, f32, f32)> = (0..geo.tracks.min(MAX_ROWS))
+            let rows: Vec<(String, bool, bool, usize, f32, f32)> = (0..geo.tracks.min(MAX_ROWS))
                 .filter_map(|row| {
                     let track = self.project().tracks.get(usize::from(geo.order[row]))?;
                     let h = geo.height_of_row(row);
@@ -689,6 +703,8 @@ impl StudioApp {
                         (
                             track.name.clone(),
                             track.kind == TrackKind::Audio,
+                            track.clips.iter().any(|c| self.is_selected(c.id)),
+                            usize::from(geo.order[row]),
                             geo.top_of_row(row),
                             h,
                         )
@@ -706,7 +722,8 @@ impl StudioApp {
         if resp.drag_started() {
             if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                 let alt = ui.input(|i| i.modifiers.alt);
-                view.drag = self.begin_drag(&geo, p, mode, alt);
+                let mods = ui.input(|i| i.modifiers);
+                view.drag = self.begin_drag(&geo, p, mode, alt, mods);
             }
         }
         if resp.dragged() {
@@ -719,12 +736,21 @@ impl StudioApp {
         }
         if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
-                match self.hit(&geo, p, mode) {
+                match self.hit(&geo, p) {
                     Hit::Ruler => {
                         self.playing = false;
                         self.go_to(geo.frame(p.x).max(0.0) as u64);
                     }
-                    Hit::Clip { clip, .. } => self.select_only(clip),
+                    Hit::Clip { clip, .. } => {
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.command {
+                            self.toggle_selected(clip);
+                        } else if mods.shift {
+                            self.select_range_to(clip);
+                        } else {
+                            self.select_only(clip);
+                        }
+                    }
                     Hit::Empty => {
                         if mode != Mode::Overview {
                             self.clear_selection();
@@ -750,7 +776,7 @@ impl StudioApp {
             Drag::Scrub { .. } => {}
             Drag::None => {
                 if let Some(p) = hover {
-                    match self.hit(&geo, p, mode) {
+                    match self.hit(&geo, p) {
                         Hit::Clip {
                             part: Part::Body, ..
                         } => ctx.set_cursor_icon(CursorIcon::Grab),
@@ -961,8 +987,10 @@ impl StudioApp {
         }
     }
 
-    fn hit(&self, geo: &Geo, p: Pos2, mode: Mode) -> Hit {
-        if mode == Mode::Overview || p.y < geo.top + geo.ruler_h {
+    fn hit(&self, geo: &Geo, p: Pos2) -> Hit {
+        // Only the ruler strip moves the playhead; pressing a clip or the empty lanes does
+        // not, even on the Cut page's overview.
+        if p.y < geo.top + geo.ruler_h {
             return Hit::Ruler;
         }
         let Some(track) = geo.track_at(p.y) else {
@@ -992,15 +1020,35 @@ impl StudioApp {
         Hit::Empty
     }
 
-    fn begin_drag(&mut self, geo: &Geo, p: Pos2, mode: Mode, alt: bool) -> Drag {
-        match self.hit(geo, p, mode) {
+    fn begin_drag(
+        &mut self,
+        geo: &Geo,
+        p: Pos2,
+        mode: Mode,
+        alt: bool,
+        mods: egui::Modifiers,
+    ) -> Drag {
+        match self.hit(geo, p) {
             Hit::Ruler => {
                 self.playing = false;
                 self.go_to(geo.frame(p.x).max(0.0) as u64);
                 Drag::Scrub { scroll: geo.scroll }
             }
             Hit::Clip { clip, track, part } => {
-                self.select_only(clip);
+                // The same picks a click makes: Ctrl toggles, Shift takes the range. A plain
+                // press on a clip that is already selected keeps the whole selection so the
+                // drag carries it; on an unselected clip it selects only that one.
+                if mods.command {
+                    self.toggle_selected(clip);
+                } else if mods.shift {
+                    self.select_range_to(clip);
+                } else if !self.is_selected(clip) {
+                    self.select_only(clip);
+                }
+                // The overview is a navigator: its clips can be picked, not moved.
+                if mode == Mode::Overview {
+                    return Drag::None;
+                }
                 let Some((t, c)) = self.project().clip(clip) else {
                     return Drag::None;
                 };
@@ -1033,14 +1081,56 @@ impl StudioApp {
                     }
                 }
                 match part {
-                    Part::Body => Drag::Move {
-                        clip,
-                        grab: geo.frame(p.x) as i64 - start as i64,
-                        track,
-                        start,
-                        ok: true,
-                        new_track: false,
-                    },
+                    Part::Body => {
+                        // Dragging a clip that is part of a multi-selection carries the rest
+                        // of it along, keeping each member's offset. Linked partners are left
+                        // out: MoveClip already carries them, and commanding them twice would
+                        // move them twice.
+                        let group = if self.is_selected(clip) {
+                            let mut covered: std::collections::BTreeSet<ClipId> =
+                                std::iter::once(clip)
+                                    .chain(self.project().partners(clip))
+                                    .collect();
+                            let mut group = Vec::new();
+                            for id in self.selected_ids() {
+                                if covered.contains(&id) {
+                                    continue;
+                                }
+                                let Some((t, c)) = self.project().clip(id) else {
+                                    continue;
+                                };
+                                let Some(from_track) = self
+                                    .project()
+                                    .tracks
+                                    .iter()
+                                    .position(|tr| tr.id == t.id)
+                                else {
+                                    continue;
+                                };
+                                covered.extend(self.project().partners(id));
+                                group.push(GroupMove {
+                                    clip: id,
+                                    from_track,
+                                    from_start: c.start,
+                                    track: from_track,
+                                    start: c.start,
+                                    ok: true,
+                                });
+                            }
+                            group
+                        } else {
+                            Vec::new()
+                        };
+                        Drag::Move {
+                            clip,
+                            grab: geo.frame(p.x) as i64 - start as i64,
+                            track,
+                            start,
+                            ok: true,
+                            new_track: false,
+                            group,
+                        }
+                    }
                     Part::Start => Drag::TrimStart {
                         clip,
                         to: start,
@@ -1108,7 +1198,11 @@ impl StudioApp {
             Drag::None => {}
             Drag::Scrub { .. } => self.go_to(frame.max(0) as u64),
             Drag::Move {
-                clip, grab, track, ..
+                clip,
+                grab,
+                track,
+                group: old_group,
+                ..
             } => {
                 let Some((_, c)) = self.project().clip(clip) else {
                     return;
@@ -1153,28 +1247,117 @@ impl StudioApp {
                     _ if own_kind == Some(TrackKind::Audio) && below_bottom => (n_tracks, true),
                     _ => (track, false),
                 };
+                // The rest of the selection follows the dragged clip: same time offset, same
+                // track offset. The time delta is clamped once for the whole selection, so a
+                // member never crosses frame 0 while the others keep their offsets. A drop
+                // that makes a new track moves only the dragged clip, but the members are kept
+                // (hidden) so coming back to a row restores them.
+                let mut eff_start = start as u64;
+                let group = if old_group.is_empty() {
+                    Vec::new()
+                } else if new_track {
+                    old_group
+                        .iter()
+                        .map(|m| GroupMove { ok: false, ..*m })
+                        .collect()
+                } else {
+                    let origin = self.project().clip(clip).and_then(|(t, c)| {
+                        self.project()
+                            .tracks
+                            .iter()
+                            .position(|tr| tr.id == t.id)
+                            .map(|ti| (ti, c.start))
+                    });
+                    origin.map_or_else(Vec::new, |(o_track, o_start)| {
+                        let min_orig = old_group
+                            .iter()
+                            .map(|m| m.from_start)
+                            .min()
+                            .unwrap_or(o_start)
+                            .min(o_start);
+                        let dt = (start as i64 - o_start as i64).max(-(min_orig as i64));
+                        eff_start = (o_start as i64 + dt).max(0) as u64;
+                        let dk = target_track as i64 - o_track as i64;
+                        old_group
+                            .iter()
+                            .map(|m| {
+                                let n_tracks = self.project().tracks.len() as i64;
+                                let mut nt = m.from_track as i64 + dk;
+                                // An undo mid-drag can remove the member's clip or its track:
+                                // a member whose origin is gone makes the whole drag fail
+                                // rather than indexing a track that is no longer there.
+                                let origin = self.project().tracks.get(m.from_track);
+                                let origin_valid = origin.is_some_and(|t| {
+                                    self.project()
+                                        .clip(m.clip)
+                                        .is_some_and(|(ct, _)| ct.id == t.id)
+                                });
+                                let dest_valid = origin_valid
+                                    && nt >= 0
+                                    && nt < n_tracks
+                                    && origin.is_some_and(|t| {
+                                        self.project().tracks[nt as usize].kind == t.kind
+                                    });
+                                if !dest_valid {
+                                    nt = m.from_track as i64;
+                                }
+                                // A member whose destination is unusable is a no-op: it keeps
+                                // its place, and the whole drag is refused on release rather
+                                // than leaving the selection split apart.
+                                let ns = if dest_valid {
+                                    (m.from_start as i64 + dt).max(0) as u64
+                                } else {
+                                    m.from_start
+                                };
+                                // Whether the member's destination is usable; whether the
+                                // whole set fits is checked together when the drag ends.
+                                let ok = dest_valid
+                                    && self
+                                        .project()
+                                        .tracks
+                                        .get(nt as usize)
+                                        .is_some_and(|t| !t.locked)
+                                    && self.project().clip(m.clip).is_some_and(|(t, c)| {
+                                        !t.locked && !c.locked
+                                    });
+                                GroupMove {
+                                    clip: m.clip,
+                                    from_track: m.from_track,
+                                    from_start: m.from_start,
+                                    track: nt as usize,
+                                    start: ns,
+                                    ok,
+                                }
+                            })
+                            .collect()
+                    })
+                };
                 let ok = if new_track {
                     // A new track is unlocked and empty, so the move works whenever the source
                     // track and clip are not locked.
                     self.project().clip(clip).is_some_and(|(t, c)| !t.locked && !c.locked)
                 } else {
+                    // The primary only goes where every member of the selection can follow:
+                    // a member that cannot keeps its place, so the whole move is refused.
                     self.project().tracks.get(target_track).is_some_and(|t| !t.locked)
                         && self.would_work(
                             view,
                             Command::MoveClip {
                                 clip,
                                 track: self.project().tracks[target_track].id,
-                                start: start as u64,
+                                start: eff_start,
                             },
                         )
+                        && group.iter().all(|m| m.ok)
                 };
                 view.drag = Drag::Move {
                     clip,
                     grab,
                     track: target_track,
-                    start: start as u64,
+                    start: eff_start,
                     ok,
                     new_track,
+                    group,
                 };
             }
             Drag::TrimStart { clip, .. } => {
@@ -1267,29 +1450,104 @@ impl StudioApp {
                 start,
                 ok,
                 new_track,
+                group,
                 ..
             } => {
                 if new_track {
-                    // Create the track first, then move the clip onto it, as one undo step.
-                    let kind = self
+                    // The selection keeps its shape: one new track per source track the
+                    // movers came from (in source order), then every clip lands on its own
+                    // new track at the same time offset — a single undo step, all or none.
+                    let Some((pt, pc)) = self.project().clip(clip) else {
+                        return;
+                    };
+                    let Some(primary_from_track) = self
                         .project()
-                        .clip(clip)
-                        .map(|(t, _)| t.kind)
-                        .unwrap_or(TrackKind::Video);
-                    if let Err(e) = self.session.dispatch_all_then(
-                        vec![Command::AddTrack { kind }],
-                        |outcomes| {
-                            let new_track_id = match outcomes.first() {
-                                Some(Outcome::Track(id)) => *id,
-                                _ => return Vec::new(),
-                            };
-                            vec![Command::MoveClip {
-                                clip,
-                                track: new_track_id,
-                                start,
-                            }]
-                        },
-                    ) {
+                        .tracks
+                        .iter()
+                        .position(|t| t.id == pt.id)
+                    else {
+                        return;
+                    };
+                    // The time delta is clamped for the whole selection, as on a same-track
+                    // move: the earliest member never crosses frame 0 while the rest keep
+                    // their offsets.
+                    let min_start = group
+                        .iter()
+                        .map(|m| m.from_start)
+                        .min()
+                        .unwrap_or(pc.start)
+                        .min(pc.start);
+                    let dt = (start as i64 - pc.start as i64).max(-(min_start as i64));
+                    // An undo mid-drag can remove a member's clip or its source track; a
+                    // member whose origin is gone cancels the whole drop.
+                    for m in &group {
+                        let origin_valid = self
+                            .project()
+                            .tracks
+                            .get(m.from_track)
+                            .is_some_and(|t| {
+                                self.project()
+                                    .clip(m.clip)
+                                    .is_some_and(|(ct, _)| ct.id == t.id)
+                            });
+                        if !origin_valid {
+                            self.fail("the selection changed during the drag");
+                            return;
+                        }
+                    }
+                    // Every track index between the topmost and bottommost source track
+                    // becomes a new track, empty ones included: the selection keeps its
+                    // track offsets, gaps and all, exactly as a same-count move would.
+                    let mut span_tracks: Vec<usize> =
+                        group.iter().map(|m| m.from_track).collect();
+                    span_tracks.push(primary_from_track);
+                    let lo = *span_tracks.iter().min().unwrap_or(&primary_from_track);
+                    let hi = *span_tracks.iter().max().unwrap_or(&primary_from_track);
+                    let span: Vec<usize> = (lo..=hi).collect();
+                    let add: Vec<Command> = span
+                        .iter()
+                        .map(|&ti| Command::AddTrack {
+                            kind: self.project().tracks[ti].kind,
+                        })
+                        .collect();
+                    // (clip, offset of its source track inside `span`, start frame)
+                    let mut movers: Vec<(ClipId, usize, u64)> = vec![(
+                        clip,
+                        primary_from_track - lo,
+                        (pc.start as i64 + dt).max(0) as u64,
+                    )];
+                    for m in &group {
+                        movers.push((
+                            m.clip,
+                            m.from_track - lo,
+                            (m.from_start as i64 + dt).max(0) as u64,
+                        ));
+                    }
+                    // Source order, not pointer order: a linked partner's audio track is
+                    // created lazily by MoveClip, and moving the lower tracks first keeps
+                    // those kind indices aligned.
+                    movers.sort_by_key(|(_, pos, _)| *pos);
+                    let result = self.session.dispatch_all_then(add, |outcomes| {
+                        let new_ids: Vec<picasso_core::TrackId> = outcomes
+                            .iter()
+                            .filter_map(|o| match o {
+                                Outcome::Track(id) => Some(*id),
+                                _ => None,
+                            })
+                            .collect();
+                        if new_ids.len() != span.len() {
+                            return Vec::new();
+                        }
+                        movers
+                            .iter()
+                            .map(|(c, pos, s)| Command::MoveClip {
+                                clip: *c,
+                                track: new_ids[*pos],
+                                start: *s,
+                            })
+                            .collect()
+                    });
+                    if let Err(e) = result {
                         self.fail(e);
                     }
                     return;
@@ -1304,12 +1562,54 @@ impl StudioApp {
                 if unchanged {
                     return;
                 }
+                // All of it or none of it. The commands land one after another, so they go
+                // outermost-first in the direction of the move: moving right, the rightmost
+                // clip goes first — its old spot would otherwise still be held when the ones
+                // behind it arrive.
                 if ok {
-                    self.run(Command::MoveClip {
-                        clip,
-                        track: track_id,
-                        start,
+                    let primary_from = self
+                        .project()
+                        .clip(clip)
+                        .map(|(_, c)| c.start)
+                        .unwrap_or(start);
+                    let dt = start as i64 - primary_from as i64;
+                    let mut moves: Vec<(ClipId, picasso_core::TrackId, u64, u64)> =
+                        vec![(clip, track_id, start, primary_from)];
+                    for m in &group {
+                        if !m.ok || (m.start == m.from_start && m.track == m.from_track) {
+                            continue;
+                        }
+                        if let Some(t) = self.project().tracks.get(m.track) {
+                            moves.push((m.clip, t.id, m.start, m.from_start));
+                        }
+                    }
+                    moves.sort_by(|a, b| {
+                        let ord = a.3.cmp(&b.3);
+                        if dt > 0 {
+                            ord.reverse()
+                        } else {
+                            ord
+                        }
                     });
+                    let commands: Vec<Command> = moves
+                        .iter()
+                        .map(|(c, t, s, _)| Command::MoveClip {
+                            clip: *c,
+                            track: *t,
+                            start: *s,
+                        })
+                        .collect();
+                    // The same order dispatch_all will apply, checked on a scratch project:
+                    // members vacate their old spots as the set lands.
+                    let mut sim = self.project().clone();
+                    let fits = commands
+                        .iter()
+                        .all(|c| c.clone().apply(&mut sim).is_ok());
+                    if fits {
+                        self.run_all(commands);
+                    } else {
+                        self.fail("the selection does not fit there");
+                    }
                 } else {
                     self.fail("the clip does not fit there");
                 }
@@ -1375,21 +1675,57 @@ impl StudioApp {
             .snap_target(view, geo, start, ClipId(0))
             .unwrap_or(start)
             .max(0) as u64;
-        // A video dropped on a video track brings its sound along on an audio track; dropped on
-        // an audio track, it is the sound alone.
         let on_video = self
             .project()
             .track(track)
             .is_some_and(|t| t.kind == TrackKind::Video);
-        let with_sound = on_video && self.has_sound(media);
-        if let Some(Outcome::Clip(id)) = self.run(Command::AddClip {
-            track,
-            media,
-            start,
-            duration: None,
-            with_sound,
-        }) {
-            self.select_only(id);
+        // Every clip chosen in the pool goes down together, in the pool's order, one after
+        // the other; a clip that is not part of the choice goes alone.
+        let media_ids: Vec<MediaId> = if self.pool_is_selected(media) {
+            self.pool_items()
+                .into_iter()
+                .filter(|m| self.pool_is_selected(m.id))
+                .map(|m| m.id)
+                .collect()
+        } else {
+            vec![media]
+        };
+        // All of the clips land as one undo step, or none of them does.
+        let mut at = start;
+        let mut commands = Vec::new();
+        for m in media_ids {
+            // A video dropped on a video track brings its sound along on an audio track;
+            // dropped on an audio track, it is the sound alone.
+            let Some(item) = self.project().media(m) else {
+                continue;
+            };
+            commands.push(Command::AddClip {
+                track,
+                media: m,
+                start: at,
+                duration: None,
+                with_sound: on_video && self.has_sound(m),
+            });
+            at += item.default_duration;
+        }
+        if commands.is_empty() {
+            return;
+        }
+        match self.session.dispatch_all(commands) {
+            Ok(outcomes) => {
+                let placed: Vec<ClipId> = outcomes
+                    .iter()
+                    .filter_map(|o| match o {
+                        Outcome::Clip(id) => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some((first, rest)) = placed.split_first() {
+                    self.selection = Some(*first);
+                    self.selected_more = rest.iter().copied().collect();
+                }
+            }
+            Err(e) => self.fail(e),
         }
     }
 
@@ -1408,6 +1744,15 @@ impl StudioApp {
         let column_resp = ui.interact(column, ui.id().with("track_column"), Sense::click());
         self.remember_for_menu(ui, &column_resp, geo, menu_id);
         column_resp.context_menu(|ui| self.track_header_menu(ui, menu_id));
+        // Clicking a track's header selects its clips, as Resolve's does; the solo, mute and
+        // lock widgets are registered later and keep their own clicks.
+        if column_resp.clicked() {
+            if let Some(p) = column_resp.interact_pointer_pos() {
+                if let Some(track) = geo.track_at(p.y) {
+                    self.select_track_clips(track);
+                }
+            }
+        }
         // The rows are drawn and clicked only below the timecode ruler: a track scrolled under it
         // would otherwise still answer clicks while it cannot be seen.
         let rows_area = Rect::from_min_max(
@@ -1440,8 +1785,15 @@ impl StudioApp {
             .iter()
             .map(|t| t.clips.len())
             .collect();
+        let track_sel: Vec<bool> = self
+            .project()
+            .tracks
+            .iter()
+            .map(|t| t.clips.iter().any(|c| self.is_selected(c.id)))
+            .collect();
         let mut counts = (0, 0);
         for (i, id, kind, name, locked, muted, solo) in tracks {
+            let has_sel = track_sel[i];
             let video = kind == TrackKind::Video;
             let label = if video {
                 counts.0 += 1;
@@ -1452,6 +1804,15 @@ impl StudioApp {
             };
             let top = geo.row_top(i);
             let rect = Rect::from_min_size(pos2(avail.left(), top), vec2(header_w, geo.track_h(i)));
+            // A track holding a selected clip lights its header in the selection's
+            // orange, as Resolve's does.
+            if has_sel {
+                painter.rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(232, 120, 60, 36),
+                );
+            }
             painter.line_segment(
                 [rect.left_bottom(), rect.right_bottom()],
                 Stroke::new(1.0, Color32::from_rgb(9, 9, 9)),
@@ -1473,11 +1834,27 @@ impl StudioApp {
             // The track's patch: the source and the destination, each its name in a red frame.
             for x in [33.0, 75.0] {
                 let badge = Rect::from_center_size(at(x), vec2(28.0 * r, 18.0 * r));
-                painter.rect_filled(badge, 2.0, Color32::from_rgb(62, 36, 36));
+                let targeted = has_sel && x == 75.0;
+                painter.rect_filled(
+                    badge,
+                    2.0,
+                    if targeted {
+                        Color32::from_rgba_unmultiplied(232, 120, 60, 60)
+                    } else {
+                        Color32::from_rgb(62, 36, 36)
+                    },
+                );
                 painter.rect_stroke(
                     badge,
                     2.0,
-                    Stroke::new(1.2, Color32::from_rgb(214, 70, 58)),
+                    Stroke::new(
+                        1.2,
+                        if targeted {
+                            Color32::from_rgb(232, 120, 60)
+                        } else {
+                            Color32::from_rgb(214, 70, 58)
+                        },
+                    ),
                     StrokeKind::Inside,
                 );
                 crate::i18n::paint_text(&painter,
@@ -1734,8 +2111,12 @@ impl StudioApp {
                 if rect.right() < area.left() || rect.left() > area.right() {
                     continue;
                 }
-                let dragged_away =
-                    matches!(&view.drag, Drag::Move { clip: c, .. } if *c == clip.id);
+                let dragged_away = match &view.drag {
+                    Drag::Move { clip: c, group, .. } => {
+                        *c == clip.id || group.iter().any(|g| g.clip == clip.id)
+                    }
+                    _ => false,
+                };
                 if mode == Mode::Overview {
                     // Resolve's overview: the picture as one thin blue bar, no sound.
                     if track.kind == TrackKind::Audio {
@@ -1781,14 +2162,63 @@ impl StudioApp {
                 track,
                 start,
                 ok,
+                group,
                 ..
             } => {
-                if let Some((_, c)) = project.clip(*clip) {
-                    ghost(
-                        &painter,
-                        geo.clip_rect(*track, *start, start + c.duration),
-                        *ok,
+                if let Some((t, c)) = project.clip(*clip) {
+                    let r = geo.clip_rect(*track, *start, start + c.duration);
+                    let color = if *ok { theme::ACCENT } else { theme::ERROR };
+                    painter.rect_filled(r, 4.0, color.gamma_multiply(0.35));
+                    // What moves is what was clicked: the clip's own pictures and name ride
+                    // along in the ghost, so a drag shows the clip and not a colour block.
+                    if *ok && t.kind != TrackKind::Audio {
+                        if let Some(texture) = thumbs.get(&c.media).copied() {
+                            let shown = painter.clip_rect().intersect(r);
+                            let w = (r.height() * 16.0 / 9.0).max(8.0);
+                            let mut x = r.left().max(shown.left());
+                            while x < r.right().min(shown.right()) {
+                                let tile = Rect::from_min_size(
+                                    pos2(x, r.top()),
+                                    vec2(w, r.height()),
+                                );
+                                painter.image(
+                                    texture,
+                                    tile,
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                x += w;
+                            }
+                        }
+                    }
+                    painter.rect_stroke(
+                        r,
+                        4.0,
+                        Stroke::new(2.0, color),
+                        StrokeKind::Inside,
                     );
+                    if r.width() > 44.0 {
+                        let label = painter.with_clip_rect(r.shrink2(vec2(4.0, 0.0)));
+                        crate::i18n::paint_text(&label,
+                            pos2(r.left() + 6.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            project
+                                .media(c.media)
+                                .map_or_else(|| c.name.clone(), |m| m.name.clone()),
+                            regular(11.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                // The rest of the selection rides along as plain ghosts.
+                for m in group.iter().filter(|m| m.ok) {
+                    if let Some((_, c)) = project.clip(m.clip) {
+                        ghost(
+                            &painter,
+                            geo.clip_rect(m.track, m.start, m.start + c.duration),
+                            *ok,
+                        );
+                    }
                 }
             }
             Drag::TrimStart { clip, to, ok } => {
@@ -2322,6 +2752,37 @@ impl StudioApp {
             }
             paint_keys(&painter, rect, clip);
         }
+        // The clip's name, so one picture can be told from the next: a bar along the bottom
+        // of a picture clip, and beside the length tag of a sound strip, which is too thin
+        // for a bar of its own.
+        let name = project
+            .media(clip.media)
+            .map_or_else(|| clip.name.clone(), |m| m.name.clone());
+        if track.kind == TrackKind::Audio {
+            if rect.width() > 120.0 {
+                // Wide enough that the length tag is showing: the name sits beside it.
+                crate::i18n::paint_text(&painter,
+                    pos2(rect.left() + 64.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &name,
+                    regular(9.5),
+                    Color32::from_rgb(222, 232, 242),
+                );
+            }
+        } else {
+            let bar_h = rect.height().min(16.0);
+            if rect.width() > 60.0 && bar_h > 10.0 {
+                let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_h), rect.max);
+                painter.rect_filled(bar, 0.0, Color32::from_black_alpha(150));
+                crate::i18n::paint_text(&painter,
+                    pos2(rect.left() + 5.0, bar.center().y),
+                    Align2::LEFT_CENTER,
+                    &name,
+                    regular(10.5),
+                    Color32::from_white_alpha(230),
+                );
+            }
+        }
         if clip.locked {
             paint_lock(&painter, rect.right_center() + vec2(-12.0, 0.0));
         }
@@ -2335,12 +2796,15 @@ impl StudioApp {
                 StrokeKind::Inside,
             );
         } else if track.kind != TrackKind::Audio {
+            // Each media's own colour along the top, so neighbouring clips read apart.
+            let edge = clip_color(clip)
+                .unwrap_or_else(|| theme::media_color(clip.media.0));
             painter.line_segment(
                 [
                     rect.left_top() + vec2(0.0, 0.5),
                     rect.right_top() + vec2(0.0, 0.5),
                 ],
-                Stroke::new(1.5, Color32::from_rgb(74, 108, 136)),
+                Stroke::new(1.5, edge),
             );
         }
     }
@@ -2649,6 +3113,7 @@ mod detail_tests {
             start: 10,
             ok: true,
             new_track: false,
+            group: Vec::new(),
         };
         assert!(!view.scrubbing());
     }
@@ -2840,6 +3305,7 @@ mod drop_tests {
             start: 0,
             ok: true,
             new_track: false,
+            group: Vec::new(),
         };
 
         // Geo: V1 row starts at body_top = 100.0, pointer above it at y = 50.0.
@@ -3416,6 +3882,316 @@ mod drop_tests {
             app.selection,
             Some(picture),
             "clicking clip on V2 selects it"
+        );
+    }
+
+    /// One video row (V1) and one audio row (A1), no scrolling.
+    fn two_track_geo() -> Geo {
+        let mut order = [0u8; MAX_ROWS];
+        let mut row_of = [HIDDEN_ROW; MAX_ROWS];
+        order[0] = 0;
+        order[1] = 1;
+        row_of[0] = 0;
+        row_of[1] = 1;
+        Geo {
+            left: 0.0,
+            top: 0.0,
+            zoom: 1.0,
+            scroll: 0.0,
+            tracks: 2,
+            ruler_h: 20.0,
+            row_h: 100.0,
+            order,
+            row_of,
+            videos: 1,
+            body_top: 100.0,
+            audio_h: 30.0,
+            vscroll: 0.0,
+        }
+    }
+
+    fn add_video_media(app: &mut StudioApp, name: &str) -> MediaId {
+        match app.run(Command::AddMedia {
+            name: name.into(),
+            source: picasso_core::MediaSource::Video {
+                path: format!("{name}.mp4"),
+            },
+            length: Some(2000),
+            default_duration: 96,
+        }) {
+            Some(Outcome::Media(m)) => m,
+            _ => panic!("no media"),
+        }
+    }
+
+    fn add_clip(app: &mut StudioApp, track: picasso_core::TrackId, media: MediaId, start: u64) -> ClipId {
+        match app.run(Command::AddClip {
+            track,
+            media,
+            start,
+            duration: None,
+            with_sound: false,
+        }) {
+            Some(Outcome::Clip(id)) => id,
+            _ => panic!("no clip"),
+        }
+    }
+
+    /// Two selected clips dragged together keep their offset and land as one undo step.
+    #[test]
+    fn a_group_drag_moves_every_selected_clip_as_one_undo_step() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v1, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 0,
+                from_start: 300,
+                track: 0,
+                start: 300,
+                ok: true,
+            }],
+        };
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 100);
+        assert_eq!(p.clip(b).unwrap().1.start, 400, "the offset is kept");
+        assert!(app.session.undo(), "the move is one undo step");
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 0);
+        assert_eq!(p.clip(b).unwrap().1.start, 300, "both back after one undo");
+    }
+
+    /// A member that does not fit cancels the whole move: the selection never comes apart.
+    #[test]
+    fn a_group_drag_that_does_not_fit_moves_nothing() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v1, m, 300);
+        let _blocker = add_clip(&mut app, v1, m, 400);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 0,
+                from_start: 300,
+                track: 0,
+                start: 300,
+                ok: true,
+            }],
+        };
+        // +100 frames: b would land on the blocker at 400.
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary stays too");
+        assert_eq!(p.clip(b).unwrap().1.start, 300);
+    }
+
+    /// V2 on top, V1 below it, A1 at the bottom: three tracks, two of them video.
+    fn three_track_geo() -> Geo {
+        let mut order = [0u8; MAX_ROWS];
+        let mut row_of = [HIDDEN_ROW; MAX_ROWS];
+        order[0] = 2; // V2
+        order[1] = 0; // V1
+        order[2] = 1; // A1
+        row_of[2] = 0;
+        row_of[0] = 1;
+        row_of[1] = 2;
+        Geo {
+            left: 0.0,
+            top: 0.0,
+            zoom: 1.0,
+            scroll: 0.0,
+            tracks: 3,
+            ruler_h: 20.0,
+            row_h: 100.0,
+            order,
+            row_of,
+            videos: 2,
+            body_top: 100.0,
+            audio_h: 30.0,
+            vscroll: 0.0,
+        }
+    }
+
+    /// A member whose track offset would leave the project makes the whole drag a no-op:
+    /// the primary does not move either, so the selection never comes apart.
+    #[test]
+    fn a_group_drag_with_a_member_off_the_tracks_moves_nothing() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        // AddTrack appends: V2 lands at index 2, after A1.
+        app.run(Command::AddTrack {
+            kind: TrackKind::Video,
+        });
+        let v2 = app.project().tracks[2].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v2, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let geo = three_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 0,
+            ok: true,
+            new_track: false,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 2,
+                from_start: 300,
+                track: 2,
+                start: 300,
+                ok: true,
+            }],
+        };
+        // The primary lands on V2 (a valid video row), but the member's track offset
+        // (+2) would take it to index 4, past the last track: nothing may move.
+        app.update_drag(&mut view, &geo, pos2(100.0, 150.0));
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        assert_eq!(p.clip(a).unwrap().0.id, v1, "the primary stays on V1");
+        assert_eq!(p.clip(a).unwrap().1.start, 0, "the primary keeps its start");
+        assert_eq!(p.clip(b).unwrap().0.id, v2, "the member stays on V2");
+        assert_eq!(p.clip(b).unwrap().1.start, 300, "the member keeps its start");
+    }
+
+    /// A grouped drag dropped above the top row creates one new track per source track and
+    /// lands every member on its own, keeping the time offset — one undo step.
+    #[test]
+    fn a_group_drag_to_a_new_track_moves_the_whole_selection() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m = add_video_media(&mut app, "v");
+        let v1 = app.project().tracks[0].id;
+        // AddTrack appends: V2 lands at index 2, after A1.
+        app.run(Command::AddTrack {
+            kind: TrackKind::Video,
+        });
+        let v2 = app.project().tracks[2].id;
+        let a = add_clip(&mut app, v1, m, 0);
+        let b = add_clip(&mut app, v2, m, 300);
+        app.select_only(a);
+        app.selected_more.insert(b);
+
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        view.drag = Drag::Move {
+            clip: a,
+            grab: 0,
+            track: 0,
+            start: 50,
+            ok: true,
+            new_track: true,
+            group: vec![GroupMove {
+                clip: b,
+                from_track: 2,
+                from_start: 300,
+                track: 2,
+                start: 300,
+                ok: false,
+            }],
+        };
+        app.finish_drag_inner(&mut view);
+
+        let p = app.project();
+        // The span V1..V2 covers A1 too, so three tracks are created — the empty one
+        // keeps the clips' track separation.
+        assert_eq!(p.tracks.len(), 6, "one new track per spanned source track");
+        let (ta, ca) = p.clip(a).unwrap();
+        let (tb, cb) = p.clip(b).unwrap();
+        assert_eq!(ta.id, p.tracks[3].id, "the primary lands on the first new track");
+        assert_eq!(tb.id, p.tracks[5].id, "the member keeps its track offset");
+        assert_eq!(p.tracks[4].kind, TrackKind::Audio, "the gap track is audio");
+        assert_eq!(ca.start, 50, "the primary keeps the drop's time");
+        assert_eq!(cb.start, 350, "the member keeps its offset");
+
+        // One undo takes the whole drop back.
+        assert!(app.session.undo());
+        let p = app.project();
+        assert_eq!(p.tracks.len(), 3, "the new tracks are gone");
+        assert_eq!(p.clip(a).unwrap().0.id, v1);
+        assert_eq!(p.clip(a).unwrap().1.start, 0);
+        assert_eq!(p.clip(b).unwrap().0.id, v2);
+        assert_eq!(p.clip(b).unwrap().1.start, 300);
+    }
+
+    /// Dropping several chosen pool clips places them all back to back, one undo step.
+    #[test]
+    fn dropping_several_pool_clips_is_one_undo_step() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        let m1 = add_video_media(&mut app, "a");
+        let m2 = add_video_media(&mut app, "b");
+        app.selected_media = Some(m1);
+        app.pool_more.insert(m2);
+
+        let geo = two_track_geo();
+        let mut view = TimelineView::new(Mode::Edit);
+        view.snap = false;
+        app.drop_media(&view, &geo, pos2(50.0, 150.0), m1);
+
+        let p = app.project();
+        let v1 = p.tracks[0].id;
+        let clips: Vec<_> = p
+            .tracks
+            .iter()
+            .find(|t| t.id == v1)
+            .map(|t| t.clips.clone())
+            .unwrap_or_default();
+        assert_eq!(clips.len(), 2, "both pool clips landed");
+        assert_eq!(clips[0].start, 50);
+        assert_eq!(clips[1].start, 50 + clips[0].duration, "one after the other");
+        assert!(app.session.undo(), "the drop is one undo step");
+        assert!(
+            app.project().tracks.iter().all(|t| t.clips.is_empty()),
+            "one undo removes both"
         );
     }
 }
