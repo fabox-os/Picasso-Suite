@@ -124,6 +124,8 @@ fn allowed_windows(name: &str) -> bool {
             | "kalam-ofl.txt"
             | "sonora-license.txt"
             | "tract-notices.txt"
+            | "candle-license.txt"
+            | "candle-patch.md"
     ) || n.ends_with(".dll")
 }
 fn mac_link_path(parts: &[String]) -> bool {
@@ -748,6 +750,18 @@ pub(super) fn replace_mac(source: &Path, app: &Path) -> Result<PathBuf, String> 
 mod tests {
     use super::*;
     use std::io::Write;
+    /// What the `release` workflow zips for Windows: an update must accept all of it.
+    #[test]
+    fn every_file_of_the_windows_release_zip_is_accepted() {
+        for name in [
+            "picasso-suite.exe", "picasso-bridge.exe", "README.md", "CHANGELOG.md", "LICENSE",
+            "avcodec-61.dll", "FFMPEG-LICENSE.txt", "NOTO-OFL.txt", "Kalam-OFL.txt",
+            "SONORA-LICENSE.txt", "TRACT-NOTICES.txt", "CANDLE-LICENSE.txt", "CANDLE-PATCH.md",
+        ] {
+            assert!(super::allowed_windows(name), "{name}");
+        }
+    }
+
     fn dir(tag: &str) -> PathBuf {
         super::super::work_dir(tag).unwrap()
     }
