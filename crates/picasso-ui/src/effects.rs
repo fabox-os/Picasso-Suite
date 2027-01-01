@@ -353,7 +353,7 @@ fn spectra_layout(sequence:&[FxNode],branch:Option<&SpectraBranch>)->(std::colle
     let Some(b)=branch else {for (col,node) in serial.iter().copied().enumerate(){positions.insert(node,(col,1));if col>0{edges.push((serial[col-1],node,1));}}return (positions,edges,serial.len());};
     let prefix=&serial[..2+b.start];let suffix=&serial[2+b.end..];
     for (col,node) in prefix.iter().copied().enumerate(){positions.insert(node,(col,1));if col>0{edges.push((prefix[col-1],node,1));}}
-    let split_col=prefix.len();positions.insert(FxNode::Split,(split_col,1));edges.push((*prefix.last().unwrap(),FxNode::Split,1));
+    let split_col=prefix.len();positions.insert(FxNode::Split,(split_col,1));if let Some(&last)=prefix.last(){edges.push((last,FxNode::Split,1));}
     let merge_col=split_col+1+(b.split-b.start).max(b.end-b.split).max(1);
     positions.insert(FxNode::Merge,(merge_col,1));
     for (from,to,row) in [(b.start,b.split,0),(b.split,b.end,2)] {

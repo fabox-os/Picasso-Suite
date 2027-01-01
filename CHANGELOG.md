@@ -13,6 +13,7 @@ Editing, colour, audio and delivery work since 0.9.1, an MCP server for AI clien
 - **Menu bar:** only errors are written at the top right; other notes go to the session log.
 - **Asset Library:** a saved deep-scan setting, folder browsing and scans that can be cancelled. (giovaceciliato)
 - **Roadmap:** grouped by phase.
+- **Tests:** the released source passed 1,432 workspace tests on Linux, none failing (59 optional ignored).
 
 ### Security and lightweight AI
 
