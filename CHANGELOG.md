@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.9.2 — local release preparation (2027-01-01; not published)
+## 0.9.2
+
+Editing, colour, audio and delivery work since 0.9.1, an MCP server for AI clients, security fixes, and tool panels that match the rest of the interface. Still before 1.0.
+
+**Status at 0.9.2:** 669 of 669 menu entries work (100.00%; some need the right media or platform) and 152 of 167 roadmap items are done (91.02%).
+
+### Interface, translations and assets
+
+- **Tool panels restyled** to match the pages: MCP setup, Color Keyframes, Audio output buses, the command finder, Source Tape, Shot Match, the Spectra node bar and the Color page's clip effects. The floating windows have slim title bars and open below the toolbars.
+- **Translations:** most text of those panels is now in all 39 languages besides English, and their controls are sized for the translated words. The wording has not been reviewed by native speakers.
+- **Menu bar:** only errors are written at the top right; other notes go to the session log.
+- **Asset Library:** a saved deep-scan setting, folder browsing and scans that can be cancelled. (giovaceciliato)
+- **Roadmap:** grouped by phase.
 
 ### Security and lightweight AI
 
@@ -15,7 +27,7 @@
 - Imported foreign AAF, XML, OTIO and Resolve locators are metadata only until explicitly resolved against approved media; offline sources retain relink hints, not arbitrary paths. Restore and relink reject unsafe paths/links and duplicate/bounded metadata. Existing native project playback may resolve its regular local media references, so use trusted projects.
 - Updater requires published size and SHA-256 for automatic downloads; exact release asset selection, bounded ZIP metadata/paths, native package identity, rollback and previous-build preservation tested. Local offline packages remain user-trusted. No publisher signature or native Windows/macOS install validation is implied.
 
-- **0.9.2 integrated verification:** two complete locked offline workspace runs, each 1,419 passed, zero failed, 59 optional ignored. Seven optional real isolated video/delivery, local speech, updater and screenshot tests passed separately; strict Clippy for bridge/decode/core/export/media/DRP passed. Linux optimized 0.9.2 reports 669/669 contextual menu actions, actual AMD RX 7800 XT Vulkan/VA-API, MCP 61 default/62 optional local speech tools and 98 native commands. Optimized Web 0.9.2 opened all eight pages and executed Blade from the command finder with no recorded console errors. Original roadmap 152/167; 73 verified sub-workflows. Not an external release or claim of 1.0 parity.
+- **0.9.2 integrated verification:** two complete locked offline workspace runs, each 1,419 passed, zero failed, 59 optional ignored. Seven optional real isolated video/delivery, local speech, updater and screenshot tests passed separately; strict Clippy for bridge/decode/core/export/media/DRP passed. Linux optimized 0.9.2 reports 669/669 contextual menu actions, actual AMD RX 7800 XT Vulkan/VA-API, MCP 61 default/62 optional local speech tools and 98 native commands. Optimized Web 0.9.2 opened all eight pages and executed Blade from the command finder with no recorded console errors. Original roadmap 152/167; 73 verified sub-workflows. Not a claim of 1.0 parity.
 
 ### Native HDR, RAW development and professional interoperability
 
@@ -27,7 +39,7 @@
 - **Updater:** private staging, published size/digest verification when provided, native ELF/SquashFS validation, atomic AppImage replacement and prior-version backup; tested real disposable native/ARM64/truncated fixtures, native release CI transaction test prepared.
 - **Lightweight distribution:** refuse model data/runtime or credential files in the normal local package; model weights remain separately optional, not preinstalled.
 
-### Professional editing and normal local builds (not published)
+### Professional editing and normal local builds
 
 - **Packaging:** normal `dist/picasso-suite-linux-x86_64` and `dist/picasso-suite-web` names without a feature/candidate suffix; verified contents, explicit version and prior-build retention. `scripts/package_local.py` assembles exact binaries/assets with third-party notices and checksum manifests.
 - **Color/Spectra:** float serial, parallel, layer and RGB graph processing; precision HSL qualifier, clean black/white and key output; actual native PNG16 distinction of adjacent original values, preview and Undo.
@@ -39,7 +51,7 @@
 - **Interface:** guided-workflow command search by full menu path, translated names and assigned shortcuts with availability checks; actual clicks and Undo verified. Added Portuguese local speech setup labels.
 - **Verification:** final exact full workspace suite: 1,364 passed, zero failed, 55 optional ignored (six relevant optional real video/ASR/GUI/screenshot tests executed separately and passed). Strict Color/core/render/bridge Clippy passed. Portable Color/core/AAF/DRP checks passed for Windows GNU and Apple Silicon macOS (not native runtime tests). MCP wire catalog verified 61 tools normally, 62 with explicit local speech, 97 native commands. 55 verified green sub-workflows; original roadmap still 152/167.
 
-### Expanded AI editing workflow (local, not published)
+### Expanded AI editing workflow
 
 - **MCP native command discovery:** paged exact schemas, explicit domain dry-run/apply for timeline, audio, color and project/media; atomic cross-domain edits, strict input validation, revision and Undo protection.
 - **Media and editorial:** workspace-scoped file discovery and availability, actual PNG/JPEG and PCM WAV registration, multi-timeline/compounds/bins/multicam/timecode, linked editor controls, actual gap review, native generators, editable subtitle tracks and plain SRT/WebVTT import/export.
@@ -51,7 +63,7 @@
 
 - **Final verification:** 1,343 automated tests passed, zero failed, 53 optional ignored; explicit real video/PCM-AAC/GUI handoff tests also passed. 60 actual packaged MCP tools and 95 native commands, 669/669 declared contextual menu actions. Native Linux candidate and Web build verified, AMD Radeon RX 7800 XT draws/decodes, prior candidates retained. 47 verified sub-workflows on roadmap; original 152/167 (91.02%). Nothing published.
 
-### Resolve-transition workflow candidate (local, not published)
+### Resolve-transition workflow
 
 - **Cut/Edit and usability:** real Blade mode, linked A/V split, Undo, lock protection, three persistent keyboard profiles and eight actionable workspace lessons; direct Photo shortcut and expanded translations.
 - **HDR Deliver:** separate Native PQ/HLG BT.2020 output on original compatible tagged 10-bit footage, real cuts/trims and ±4-stop exposure, FFV1 lossless or HEVC Main10. Strict refusal of unsupported grades, spatial composition or mislabeled SDR. Independent decoded samples and tags verified.
@@ -148,7 +160,7 @@
 - **OpenFX:** native standard single-CPU MultiThread suite and tracked mutex handling, nested-call rejection and genuine same-source IsIdentity action. Actual Filter/General Byte/Short/Float fixture preview/export and Windows GNU/WASM host compile checks passed. No additional input/temporal/GPU claim.
 - **Distribution:** actual GitHub latest-release discovery; generated pinned Flathub Cargo list matches every registry checksum, desktop/AppStream validation and actual Builder linter. Source-manifest error removed; app ID exception, runtime/sockets and actual submission still require owner/platform validation. Separate verified Linux Color/Spectra checkpoint retained.
 
-### Second advanced professional follow-up (candidate)
+### Second advanced professional follow-up
 
 - **AI editing MCP:** real local stdio server with native transactions, Undo/Redo, revision checks, actual saved project snapshots, OTIO/XML, decoded PNG previews and bounded generated/still H.264 export, and optional isolated Linux source MP4/MOV inspection/PNG preview. Help > AI Editing / MCP Setup copies a provider-independent configuration; explicit workspace, no auto-sync, no network listener and no API keys stored.
 - **HDR / RAW:** actual PQ/HLG 10-bit input with RGBA64 pre-tone-map precision; native 16-bit SDR still grade/export retaining actual 16-bit differences, with explicit incompatible-operation errors. Optional official LibRaw camera still import converts to a persistent PNG16 derivative, verified with generated Bayer DNG, source preserved. Native HDR mastering and raw sensor editing are not claimed.

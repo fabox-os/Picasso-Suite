@@ -123,18 +123,18 @@ Green is made, grey is not. Menu entries: every entry of every menu ([`Menu-Stat
 Download a package from the [latest release](https://github.com/fabox-os/Picasso-Suite/releases/latest).
 FFmpeg is included in all of them.
 
-The local development version is **0.9.2**; the public download table below still describes the last published **0.9.1** artifacts until the owner releases the update.
+The current release is **0.9.2**: 669 of 669 menu entries work (some need the right media or platform).
 
 | OS | Package | Install |
 |---|---|---|
-| Windows | `picasso-suite-0.9.1-windows.zip` | Unzip the whole folder and run `picasso-suite.exe` |
-| macOS (Apple silicon and Intel) | `picasso-suite-0.9.1-macos-universal.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer (0.6.4 and later; 0.6.2 and earlier ran on macOS 14 on Apple silicon) |
-| macOS (Apple silicon only) | `picasso-suite-0.9.1-macos-arm64.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer |
-| Debian/Ubuntu (22.04 or newer) | `picasso-suite-0.9.1-amd64.deb` | `sudo apt install ./picasso-suite-0.9.1-amd64.deb` |
-| Fedora/openSUSE | `picasso-suite-0.9.1-x86_64.rpm` | `sudo dnf install ./picasso-suite-0.9.1-x86_64.rpm` (openSUSE: `sudo zypper install`) |
-| Any Linux | `picasso-suite-0.9.1.flatpak` | `flatpak install ./picasso-suite-0.9.1.flatpak` |
-| Any Linux (glibc 2.35 or newer), no install | `picasso-suite-0.9.1-x86_64.AppImage` | `chmod +x picasso-suite-0.9.1-x86_64.AppImage`, then run it |
-| Linux on ARM64 | `picasso-suite-0.9.1-arm64.deb`, `-aarch64.rpm`, `-aarch64.AppImage`, `-aarch64.flatpak` | as above |
+| Windows | `picasso-suite-0.9.2-windows.zip` | Unzip the whole folder and run `picasso-suite.exe` |
+| macOS (Apple silicon and Intel) | `picasso-suite-0.9.2-macos-universal.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer (0.6.4 and later; 0.6.2 and earlier ran on macOS 14 on Apple silicon) |
+| macOS (Apple silicon only) | `picasso-suite-0.9.2-macos-arm64.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer |
+| Debian/Ubuntu (22.04 or newer) | `picasso-suite-0.9.2-amd64.deb` | `sudo apt install ./picasso-suite-0.9.2-amd64.deb` |
+| Fedora/openSUSE | `picasso-suite-0.9.2-x86_64.rpm` | `sudo dnf install ./picasso-suite-0.9.2-x86_64.rpm` (openSUSE: `sudo zypper install`) |
+| Any Linux | `picasso-suite-0.9.2.flatpak` | `flatpak install ./picasso-suite-0.9.2.flatpak` |
+| Any Linux (glibc 2.35 or newer), no install | `picasso-suite-0.9.2-x86_64.AppImage` | `chmod +x picasso-suite-0.9.2-x86_64.AppImage`, then run it |
+| Linux on ARM64 | `picasso-suite-0.9.2-arm64.deb`, `-aarch64.rpm`, `-aarch64.AppImage`, `-aarch64.flatpak` | as above |
 
 The ARM64 packages, the AppImage and the ARM64 Flatpak come with releases after 0.2.1; the universal macOS app with 0.3.0 and later.
 

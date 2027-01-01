@@ -86,9 +86,9 @@ WASM Target: wasm32-unknown-unknown + wasm-bindgen + web worker for decode
 
 #### Current state: 0.9.2
 
-Current local development build 0.9.2, after the published 0.9.1, progressing towards 1.0.0. Native third-party compatibility is not inferred from automated fixtures. A row is checked only when its whole documented scope is complete; the remaining rows describe partial work explicitly.
+Current release 0.9.2, progressing towards 1.0.0. Native third-party compatibility is not inferred from automated fixtures. A row is checked only when its whole documented scope is complete; the remaining rows describe partial work explicitly.
 
-This local update follows the published 0.9.1. It is not a stable 1.0 claim. Full historical changes are grouped under 0.9.2 in [CHANGELOG.md](CHANGELOG.md). The original 167 milestones remain the basis of the completion figure.
+This release follows 0.9.1. It is not a stable 1.0 claim. Full historical changes are grouped under 0.9.2 in [CHANGELOG.md](CHANGELOG.md). The original 167 milestones remain the basis of the completion figure.
 
 - **Editing and media:** linked Cut/Edit operations, Source Tape, multicamera, compounds, portable projects, relink, RAW still development and camera metadata; real transitions and animated titles.
 - **Color and Spectra:** precision grading, HSL, node graphs, animated parameters, qualifiers, masks, HDR reference workflows, native PQ/HLG delivery and isolated OpenFX CPU effects.
