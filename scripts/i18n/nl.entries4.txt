@@ -1,0 +1,25 @@
+Edit Media Metadata...|Mediametadata bewerken...
+Cut at Nearest Beat|Knip op dichtste tel
+Cut Selected Clips on Beats|Knip gekozen clips op de tel
+Beat and Custom Looks...|Tellen en eigen looks...
+Corner Pin (Free)|Vrije hoeken
+Warper (3×3)|Vervormer (3×3)
+Production Effects|Productie-effecten
+Drop Shadow|Slagschaduw
+Stop Motion|Stop-motion
+Night Vision|Nachtzicht
+Camera Overlays|Camera-overlays
+Night Vision Overlay|Nachtzicht-overlay
+Binoculars Overlay|Verrekijkeroverlay
+CCTV Overlay|CCTV-overlay
+DSLR Overlay|DSLR-overlay
+Video Camera Overlay|Videocamera-overlay
+Video Call Overlay|Videogesprek-overlay
+Drone Overlay|Drone-overlay
+Motion Smoothing|Beweging verzachten
+Audio Spectrum Bars|Audiospectrumbalken
+Audio Waveform Line|Audiogolfvormlijn
+Particles|Deeltjes
+Bus Format...|Busformaat...
+AI Editing / MCP Setup...|AI-montage / MCP-instelling...
+IMF Package (HD SDR)...|IMF-pakket (HD SDR)...

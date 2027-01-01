@@ -1,0 +1,19 @@
+Optimised Media|Optimizēta multivide
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Multivides kopas video failu nelielās kopijas tiek ātri dekodētas, lai laika josla un priekšskatījums darbotos plūstoši. Tās glabājas datu mapē un ir kopīgas visiem projektiem; eksportēšanai izmanto oriģinālus, ja vien piegādes lapā nav norādīts citādi.
+Use optimised media|Lietot optimizētu multividi
+The viewer plays the copies when there are any|Priekšskatījums atskaņo esošās kopijas
+The media pool has no video files.|Multivides kopā nav video failu.
+Optimising... {}%|Optimizē... {}%
+Waiting|Gaida
+Optimised|Optimizēts
+Read as it is|Lasīt oriģinālu
+Not optimised|Nav optimizēts
+Optimise All|Optimizēt visu
+Makes a copy of every video in the media pool|Izveido katra multivides kopas video kopiju
+Cancel|Atcelt
+Stops making copies; the ones already made are kept|Pārtrauc kopēšanu; izveidotās kopijas saglabājas
+Delete Copies|Dzēst kopijas
+Deletes the copies of this project's video files|Dzēš šā projekta video failu kopijas
+Delete All|Dzēst visu
+Deletes every optimised copy, for every project|Dzēš visas optimizētās kopijas visos projektos
+Kept in {}|Saglabāts mapē {}

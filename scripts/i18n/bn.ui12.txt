@@ -1,0 +1,10 @@
+Shortcut preset|শর্টকাট প্রিসেট
+Custom shortcuts|নিজস্ব শর্টকাট
+Picasso default|পিকাসো ডিফল্ট
+Resolve-style essentials|Resolve ধাঁচের মৌলিক
+Beginner-safe|নবীন-বান্ধব
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete ফাঁক রাখে; Shift+Delete ফাঁক বন্ধ করে.
+Apply preset and replace current shortcuts?|প্রিসেট দিয়ে বর্তমান শর্টকাট বদলাবেন?
+Apply preset|প্রিসেট প্রয়োগ
+Current page|বর্তমান পৃষ্ঠা
+Open workspace|ওয়ার্কস্পেস খুলুন

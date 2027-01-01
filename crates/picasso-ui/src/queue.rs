@@ -31,55 +31,172 @@ pub(crate) use native::Deliver;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use egui::{Context, RichText, Ui};
-
+    use super::{Job, JobState};
     use crate::app::{Status, StudioApp};
-    use crate::theme;
-
-    #[derive(Default)]
-    pub(crate) struct Deliver;
-
-    impl Deliver {
-        pub(crate) fn poll(&mut self, _status: &mut Status, _ctx: &Context) {}
+    use crate::{
+        platform::{self, Inbox},
+        theme,
+        web_sequence::Sequence,
+    };
+    use egui::{Context, RichText, Ui};
+    struct Pending {
+        sequence: Sequence,
+        inbox: Inbox,
+        name: String,
+        started: f64,
     }
-
+    #[derive(Default)]
+    pub(crate) struct Deliver {
+        pending: Option<Pending>,
+        result: Option<Job>,
+        whole: Option<bool>,
+    }
+    impl Deliver {
+        pub(crate) fn poll(&mut self, status: &mut Status, ctx: &Context) {
+            let Some(p) = self.pending.as_mut() else {
+                return;
+            };
+            match p.sequence.step() {
+                Ok(false) => ctx.request_repaint(),
+                Ok(true) => {
+                    let Some(p) = self.pending.take() else {
+                        return;
+                    };
+                    match p.sequence.finish() {
+                        Ok(bytes) => {
+                            platform::save_as(
+                                p.inbox,
+                                ctx.clone(),
+                                format!("{}-frames.zip", p.name),
+                                ("PNG sequence ZIP", vec!["zip"]),
+                                bytes,
+                                false,
+                            );
+                            self.result = Some(Job {
+                                id: 1,
+                                name: p.name,
+                                label: "PNG sequence ready for download".into(),
+                                state: JobState::Done(
+                                    (ctx.input(|i| i.time) - p.started).max(0.0) as f32
+                                ),
+                                fraction: 1.0,
+                            });
+                        }
+                        Err(e) => {
+                            *status = Status {
+                                text: e.clone(),
+                                error: true,
+                            };
+                            self.result = Some(Job {
+                                id: 1,
+                                name: p.name,
+                                label: "PNG sequence".into(),
+                                state: JobState::Failed(e),
+                                fraction: 0.0,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let name = p.name.clone();
+                    self.pending = None;
+                    *status = Status {
+                        text: e.clone(),
+                        error: true,
+                    };
+                    self.result = Some(Job {
+                        id: 1,
+                        name,
+                        label: "PNG sequence".into(),
+                        state: JobState::Failed(e),
+                        fraction: 0.0,
+                    });
+                }
+            }
+        }
+    }
     impl StudioApp {
         pub(crate) fn enqueue_export(&mut self, _path: String) {}
-
-        pub(crate) fn jobs(&self) -> Vec<super::Job> {
-            Vec::new()
+        pub(crate) fn jobs(&self) -> Vec<Job> {
+            if let Some(p) = &self.deliver.pending {
+                return vec![Job {
+                    id: 1,
+                    name: p.name.clone(),
+                    label: "PNG sequence (browser)".into(),
+                    state: JobState::Running,
+                    fraction: p.sequence.progress(),
+                }];
+            }
+            self.deliver.result.iter().cloned().collect()
         }
-        pub(crate) fn cancel_job(&mut self, _id: u64) {}
-        pub(crate) fn remove_job(&mut self, _id: u64) {}
-        pub(crate) fn clear_finished_jobs(&mut self) {}
-        pub(crate) fn render_all(&mut self, _ctx: &Context) {}
+        pub(crate) fn cancel_job(&mut self, _id: u64) {
+            if let Some(p) = self.deliver.pending.take() {
+                self.deliver.result = Some(Job {
+                    id: 1,
+                    name: p.name,
+                    label: "PNG sequence".into(),
+                    state: JobState::Cancelled,
+                    fraction: 0.0,
+                });
+            }
+        }
+        pub(crate) fn remove_job(&mut self, _id: u64) {
+            self.deliver.result = None;
+        }
+        pub(crate) fn clear_finished_jobs(&mut self) {
+            self.deliver.result = None;
+        }
+        pub(crate) fn render_all(&mut self, ctx: &Context) {
+            if self.deliver.pending.is_some() {
+                return;
+            }
+            let mut snapshot = self.project().clone();
+            if self.range_is_whole() {
+                snapshot.mark_in = None;
+                snapshot.mark_out = None;
+            }
+            match Sequence::new(snapshot, self.cache.clone()) {
+                Ok(sequence) => {
+                    let name = self.project().timeline_name.replace(['/', '\\', ':'], "_");
+                    self.deliver.pending = Some(Pending {
+                        sequence,
+                        inbox: self.inbox.clone(),
+                        name,
+                        started: ctx.input(|i| i.time),
+                    });
+                    self.deliver.result = None;
+                    self.info("Rendering marked PNG sequence at up to 640 × 360");
+                    ctx.request_repaint();
+                }
+                Err(e) => self.fail(e),
+            }
+        }
         pub(crate) fn render_busy(&self) -> bool {
-            false
+            self.deliver.pending.is_some()
         }
-        pub(crate) fn add_to_queue(&mut self, _ctx: &Context) {}
+        pub(crate) fn add_to_queue(&mut self, ctx: &Context) {
+            self.render_all(ctx);
+        }
         pub(crate) fn estimated_mb(&self) -> f32 {
             0.0
         }
+        // Ordinary video/audio encoders remain unavailable; the sequence button is separate.
         pub(crate) fn can_render_here(&self) -> bool {
             false
         }
         pub(crate) fn range_is_whole(&self) -> bool {
-            true
+            let marked = self.project().mark_in.is_some() || self.project().mark_out.is_some();
+            self.deliver.whole.unwrap_or(!marked) || !marked
         }
-        pub(crate) fn set_range_whole(&mut self, _whole: bool) {}
-
+        pub(crate) fn set_range_whole(&mut self, whole: bool) {
+            self.deliver.whole = Some(whole);
+        }
         #[allow(dead_code)]
         pub(crate) fn render_note(&self, ui: &mut Ui) {
-            ui.label(
-                RichText::new(
-                    "Exporting video and audio needs the desktop app; the browser can export single frames.",
-                )
-                .color(theme::TEXT_DIM),
-            );
+            ui.label(RichText::new("Mark In/Out, up to 24 frames, then export a PNG sequence. Video and audio delivery needs the desktop app.").color(theme::TEXT_DIM));
         }
     }
 }
-
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::Deliver;
 
@@ -179,6 +296,7 @@ pub(crate) mod native {
         /// Changes container/codec without resetting the rest of the form.
         pub(crate) fn set_format(&mut self, preset: Preset) {
             self.preset = preset;
+            if !matches!(preset,Preset::H265|Preset::Ffv1){self.options.hdr_output=picasso_export::HdrOutput::Off;}
             if fixed_pcm_audio(preset) {
                 self.options.audio_codec = picasso_export::AudioCodec::Pcm;
             }
@@ -559,6 +677,17 @@ pub(crate) mod native {
                 4 => picasso_export::BurnIn::Both,
                 _ => picasso_export::BurnIn::Off,
             };
+            if o.hdr_output!=picasso_export::HdrOutput::Off {
+                // The native mode explicitly locks these settings (see Deliver controls).
+                o.hardware=picasso_export::Hardware::Native;
+                o.ten_bit=true;o.video=true;o.frame_reordering=false;
+                o.size=None;o.fps=None;
+                o.pixel_aspect=picasso_export::PixelAspect::Square;
+                o.levels=picasso_export::Levels::Video;
+                o.burn_in=picasso_export::BurnIn::Off;
+                o.color_primaries=Some("bt2020");
+                o.color_trc=Some(if o.hdr_output==picasso_export::HdrOutput::Pq{"smpte2084"}else{"arib-std-b67"});
+            }
             // The timeline's clock starts at 01:00:00:00, as the page shows it.
             o.clock_start = 3600 * project.fps.nominal();
             o
@@ -737,6 +866,22 @@ pub(crate) mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn native_hdr_deliver_ui_queues_authoritative_ten_bit_options() {
+            let mut app=StudioApp::new(&egui::Context::default());
+            app.deliver.set_format(Preset::H265);
+            app.deliver.options.hdr_output=picasso_export::HdrOutput::Pq;
+            app.deliver.options.hdr_exposure=125;
+            app.deliver_ui.cinemascope=true;app.deliver_ui.levels=2;app.deliver_ui.burn=4;app.deliver_ui.gamma_tag=3;
+            let o=app.export_options();
+            assert_eq!(o.hdr_output,picasso_export::HdrOutput::Pq);
+            assert_eq!(o.hdr_exposure,125);assert_eq!(o.color_primaries,Some("bt2020"));assert_eq!(o.color_trc,Some("smpte2084"));
+            assert!(o.ten_bit&&o.video&&!o.frame_reordering);assert_eq!(o.hardware,picasso_export::Hardware::Native);
+            assert_eq!(o.levels,picasso_export::Levels::Video);assert_eq!(o.pixel_aspect,picasso_export::PixelAspect::Square);assert_eq!(o.burn_in,picasso_export::BurnIn::Off);
+            assert!(o.size.is_none()&&o.fps.is_none());
+            app.deliver.set_format(Preset::H264Web);assert_eq!(app.export_options().hdr_output,picasso_export::HdrOutput::Off);
+        }
 
         /// Without the guard, a panic inside the closure propagates out of `catch_unwind` and
         /// would kill the worker thread.

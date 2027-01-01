@@ -218,6 +218,12 @@ modules:
       - cargo build --release --offline --locked -p picasso-suite -p picasso-bridge
       - install -Dm755 target/release/picasso-suite /app/bin/picasso-suite
       - install -Dm755 target/release/picasso-bridge /app/bin/picasso-bridge
+      - install -Dm644 crates/picasso-ui/assets/fonts/OFL.txt /app/share/licenses/picasso-suite/NOTO-OFL.txt
+      - install -Dm644 crates/picasso-ui/assets/fonts/Kalam-OFL.txt /app/share/licenses/picasso-suite/Kalam-OFL.txt
+      - install -Dm644 third_party/sonora/LICENSE /app/share/licenses/picasso-suite/SONORA-LICENSE.txt
+      - install -Dm644 third_party/tract/NOTICES.txt /app/share/licenses/picasso-suite/TRACT-NOTICES.txt
+      - install -Dm644 third_party/candle-core/LICENSE /app/share/licenses/picasso-suite/CANDLE-LICENSE.txt
+      - install -Dm644 third_party/candle-core/PICASSO-PATCH.md /app/share/licenses/picasso-suite/CANDLE-PATCH.md
       # This copy is updated by Flathub, not by Help > Check for Updates.
       - install -Dm644 /dev/null /app/share/picasso-suite/updates-by-flathub
       - install -Dm644 assets/icon.png /app/share/icons/hicolor/256x256/apps/io.github.fabox_os.PicassoSuite.png

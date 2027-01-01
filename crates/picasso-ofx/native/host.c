@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* CPU Filter host. All callbacks execute only in a disposable worker process. */
+/* CPU Filter and restricted General host. All callbacks run in a disposable worker process. */
 #include "ofxImageEffect.h"
+#include "ofxMultiThread.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,23 +44,31 @@ typedef struct Property {
 typedef struct Properties { int magic, count; Property items[PROPS]; } Properties;
 typedef struct Parameter { int magic, kind; char name[256]; double value; Properties props; } Parameter;
 struct Host;
-typedef struct Clip { int magic; char name[16]; Properties props, image; struct Host *host; } Clip;
+typedef struct Clip { int magic; char name[64]; Properties props, image, previous_image, next_image; struct Host *host; } Clip;
 typedef struct Effect {
     int magic, instance, parameter_count, clip_count;
     Properties props, param_props;
     Parameter parameters[PARAMS];
-    Clip clips[2];
+    Clip clips[3];
 } Effect;
 typedef struct Allocation { void *data; struct Allocation *next; } Allocation;
+typedef struct HostMutex { int count; struct HostMutex *next; } HostMutex;
 typedef struct Host {
     OfxHost api;
     Properties props;
     Effect descriptor, instance;
     Properties args, prefs, rod;
     Allocation *allocations;
-    int width, height;
-    double time, fps;
-    const unsigned char *input;
+    HostMutex *mutexes;
+    int mutex_count, in_thread_callback;
+    int width, height, output_region[4];
+    double time, fps, first, last;
+    int temporal_access, temporal_provided;
+    const char *requested_auxiliary,*auxiliary_name; int auxiliary_optional;
+    const char *context, *depth;
+    int channel_bytes, output_alpha; /* 0 straight, 1 premultiplied, 2 opaque */
+    void *native_input, *native_output, *native_previous, *native_next, *native_auxiliary;
+    const unsigned char *input, *previous, *next,*auxiliary;
     unsigned char *output;
     char error[1024], missing[256];
 } Host;
@@ -205,14 +214,19 @@ static OfxStatus effect_props(OfxImageEffectHandle h, OfxPropertySetHandle *out)
 static OfxStatus effect_params(OfxImageEffectHandle h, OfxParamSetHandle *out) {
     Effect *e = fx(h); if (!e || !out) return kOfxStatErrBadHandle; *out = (OfxParamSetHandle)e; return 0;
 }
+static int valid_clip_name(const char *name) {
+    size_t n=0;if(!name||!*name)return 0;
+    for(;name[n];++n){unsigned char c=(unsigned char)name[n];if(n>=63||!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'))return 0;}
+    return 1;
+}
 static OfxStatus clip_define(OfxImageEffectHandle h, const char *name, OfxPropertySetHandle *out) {
     Effect *e = fx(h); if (!e || !name || !out || e->instance) return kOfxStatErrBadHandle;
     for (int i = 0; i < e->clip_count; ++i) if (!strcmp(e->clips[i].name, name)) return kOfxStatErrExists;
-    if ((strcmp(name, "Source") && strcmp(name, "Output")) || e->clip_count == 2) {
-        fail("Only Source and Output clips are supported"); return kOfxStatErrUnsupported;
+    if (!valid_clip_name(name) || e->clip_count == 3 || ((strcmp(name,"Source") && strcmp(name,"Output")) && strcmp(active->context,kOfxImageEffectContextGeneral))) {
+        fail("Only Source, Output and one named General auxiliary clip are supported"); return kOfxStatErrUnsupported;
     }
     Clip *c = &e->clips[e->clip_count++]; c->magic = CL_MAGIC; c->host = active;
-    snprintf(c->name, sizeof c->name, "%s", name); init(&c->props); init(&c->image);
+    snprintf(c->name, sizeof c->name, "%s", name); init(&c->props); init(&c->image); init(&c->previous_image); init(&c->next_image);
     STR(&c->props, kOfxPropType, kOfxTypeClip); STR(&c->props, kOfxPropName, name);
     STR(&c->props, kOfxPropLabel, name); INT(&c->props, kOfxImageClipPropOptional, 0);
     INT(&c->props, kOfxImageClipPropIsMask, 0); INT(&c->props, kOfxImageEffectPropTemporalClipAccess, 0);
@@ -228,16 +242,39 @@ static OfxStatus clip_handle(OfxImageEffectHandle h, const char *name, OfxImageC
 static OfxStatus clip_props(OfxImageClipHandle h, OfxPropertySetHandle *out) {
     Clip *c = clip(h); if (!c || !out) return kOfxStatErrBadHandle; *out = HANDLE(&c->props); return 0;
 }
+static Properties *image_at(Clip *c, OfxTime time) {
+    Host *h = c->host;
+    if (!isfinite(time)) return NULL;
+    if(strcmp(c->name,"Source")&&strcmp(c->name,"Output")&&!h->auxiliary)return NULL;
+    if (fabs(time-h->time)<=1e-8) return &c->image;
+    if(strcmp(c->name,"Source")&&strcmp(c->name,"Output")) {
+        fail("Auxiliary still is only supplied at the current render time"); return NULL;
+    }
+    if (!h->temporal_access || strcmp(c->name,"Source")) return NULL;
+    if (fabs(time-(h->time-1.0))<=1e-8 && h->previous) return &c->previous_image;
+    if (fabs(time-(h->time+1.0))<=1e-8 && h->next) return &c->next_image;
+    if (time>=h->first && time<=h->last) fail("Temporal Source request exceeds supplied one-frame neighborhood");
+    return NULL;
+}
 static OfxStatus clip_image(OfxImageClipHandle h, OfxTime time, const OfxRectD *region, OfxPropertySetHandle *out) {
-    (void)region; Clip *c = clip(h); if (!c || !out) return kOfxStatErrBadHandle;
-    if (!isfinite(time) || fabs(time - c->host->time) > 1e-8 || !c->host->input) return kOfxStatFailed;
-    *out = HANDLE(&c->image); return 0;
+    Clip *c = clip(h); if (!c || !out) return kOfxStatErrBadHandle;
+    Properties *im=image_at(c,time); if (!im || !c->host->input) return kOfxStatFailed;
+    if(region){
+        if(!isfinite(region->x1)||!isfinite(region->y1)||!isfinite(region->x2)||!isfinite(region->y2)||region->x1>=region->x2||region->y1>=region->y2)return kOfxStatErrValue;
+        int bounds[4];if(getIntN(HANDLE(im),kOfxImagePropBounds,4,bounds))return kOfxStatFailed;
+        /* The host may supply more than the clipped ROI. This full supplied plane is already
+         * bounded; no untrusted coordinate can cause allocation or pointer arithmetic. */
+        if(region->x2<=bounds[0]||region->y2<=bounds[1]||region->x1>=bounds[2]||region->y1>=bounds[3])return kOfxStatFailed;
+    }
+    *out = HANDLE(im); return 0;
 }
 static OfxStatus image_release(OfxPropertySetHandle h) { return ps(h) ? 0 : kOfxStatErrBadHandle; }
 static OfxStatus clip_rod(OfxImageClipHandle h, OfxTime time, OfxRectD *out) {
     Clip *c = clip(h); if (!c || !out) return kOfxStatErrBadHandle;
-    if (!isfinite(time) || fabs(time - c->host->time) > 1e-8) return kOfxStatFailed;
-    *out = (OfxRectD){0, 0, c->host->width, c->host->height}; return 0;
+    if (!image_at(c,time)) return kOfxStatFailed;
+    if(!strcmp(c->name,"Output")){int *r=c->host->output_region;*out=(OfxRectD){r[0],r[1],r[2],r[3]};}
+    else *out = (OfxRectD){0, 0, c->host->width, c->host->height};
+    return 0;
 }
 static int abort_render(OfxImageEffectHandle h) { (void)h; return 0; }
 static OfxStatus memory_alloc(void *h, size_t bytes, void **out) {
@@ -368,6 +405,59 @@ static OfxParameterSuiteV1 parameter_suite = {
     derivative, integral, param_set, set_time, num_keys, key_time, key_index, delete_key, delete_keys,
     copy_param, edit_begin, edit_end
 };
+/* The isolated host assigns one CPU to a plugin. Synchronous execution with
+ * actual thread count one is permitted by OFX, and keeps callbacks on the
+ * worker's owning thread where its suite handles are valid. No fake parallelism. */
+static OfxStatus mt_run(OfxThreadFunctionV1 func, unsigned int requested, void *arg) {
+    if (!active || !func) return kOfxStatFailed;
+    if (active->in_thread_callback) return kOfxStatErrExists;
+    (void)requested; /* OFX limits requested threads to the host's available CPUs. */
+    active->in_thread_callback = 1;
+    func(0, 1, arg);
+    active->in_thread_callback = 0;
+    return kOfxStatOK;
+}
+static OfxStatus mt_cpus(unsigned int *n) {
+    if (!active || !n) return kOfxStatFailed;
+    *n = 1; return kOfxStatOK;
+}
+static OfxStatus mt_index(unsigned int *i) {
+    if (!active || !i) return kOfxStatFailed;
+    *i = 0; return kOfxStatOK;
+}
+static int mt_spawned(void) { return active && active->in_thread_callback; }
+static HostMutex **mutex_slot(const OfxMutexHandle mutex) {
+    if (!active || !mutex) return NULL;
+    HostMutex **at = &active->mutexes;
+    while (*at && (void *)*at != (void *)mutex) at = &(*at)->next;
+    return *at ? at : NULL;
+}
+static OfxStatus mutex_create(OfxMutexHandle *out, int count) {
+    if (!active || !out) return kOfxStatErrBadHandle;
+    if (active->mutex_count >= 64) return kOfxStatErrMemory;
+    HostMutex *m = malloc(sizeof *m); if (!m) return kOfxStatErrMemory;
+    m->count = count; m->next = active->mutexes; active->mutexes = m;
+    ++active->mutex_count; *out = (OfxMutexHandle)m; return kOfxStatOK;
+}
+static OfxStatus mutex_destroy(const OfxMutexHandle h) {
+    HostMutex **slot = mutex_slot(h); if (!slot) return kOfxStatErrBadHandle;
+    HostMutex *m = *slot; *slot = m->next; free(m); --active->mutex_count;
+    return kOfxStatOK;
+}
+static OfxStatus mutex_lock(const OfxMutexHandle h) {
+    HostMutex **slot = mutex_slot(h); if (!slot) return kOfxStatErrBadHandle;
+    if ((*slot)->count == INT_MAX) return kOfxStatFailed;
+    ++(*slot)->count; return kOfxStatOK;
+}
+static OfxStatus mutex_unlock(const OfxMutexHandle h) {
+    HostMutex **slot = mutex_slot(h); if (!slot) return kOfxStatErrBadHandle;
+    if ((*slot)->count == INT_MIN) return kOfxStatFailed;
+    --(*slot)->count; return kOfxStatOK;
+}
+static OfxMultiThreadSuiteV1 threading_suite = {
+    mt_run, mt_cpus, mt_index, mt_spawned, mutex_create, mutex_destroy,
+    mutex_lock, mutex_unlock, mutex_lock
+};
 static const void *fetch_suite(OfxPropertySetHandle h, const char *name, int version) {
     (void)h; if (!name) return NULL;
     if (version == 1) {
@@ -375,6 +465,7 @@ static const void *fetch_suite(OfxPropertySetHandle h, const char *name, int ver
         if (!strcmp(name, kOfxParameterSuite)) return &parameter_suite;
         if (!strcmp(name, kOfxImageEffectSuite)) return &image_suite;
         if (!strcmp(name, kOfxMemorySuite)) return &memory_suite;
+        if (!strcmp(name, kOfxMultiThreadSuite)) return &threading_suite;
     }
     if (active) snprintf(active->missing, sizeof active->missing, "Unavailable suite: %.160s v%d", name, version);
     return NULL;
@@ -391,41 +482,52 @@ static void init_effect(Effect *e, int instance) {
 }
 void *picasso_ofx_host_create(int w, int h, double time, double fps, const unsigned char *input, unsigned char *output) {
     Host *host = calloc(1, sizeof *host); if (!host) return NULL; active = host;
-    host->width = w; host->height = h; host->time = time; host->fps = fps; host->input = input; host->output = output;
+    host->width = w; host->height = h; host->output_region[2]=w; host->output_region[3]=h; host->time = time; host->fps = fps; host->first=time; host->last=time; host->context = kOfxImageEffectContextFilter; host->depth = kOfxBitDepthByte; host->channel_bytes = 1; host->input = input; host->output = output;
     init(&host->props); init(&host->args); init(&host->prefs); init(&host->rod);
     init_effect(&host->descriptor, 0); init_effect(&host->instance, 1);
     host->api.host = HANDLE(&host->props); host->api.fetchSuite = fetch_suite;
     STR(&host->props, kOfxPropType, kOfxTypeImageEffectHost); STR(&host->props, kOfxPropName, "org.picasso.cpu");
-    STR(&host->props, kOfxPropLabel, "Picasso CPU Filter worker"); STR(&host->props, kOfxPropVersionLabel, "0.9");
+    STR(&host->props, kOfxPropLabel, "Picasso CPU effect worker"); STR(&host->props, kOfxPropVersionLabel, "0.9");
     int version[3] = {0, 9, 0}; setIntN(HANDLE(&host->props), kOfxPropVersion, 3, version);
     INT(&host->props, kOfxPropAPIVersion, 1); setInt(HANDLE(&host->props), kOfxPropAPIVersion, 1, 4);
     INT(&host->props, kOfxImageEffectHostPropIsBackground, 1);
-    STR(&host->props, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextFilter);
-    STR(&host->props, kOfxImageEffectPropSupportedPixelDepths, kOfxBitDepthByte);
+    const char *contexts[] = {kOfxImageEffectContextFilter, kOfxImageEffectContextGeneral};
+    setStringN(HANDLE(&host->props), kOfxImageEffectPropSupportedContexts, 2, contexts);
+    const char *depths[] = {kOfxBitDepthByte, kOfxBitDepthShort, kOfxBitDepthFloat};
+    setStringN(HANDLE(&host->props), kOfxImageEffectPropSupportedPixelDepths, 3, depths);
     STR(&host->props, kOfxImageEffectPropSupportedComponents, kOfxImageComponentRGBA);
     STR(&host->props, kOfxImageEffectHostPropNativeOrigin, kOfxHostNativeOriginBottomLeft);
     const char *disabled[] = {kOfxImageEffectPropSupportsOverlays, kOfxImageEffectPropSupportsMultiResolution,
-        kOfxImageEffectPropSupportsTiles, kOfxImageEffectPropTemporalClipAccess, kOfxImageEffectPropSupportsMultipleClipDepths,
+        kOfxImageEffectPropSupportsTiles, kOfxImageEffectPropSupportsMultipleClipDepths,
         kOfxImageEffectPropSupportsMultipleClipPARs, kOfxImageEffectPropSetableFrameRate, kOfxImageEffectPropSetableFielding,
         kOfxParamHostPropSupportsCustomInteract, kOfxParamHostPropSupportsStringAnimation,
         kOfxParamHostPropSupportsChoiceAnimation, kOfxParamHostPropSupportsBooleanAnimation,
         kOfxParamHostPropSupportsCustomAnimation, kOfxParamHostPropSupportsStrChoice, kOfxParamHostPropSupportsStrChoiceAnimation};
     for (size_t i = 0; i < sizeof disabled / sizeof *disabled; ++i) INT(&host->props, disabled[i], 0);
+    INT(&host->props,kOfxImageEffectPropTemporalClipAccess,1);
     INT(&host->props, kOfxParamHostPropMaxParameters, PARAMS); INT(&host->props, kOfxParamHostPropMaxPages, PARAMS);
     INT(&host->props, kOfxParamHostPropPageRowColumnCount, 0); setInt(HANDLE(&host->props), kOfxParamHostPropPageRowColumnCount, 1, 0);
     return host;
+}
+void picasso_ofx_host_temporal(void *handle,double first,double last,const unsigned char *prev,const unsigned char *next) {
+    Host *h=handle; h->temporal_provided=1; h->first=first; h->last=last; h->previous=prev; h->next=next;
+}
+void picasso_ofx_host_auxiliary(void *handle,const char *name,const unsigned char *pixels) {
+    Host *h=handle;h->requested_auxiliary=name;h->auxiliary=pixels;
 }
 const void *picasso_ofx_host_api(void *host) { return &((Host *)host)->api; }
 static void clear_effect(Effect *e) {
     clear(&e->props); clear(&e->param_props);
     for (int i = 0; i < e->parameter_count; ++i) clear(&e->parameters[i].props);
-    for (int i = 0; i < e->clip_count; ++i) { clear(&e->clips[i].props); clear(&e->clips[i].image); }
+    for (int i = 0; i < e->clip_count; ++i) { clear(&e->clips[i].props); clear(&e->clips[i].image); clear(&e->clips[i].previous_image); clear(&e->clips[i].next_image); }
 }
 void picasso_ofx_host_destroy(void *handle) {
     Host *h = handle; if (!h) return;
     clear_effect(&h->descriptor); clear_effect(&h->instance);
     clear(&h->props); clear(&h->args); clear(&h->prefs); clear(&h->rod);
     while (h->allocations) memory_free(h->allocations->data);
+    while (h->mutexes) mutex_destroy((OfxMutexHandle)h->mutexes);
+    if (h->channel_bytes > 1) { release_memory(h->native_input); release_memory(h->native_output); if(h->native_previous) release_memory(h->native_previous); if(h->native_next) release_memory(h->native_next); if(h->native_auxiliary)release_memory(h->native_auxiliary); }
     active = NULL; free(h);
 }
 static int action(OfxPlugin *plugin, const char *name, Effect *effect, Properties *in, Properties *out, int optional) {
@@ -434,41 +536,118 @@ static int action(OfxPlugin *plugin, const char *name, Effect *effect, Propertie
     if (!active->error[0]) snprintf(active->error, sizeof active->error, "%s failed with OFX status %d. %s", name, status, active->missing);
     return 0;
 }
-static int capabilities(Effect *e) {
-    if (!contains(&e->props, kOfxImageEffectPropSupportedPixelDepths, kOfxBitDepthByte)) { fail("Effect does not support byte pixels"); return 0; }
-    if (integer(&e->props, kOfxImageEffectPropTemporalClipAccess, 0) || integer(&e->props, kOfxImageEffectInstancePropSequentialRender, 0)) {
-        fail("Temporal or sequential effects are unsupported"); return 0;
+static int capabilities(Host *h,Effect *e) {
+    if(integer(&e->props,kOfxImageEffectInstancePropSequentialRender,0)){fail("Sequential instance rendering is unsupported");return 0;}
+    h->temporal_access=integer(&e->props,kOfxImageEffectPropTemporalClipAccess,0)!=0;
+    int source=0,output=0;
+    for(int i=0;i<e->clip_count;++i){
+        Clip *c=&e->clips[i];
+        if(!contains(&c->props,kOfxImageEffectPropSupportedComponents,kOfxImageComponentRGBA)){fail("Clip does not support RGBA");return 0;}
+        if(!strcmp(c->name,"Source")){source=1;if(integer(&c->props,kOfxImageEffectPropTemporalClipAccess,0))h->temporal_access=1;}
+        else if(!strcmp(c->name,"Output")){output=1;if(integer(&c->props,kOfxImageEffectPropTemporalClipAccess,0)){fail("Temporal Output access unsupported");return 0;}}
+        else {
+            if(h->auxiliary_name || strcmp(h->context,kOfxImageEffectContextGeneral) || integer(&c->props,kOfxImageEffectPropTemporalClipAccess,0)){fail("Unsupported additional or temporal auxiliary clip");return 0;}
+            h->auxiliary_name=c->name;h->auxiliary_optional=integer(&c->props,kOfxImageClipPropOptional,0)!=0;
+        }
     }
-    if (e->clip_count != 2) { fail("Filter must define Source and Output clips"); return 0; }
-    for (int i = 0; i < e->clip_count; ++i) {
-        Clip *c = &e->clips[i];
-        if (!contains(&c->props, kOfxImageEffectPropSupportedComponents, kOfxImageComponentRGBA)) { fail("Clip does not support RGBA"); return 0; }
-        if (integer(&c->props, kOfxImageEffectPropTemporalClipAccess, 0)) { fail("Temporal clip access is unsupported"); return 0; }
+    if(!source||!output){fail("Effect must define Source and Output clips");return 0;}
+    if(h->requested_auxiliary && (!h->auxiliary_name || strcmp(h->requested_auxiliary,h->auxiliary_name))){fail("Auxiliary input name does not match inspected plugin");return 0;}
+    return 1;
+}
+/* Select one actual supported native format, with bounded, separately aligned image planes.
+ * The renderer boundary remains packed RGBA8; no implicit colour-space or HDR conversion. */
+static int choose_depth(Host *h, int requested) {
+    const char *formats[] = {kOfxBitDepthByte, kOfxBitDepthShort, kOfxBitDepthFloat};
+    const int widths[] = {1, 2, 4};
+    for (int i = 0; i < 3; ++i) {
+        if ((requested == 0 || requested == i + 1) &&
+            contains(&h->descriptor.props, kOfxImageEffectPropSupportedPixelDepths, formats[i])) {
+            h->depth = formats[i]; h->channel_bytes = widths[i]; return 1;
+        }
+    }
+    fail("Effect does not support the requested byte, short or float pixel depth"); return 0;
+}
+static size_t channel_count(const Host *h) { return (size_t)h->width * (size_t)h->height * 4; }
+static void *convert_source(Host *h,const unsigned char *source,size_t count) {
+    if (!source) return NULL;
+    if (h->channel_bytes==1) return (void *)source;
+    void *native=aligned_memory(count*(size_t)h->channel_bytes); if(!native)return NULL;
+    if(h->channel_bytes==2){uint16_t *d=native;for(size_t i=0;i<count;++i)d[i]=(uint16_t)((unsigned)source[i]*257u);}
+    else{float *d=native;for(size_t i=0;i<count;++i)d[i]=(float)source[i]/255.0f;}
+    return native;
+}
+static int prepare_pixels(Host *h) {
+    size_t count=channel_count(h);
+    if(count>(64u*1024u*1024u)/(size_t)h->channel_bytes){fail("Native OFX image plane exceeds 64 MiB limit; reduce preview or export resolution");return 0;}
+    h->native_input=convert_source(h,h->input,count);
+    h->native_previous=convert_source(h,h->previous,count);
+    h->native_next=convert_source(h,h->next,count);
+    h->native_auxiliary=convert_source(h,h->auxiliary,count);
+    h->native_output=h->channel_bytes==1?h->output:aligned_memory(count*(size_t)h->channel_bytes);
+    if(!h->native_input||!h->native_output||(h->previous&&!h->native_previous)||(h->next&&!h->native_next)||(h->auxiliary&&!h->native_auxiliary)){fail("Native OFX image allocation failed");return 0;}
+    memset(h->native_output,0,count*(size_t)h->channel_bytes);return 1;
+}
+static double native_channel(Host *h,size_t i) {
+    if(h->channel_bytes==2)return ((const uint16_t*)h->native_output)[i]/65535.0;
+    if(h->channel_bytes==4)return ((const float*)h->native_output)[i];
+    return ((const unsigned char*)h->native_output)[i]/255.0;
+}
+static unsigned char byte_channel(double v) {
+    return (unsigned char)(v<=0?0:v>=1?255:(unsigned int)(v*255.0+.5));
+}
+static int finish_pixels(Host *h) {
+    size_t count = channel_count(h);
+    const int *r=h->output_region;
+    if(h->output_alpha==0&&h->channel_bytes==1&&r[0]==0&&r[1]==0&&r[2]==h->width&&r[3]==h->height)return 1;
+    /* Clip preferences describe Output only. Source and auxiliary are straight RGBA.
+     * Convert directly at native precision, before quantizing the caller's straight RGBA8.
+     * Alpha-zero premultiplied pixels have no recoverable hidden RGB. */
+    for(size_t i=0;i<count;i+=4){
+        size_t pixel=i/4;int x=(int)(pixel%(size_t)h->width),y=(int)(pixel/(size_t)h->width);
+        if(x<r[0]||x>=r[2]||y<r[1]||y>=r[3]){memset(h->output+i,0,4);continue;}
+        if(h->output_alpha==0&&h->channel_bytes==1)continue;
+        double alpha=native_channel(h,i+3);
+        if(!isfinite(alpha)){fail("OpenFX float effect returned a nonfinite pixel");return 0;}
+        if(h->output_alpha==2)alpha=1.0;
+        for(size_t c=0;c<3;c++){
+            double v=native_channel(h,i+c);
+            if(!isfinite(v)){fail("OpenFX float effect returned a nonfinite pixel");return 0;}
+            if(h->output_alpha==1)v=alpha>0.0?v/alpha:0.0;
+            h->output[i+c]=byte_channel(v);
+        }
+        h->output[i+3]=byte_channel(alpha);
     }
     return 1;
 }
 static void runtime(Properties *p, Host *h) {
-    STR(p, kOfxImageEffectPropContext, kOfxImageEffectContextFilter);
+    STR(p, kOfxImageEffectPropContext, h->context);
     double size[2] = {h->width, h->height}, zero[2] = {0, 0};
     setDoubleN(HANDLE(p), kOfxImageEffectPropProjectSize, 2, size); setDoubleN(HANDLE(p), kOfxImageEffectPropProjectExtent, 2, size);
     setDoubleN(HANDLE(p), kOfxImageEffectPropProjectOffset, 2, zero); DBL(p, kOfxImageEffectPropProjectPixelAspectRatio, 1);
-    DBL(p, kOfxImageEffectPropFrameRate, h->fps); DBL(p, kOfxImageEffectInstancePropEffectDuration, 1);
+    DBL(p, kOfxImageEffectPropFrameRate, h->fps); DBL(p, kOfxImageEffectInstancePropEffectDuration, h->last-h->first+1);
 }
 static void clip_runtime(Clip *c, Host *h) {
     Properties *p = &c->props, *im = &c->image;
-    STR(p, kOfxImageEffectPropPixelDepth, kOfxBitDepthByte); STR(p, kOfxImageEffectPropComponents, kOfxImageComponentRGBA);
-    STR(p, kOfxImageClipPropUnmappedPixelDepth, kOfxBitDepthByte); STR(p, kOfxImageClipPropUnmappedComponents, kOfxImageComponentRGBA);
+    STR(p, kOfxImageEffectPropPixelDepth, h->depth); STR(p, kOfxImageEffectPropComponents, kOfxImageComponentRGBA);
+    STR(p, kOfxImageClipPropUnmappedPixelDepth, h->depth); STR(p, kOfxImageClipPropUnmappedComponents, kOfxImageComponentRGBA);
     STR(p, kOfxImageEffectPropPreMultiplication, kOfxImageUnPreMultiplied); STR(p, kOfxImageClipPropFieldOrder, kOfxImageFieldNone);
-    STR(p, kOfxImageClipPropFieldExtraction, kOfxImageFieldBoth); INT(p, kOfxImageClipPropConnected, 1);
+    STR(p, kOfxImageClipPropFieldExtraction, kOfxImageFieldBoth); INT(p, kOfxImageClipPropConnected, !strcmp(c->name,"Source")||!strcmp(c->name,"Output")||h->auxiliary!=NULL);
     DBL(p, kOfxImagePropPixelAspectRatio, 1); DBL(p, kOfxImageEffectPropFrameRate, h->fps); DBL(p, kOfxImageEffectPropUnmappedFrameRate, h->fps);
-    double range[2] = {h->time, h->time}; setDoubleN(HANDLE(p), kOfxImageEffectPropFrameRange, 2, range); setDoubleN(HANDLE(p), kOfxImageEffectPropUnmappedFrameRange, 2, range);
-    STR(im, kOfxPropType, kOfxTypeImage); STR(im, kOfxImageEffectPropPixelDepth, kOfxBitDepthByte);
+    double range[2] = {h->first,h->last};
+    if(strcmp(c->name,"Source")&&strcmp(c->name,"Output"))range[0]=range[1]=h->time;
+    setDoubleN(HANDLE(p), kOfxImageEffectPropFrameRange, 2, range); setDoubleN(HANDLE(p), kOfxImageEffectPropUnmappedFrameRange, 2, range);
+    STR(im, kOfxPropType, kOfxTypeImage); STR(im, kOfxImageEffectPropPixelDepth, h->depth);
     STR(im, kOfxImageEffectPropComponents, kOfxImageComponentRGBA); STR(im, kOfxImageEffectPropPreMultiplication, kOfxImageUnPreMultiplied);
     STR(im, kOfxImagePropField, kOfxImageFieldNone); STR(im, kOfxImagePropUniqueIdentifier, c->name);
     DBL(im, kOfxImagePropPixelAspectRatio, 1); int bounds[4] = {0, 0, h->width, h->height};
     setIntN(HANDLE(im), kOfxImagePropBounds, 4, bounds); setIntN(HANDLE(im), kOfxImagePropRegionOfDefinition, 4, bounds);
     double scale[2] = {1, 1}; setDoubleN(HANDLE(im), kOfxImageEffectPropRenderScale, 2, scale);
-    INT(im, kOfxImagePropRowBytes, h->width * 4); PTR(im, kOfxImagePropData, !strcmp(c->name, "Source") ? (void *)h->input : h->output);
+    INT(im, kOfxImagePropRowBytes, h->width * 4 * h->channel_bytes); PTR(im, kOfxImagePropData, !strcmp(c->name,"Source")?h->native_input:!strcmp(c->name,"Output")?h->native_output:h->native_auxiliary);
+    if(!strcmp(c->name,"Source")) {
+        if(h->previous && clone(&c->previous_image,im)){PTR(&c->previous_image,kOfxImagePropData,h->native_previous);STR(&c->previous_image,kOfxImagePropUniqueIdentifier,"Source-previous");}
+        if(h->next && clone(&c->next_image,im)){PTR(&c->next_image,kOfxImagePropData,h->native_next);STR(&c->next_image,kOfxImagePropUniqueIdentifier,"Source-next");}
+    }
+
 }
 static int instantiate(Host *h, const Override *values, int count) {
     Effect *d = &h->descriptor, *e = &h->instance;
@@ -482,7 +661,7 @@ static int instantiate(Host *h, const Override *values, int count) {
     }
     for (int i = 0; i < e->clip_count; ++i) {
         Clip *c = &e->clips[i]; c->magic = CL_MAGIC; c->host = h; memcpy(c->name, d->clips[i].name, sizeof c->name);
-        init(&c->props); init(&c->image); if (!clone(&c->props, &d->clips[i].props)) return 0; clip_runtime(c, h);
+        init(&c->props); init(&c->image); init(&c->previous_image); init(&c->next_image); if (!clone(&c->props, &d->clips[i].props)) return 0; clip_runtime(c, h);
     }
     for (int i = 0; i < count; ++i) {
         Parameter *p = NULL;
@@ -510,7 +689,11 @@ static void quote(Json *j, const char *text) {
 }
 static int describe_json(Host *h, char *out, size_t capacity) {
     Json j = {out, 0, capacity, 0}; Effect *e = &h->descriptor;
-    emit(&j, "{\"label\":"); quote(&j, string(&e->props, kOfxPropLabel, 0)); emit(&j, ",\"parameters\":["); int first = 1;
+    emit(&j, "{\"context\":"); quote(&j, !strcmp(h->context,kOfxImageEffectContextGeneral) ? "general" : "filter");
+    emit(&j, ",\"pixel_depth\":"); quote(&j, h->channel_bytes == 1 ? "byte" : h->channel_bytes == 2 ? "short" : "float");
+    emit(&j, ",\"temporal_access\":%s", h->temporal_access?"true":"false");
+    emit(&j,",\"auxiliary_input\":");if(h->auxiliary_name){emit(&j,"{\"name\":");quote(&j,h->auxiliary_name);emit(&j,",\"optional\":%s}",h->auxiliary_optional?"true":"false");}else emit(&j,"null");
+    emit(&j, ",\"label\":"); quote(&j, string(&e->props, kOfxPropLabel, 0)); emit(&j, ",\"parameters\":["); int first = 1;
     for (int i = 0; i < e->parameter_count; ++i) {
         Parameter *p = &e->parameters[i]; if (p->kind == 5) continue;
         if (!first) emit(&j, ",");
@@ -538,30 +721,59 @@ static void render_args(Host *h) {
     INT(p, kOfxPropIsInteractive, 0); INT(p, kOfxImageEffectPropRenderQualityDraft, 0);
     int bounds[4] = {0, 0, h->width, h->height}; setIntN(HANDLE(p), kOfxImageEffectPropRenderWindow, 4, bounds);
 }
+/* Scale 1, square pixels: an integer canonical RoD maps directly to native pixel bounds.
+ * Keep the original backing-plane stride, but expose a pointer to the actual lower-left
+ * addressable pixel. All pixels outside the region are transparent on the caller boundary. */
+static int output_region(Host *h,const double actual[4]) {
+    if(!isfinite(actual[0])||!isfinite(actual[1])||!isfinite(actual[2])||!isfinite(actual[3])||
+       actual[0]<0||actual[1]<0||actual[2]>h->width||actual[3]>h->height||actual[0]>=actual[2]||actual[1]>=actual[3]){
+        fail("Output region of definition must be nonempty and contained in the canvas");return 0;
+    }
+    for(int i=0;i<4;i++){if(floor(actual[i])!=actual[i]){fail("Fractional output regions of definition are unsupported");return 0;}h->output_region[i]=(int)actual[i];}
+    if(setIntN(HANDLE(&h->args),kOfxImageEffectPropRenderWindow,4,h->output_region))return 0;
+    for(int i=0;i<h->instance.clip_count;i++)if(!strcmp(h->instance.clips[i].name,"Output")) {
+        Properties *im=&h->instance.clips[i].image;
+        size_t offset=((size_t)h->output_region[1]*(size_t)h->width+(size_t)h->output_region[0])*4u*(size_t)h->channel_bytes;
+        if(setIntN(HANDLE(im),kOfxImagePropBounds,4,h->output_region)||setIntN(HANDLE(im),kOfxImagePropRegionOfDefinition,4,h->output_region)||setPointer(HANDLE(im),kOfxImagePropData,0,(unsigned char*)h->native_output+offset))return 0;
+        break;
+    }
+    return 1;
+}
 static int preferences(Host *h, OfxPlugin *p) {
-    const char *names[] = {"Source", "Output"}; char key[128];
-    for (int i = 0; i < 2; ++i) {
-        snprintf(key, sizeof key, "OfxImageClipPropComponents_%s", names[i]); STR(&h->prefs, key, kOfxImageComponentRGBA);
-        snprintf(key, sizeof key, "OfxImageClipPropDepth_%s", names[i]); STR(&h->prefs, key, kOfxBitDepthByte);
-        snprintf(key, sizeof key, "OfxImageClipPropPAR_%s", names[i]); DBL(&h->prefs, key, 1);
+    char key[128];
+    for (int i=0;i<h->descriptor.clip_count;++i) {
+        const char *name=h->descriptor.clips[i].name;
+        snprintf(key, sizeof key, "OfxImageClipPropComponents_%s", name); STR(&h->prefs, key, kOfxImageComponentRGBA);
+        snprintf(key, sizeof key, "OfxImageClipPropDepth_%s", name); STR(&h->prefs, key, h->depth);
+        snprintf(key, sizeof key, "OfxImageClipPropPAR_%s", name); DBL(&h->prefs, key, 1);
     }
     DBL(&h->prefs, kOfxImageEffectPropFrameRate, h->fps); STR(&h->prefs, kOfxImageEffectPropPreMultiplication, kOfxImageUnPreMultiplied);
     STR(&h->prefs, kOfxImageClipPropFieldOrder, kOfxImageFieldNone);
     if (!action(p, kOfxImageEffectActionGetClipPreferences, &h->instance, NULL, &h->prefs, 1)) return 0;
-    for (int i = 0; i < 2; ++i) {
-        snprintf(key, sizeof key, "OfxImageClipPropComponents_%s", names[i]);
+    for (int i=0;i<h->descriptor.clip_count;++i) {
+        const char *name=h->descriptor.clips[i].name;
+        snprintf(key, sizeof key, "OfxImageClipPropComponents_%s", name);
         if (strcmp(string(&h->prefs, key, 0), kOfxImageComponentRGBA)) goto unsupported;
-        snprintf(key, sizeof key, "OfxImageClipPropDepth_%s", names[i]);
-        if (strcmp(string(&h->prefs, key, 0), kOfxBitDepthByte)) goto unsupported;
-        snprintf(key, sizeof key, "OfxImageClipPropPAR_%s", names[i]); if (number(&h->prefs, key, 1) != 1) goto unsupported;
+        snprintf(key, sizeof key, "OfxImageClipPropDepth_%s", name);
+        if (strcmp(string(&h->prefs, key, 0), h->depth)) goto unsupported;
+        snprintf(key, sizeof key, "OfxImageClipPropPAR_%s", name); if (number(&h->prefs, key, 1) != 1) goto unsupported;
     }
-    if (strcmp(string(&h->prefs, kOfxImageEffectPropPreMultiplication, 0), kOfxImageUnPreMultiplied) ||
-        strcmp(string(&h->prefs, kOfxImageClipPropFieldOrder, 0), kOfxImageFieldNone) || number(&h->prefs, kOfxImageEffectPropFrameRate, h->fps) != h->fps) goto unsupported;
+    const char *alpha=string(&h->prefs,kOfxImageEffectPropPreMultiplication,0);
+    if(!strcmp(alpha,kOfxImageUnPreMultiplied))h->output_alpha=0;
+    else if(!strcmp(alpha,kOfxImagePreMultiplied))h->output_alpha=1;
+    else if(!strcmp(alpha,kOfxImageOpaque))h->output_alpha=2;
+    else goto unsupported;
+    if (strcmp(string(&h->prefs, kOfxImageClipPropFieldOrder, 0), kOfxImageFieldNone) || number(&h->prefs, kOfxImageEffectPropFrameRate, h->fps) != h->fps) goto unsupported;
+    for(int i=0;i<h->instance.clip_count;i++)if(!strcmp(h->instance.clips[i].name,"Output")) {
+        Clip *output=&h->instance.clips[i];
+        STR(&output->props,kOfxImageEffectPropPreMultiplication,alpha);
+        STR(&output->image,kOfxImageEffectPropPreMultiplication,alpha);
+    }
     return 1;
 unsupported:
-    fail("Unsupported clip preferences (requires byte RGBA, straight alpha, square pixels, unchanged frame rate, no fields)"); return 0;
+    fail("Unsupported clip preferences (requires negotiated RGBA pixel depth, recognized output alpha, square pixels, unchanged frame rate, no fields)"); return 0;
 }
-int picasso_ofx_host_run(void *handle, OfxPlugin *plugin, const char *bundle, const Override *values, int count,
+int picasso_ofx_host_run(void *handle, OfxPlugin *plugin, const char *bundle, const Override *values, int count, int requested_context, int requested_depth,
                         char *metadata, size_t capacity, char *error, size_t error_capacity) {
     Host *h = handle; int loaded = 0, instance = 0, sequence = 0, ok = 0;
     plugin->setHost(&h->api);
@@ -569,10 +781,14 @@ int picasso_ofx_host_run(void *handle, OfxPlugin *plugin, const char *bundle, co
     loaded = 1;
     STR(&h->descriptor.props, kOfxPluginPropFilePath, bundle); PTR(&h->descriptor.props, kOfxImageEffectPropPluginHandle, plugin);
     if (!action(plugin, kOfxActionDescribe, &h->descriptor, NULL, NULL, 0)) goto done;
-    if (!contains(&h->descriptor.props, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextFilter)) { fail("Effect does not support the Filter context"); goto done; }
-    STR(&h->args, kOfxImageEffectPropContext, kOfxImageEffectContextFilter);
-    STR(&h->descriptor.props, kOfxImageEffectPropContext, kOfxImageEffectContextFilter);
-    if (!action(plugin, kOfxImageEffectActionDescribeInContext, &h->descriptor, &h->args, NULL, 0) || h->error[0] || !capabilities(&h->descriptor)) goto done;
+    int filter = contains(&h->descriptor.props, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextFilter);
+    int general = contains(&h->descriptor.props, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextGeneral);
+    if ((requested_context == 0 || requested_context == 1) && filter) h->context = kOfxImageEffectContextFilter;
+    else if ((requested_context == 0 || requested_context == 2) && general) h->context = kOfxImageEffectContextGeneral;
+    else { fail("Effect does not support the requested Filter or General context"); goto done; }
+    STR(&h->args, kOfxImageEffectPropContext, h->context);
+    STR(&h->descriptor.props, kOfxImageEffectPropContext, h->context);
+    if (!action(plugin, kOfxImageEffectActionDescribeInContext, &h->descriptor, &h->args, NULL, 0) || h->error[0] || !capabilities(h,&h->descriptor) || !choose_depth(h, requested_depth)) goto done;
     for (int i = 0; i < h->descriptor.parameter_count; ++i) {
         Parameter *p = &h->descriptor.parameters[i]; if (p->kind == 5) continue;
         p->value = p->kind == 1 ? number(&p->props, kOfxParamPropDefault, 0) : integer(&p->props, kOfxParamPropDefault, 0);
@@ -580,7 +796,9 @@ int picasso_ofx_host_run(void *handle, OfxPlugin *plugin, const char *bundle, co
     }
     if (!describe_json(h, metadata, capacity) || h->error[0]) goto done;
     if (!h->input) { ok = 1; goto done; }
-    if (!instantiate(h, values, count) || h->error[0]) goto done;
+    if(h->auxiliary_name&&!h->auxiliary_optional&&!h->auxiliary){fail("Required auxiliary image is not connected");goto done;}
+    if(h->temporal_access && !h->temporal_provided){fail("Temporal effect requires real Source range and neighbor frames");goto done;}
+    if (!prepare_pixels(h) || !instantiate(h, values, count) || h->error[0]) goto done;
     if (!action(plugin, kOfxActionCreateInstance, &h->instance, NULL, NULL, 1)) goto done;
     instance = 1;
     if (!preferences(h, plugin) || h->error[0]) goto done;
@@ -589,10 +807,50 @@ int picasso_ofx_host_run(void *handle, OfxPlugin *plugin, const char *bundle, co
     if (!action(plugin, kOfxImageEffectActionGetRegionOfDefinition, &h->instance, &h->args, &h->rod, 1)) goto done;
     double actual[4];
     if (getDoubleN(HANDLE(&h->rod), kOfxImageEffectPropRegionOfDefinition, 4, actual)) { fail("Invalid region of definition"); goto done; }
-    for (int i = 0; i < 4; ++i) if (!isfinite(actual[i]) || actual[i] != bounds[i]) { fail("Only full-frame regions of definition are supported"); goto done; }
+    if(!output_region(h,actual))goto done;
+    if(h->temporal_access) {
+        const char *key="OfxImageClipPropFrameRange_Source";
+        clear(&h->rod); double need[2]={h->time,h->time}; setDoubleN(HANDLE(&h->rod),key,2,need);
+        char aux_key[96];
+        if(h->auxiliary_name){snprintf(aux_key,sizeof aux_key,"OfxImageClipPropFrameRange_%s",h->auxiliary_name);setDoubleN(HANDLE(&h->rod),aux_key,2,need);}
+        if(!action(plugin,kOfxImageEffectActionGetFramesNeeded,&h->instance,&h->args,&h->rod,1))goto done;
+        int count=0;if(dimension(HANDLE(&h->rod),key,&count)||count%2||count>SLOTS){fail("Invalid temporal frame ranges");goto done;}
+        double ranges[SLOTS];if(getDoubleN(HANDLE(&h->rod),key,count,ranges)){fail("Invalid temporal frame ranges");goto done;}
+        for(int i=0;i<count;i+=2){
+            double a=ranges[i],b=ranges[i+1];
+            if(!isfinite(a)||!isfinite(b)||a>b||a<h->first||b>h->last||a<h->time-(h->previous?1:0)||b>h->time+(h->next?1:0)||fabs(a-h->time-round(a-h->time))>1e-8||fabs(b-h->time-round(b-h->time))>1e-8){fail("Temporal effect requests unavailable frames outside the provided one-frame neighborhood");goto done;}
+        }
+        if(h->auxiliary_name){
+            count=0;if(dimension(HANDLE(&h->rod),aux_key,&count)||count%2||count>SLOTS||getDoubleN(HANDLE(&h->rod),aux_key,count,ranges)){fail("Invalid auxiliary frame ranges");goto done;}
+            for(int i=0;i<count;i++)if(!isfinite(ranges[i])||fabs(ranges[i]-h->time)>1e-8){fail("Auxiliary still is only supplied at the current render time");goto done;}
+        }
+    }
+    /* The optional standard identity query may bypass pixel processing only
+     * for the actual available Source frame. Never substitute another time. */
+    clear(&h->rod); STR(&h->rod, kOfxPropName, ""); DBL(&h->rod, kOfxPropTime, h->time);
+    int identity = plugin->mainEntry(kOfxImageEffectActionIsIdentity, &h->instance, HANDLE(&h->args), HANDLE(&h->rod));
+    if (identity == kOfxStatOK) {
+        double identity_time = number(&h->rod, kOfxPropTime, h->time);
+        const char *name=string(&h->rod,kOfxPropName,0);
+        const unsigned char *identity_image=!strcmp(name,"Source")?h->input:(h->auxiliary_name&&!strcmp(name,h->auxiliary_name)?h->auxiliary:NULL);
+        if (!identity_image || !isfinite(identity_time) || fabs(identity_time-h->time)>1e-8) {
+            fail("Identity refers to an unavailable input clip or frame"); goto done;
+        }
+        const int *r=h->output_region;memset(h->output,0,channel_count(h));
+        for(int y=r[1];y<r[3];y++){
+            size_t start=((size_t)y*(size_t)h->width+(size_t)r[0])*4, len=(size_t)(r[2]-r[0])*4;
+            if(h->output_alpha==2)for(size_t i=start+3;i<start+len;i+=4)if(identity_image[i]!=255){fail("Opaque identity output contradicts the selected input alpha");goto done;}
+            memcpy(h->output+start,identity_image+start,len);
+        }
+        ok = 1; goto done;
+    }
+    if (identity != kOfxStatReplyDefault) {
+        if (!h->error[0]) snprintf(h->error, sizeof h->error, "Identity query failed with OFX status %d", identity);
+        goto done;
+    }
     if (!action(plugin, kOfxImageEffectActionBeginSequenceRender, &h->instance, &h->args, NULL, 1)) goto done;
     sequence = 1;
-    if (!action(plugin, kOfxImageEffectActionRender, &h->instance, &h->args, NULL, 0) || h->error[0]) goto done;
+    if (!action(plugin, kOfxImageEffectActionRender, &h->instance, &h->args, NULL, 0) || h->error[0] || !finish_pixels(h)) goto done;
     ok = 1;
 done:
     if (sequence && !action(plugin, kOfxImageEffectActionEndSequenceRender, &h->instance, &h->args, NULL, 1)) ok = 0;

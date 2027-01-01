@@ -24,6 +24,47 @@ pub enum KeyCurve {
     BounceIn,
     BounceOut,
     BounceInOut,
+    /// A right-hand part of a curve after trimming through its segment. Store the original
+    /// shape and time origin, not a resampled approximation. The amplitude keeps bounce and
+    /// elastic overshoot exact, even when both remaining keyframe values are equal.
+    Section {
+        root: CurveRoot,
+        from: f32,
+        amplitude: f32,
+        start_offset: f32,
+    },
+}
+
+/// The non-recursive original shape of a sliced keyframe segment.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CurveRoot {
+    Linear,
+    Hold,
+    Smooth,
+    Bezier([f32; 4]),
+    ElasticIn,
+    ElasticOut,
+    ElasticInOut,
+    BounceIn,
+    BounceOut,
+    BounceInOut,
+}
+
+impl CurveRoot {
+    fn curve(self) -> KeyCurve {
+        match self {
+            Self::Linear => KeyCurve::Linear,
+            Self::Hold => KeyCurve::Hold,
+            Self::Smooth => KeyCurve::Smooth,
+            Self::Bezier(h) => KeyCurve::Bezier(h),
+            Self::ElasticIn => KeyCurve::ElasticIn,
+            Self::ElasticOut => KeyCurve::ElasticOut,
+            Self::ElasticInOut => KeyCurve::ElasticInOut,
+            Self::BounceIn => KeyCurve::BounceIn,
+            Self::BounceOut => KeyCurve::BounceOut,
+            Self::BounceInOut => KeyCurve::BounceInOut,
+        }
+    }
 }
 
 impl KeyCurve {
@@ -63,6 +104,95 @@ impl KeyCurve {
                     0.5 + 0.5 * bounce_out(2.0 * u - 1.0)
                 }
             }
+            Self::Section { root, from, .. } => {
+                let a = root.curve().eval(from);
+                let span = 1.0 - a;
+                if span.abs() > 1e-6 {
+                    (root.curve().eval(from + (1.0 - from) * u) - a) / span
+                } else {
+                    u
+                }
+            }
+        }
+    }
+
+    /// Interpolates actual values. A sliced curve is expressed as a line plus the original
+    /// curve's deviation from that line, so equal endpoints and clipped overshoot remain exact.
+    pub fn interpolate(self, a: f32, b: f32, u: f32) -> f32 {
+        if u <= 0.0 {
+            return a;
+        }
+        if u >= 1.0 {
+            return b;
+        }
+        if let Self::Section {
+            root,
+            from,
+            amplitude,
+            start_offset,
+        } = self
+        {
+            let shape = root.curve();
+            let start = shape.eval(from);
+            let original = shape.eval(from + (1.0 - from) * u);
+            let baseline = start + (1.0 - start) * u;
+            a + (b - a) * u + amplitude * (original - baseline) + start_offset * (1.0 - u)
+        } else {
+            a + (b - a) * self.eval(u)
+        }
+    }
+
+    /// A curve descriptor for the new first keyframe when cutting inside an animated segment.
+    /// A second cut composes its time origin instead of nesting curve descriptors.
+    pub(crate) fn right_piece(self, cut: f32, a: f32, b: f32, raw: f32, stored: f32) -> Self {
+        if matches!(self, Self::Linear | Self::Hold) && raw == stored {
+            return self;
+        }
+        let (root, from, amplitude) = match self {
+            Self::Section {
+                root,
+                from,
+                amplitude,
+                ..
+            } => (root, from, amplitude),
+            Self::Linear => (CurveRoot::Linear, 0.0, b - a),
+            Self::Hold => (CurveRoot::Hold, 0.0, b - a),
+            Self::Smooth => (CurveRoot::Smooth, 0.0, b - a),
+            Self::Bezier(h) => (CurveRoot::Bezier(h), 0.0, b - a),
+            Self::ElasticIn => (CurveRoot::ElasticIn, 0.0, b - a),
+            Self::ElasticOut => (CurveRoot::ElasticOut, 0.0, b - a),
+            Self::ElasticInOut => (CurveRoot::ElasticInOut, 0.0, b - a),
+            Self::BounceIn => (CurveRoot::BounceIn, 0.0, b - a),
+            Self::BounceOut => (CurveRoot::BounceOut, 0.0, b - a),
+            Self::BounceInOut => (CurveRoot::BounceInOut, 0.0, b - a),
+        };
+        Self::Section {
+            root,
+            from: (from + (1.0 - from) * cut).clamp(0.0, 1.0),
+            amplitude,
+            start_offset: raw - stored,
+        }
+    }
+
+    /// Project files are untrusted; malformed curve descriptors are discarded on read.
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Bezier(h) => h.iter().all(|v| v.is_finite() && v.abs() <= 100.0),
+            Self::Section {
+                root,
+                from,
+                amplitude,
+                start_offset,
+            } => {
+                root.curve().valid()
+                    && from.is_finite()
+                    && (0.0..=1.0).contains(&from)
+                    && amplitude.is_finite()
+                    && amplitude.abs() <= 1_000_000.0
+                    && start_offset.is_finite()
+                    && start_offset.abs() <= 1_000_000.0
+            }
+            _ => true,
         }
     }
 }
@@ -97,7 +227,9 @@ fn bounce_out(u: f32) -> f32 {
 /// point whose x is `u`.
 fn bezier([x1, y1, x2, y2]: [f32; 4], u: f32) -> f32 {
     let (x1, x2) = (x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0));
-    let at = |a: f32, b: f32, t: f32| 3.0 * a * (1.0 - t) * (1.0 - t) * t + 3.0 * b * (1.0 - t) * t * t + t * t * t;
+    let at = |a: f32, b: f32, t: f32| {
+        3.0 * a * (1.0 - t) * (1.0 - t) * t + 3.0 * b * (1.0 - t) * t * t + t * t * t
+    };
     // x grows with t, so it can be solved by halving.
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     let mut t = u;
@@ -125,7 +257,12 @@ pub struct CurvePreset {
     pub curve: KeyCurve,
 }
 
-const fn preset(id: &'static str, label: &'static str, family: &'static str, curve: KeyCurve) -> CurvePreset {
+const fn preset(
+    id: &'static str,
+    label: &'static str,
+    family: &'static str,
+    curve: KeyCurve,
+) -> CurvePreset {
     CurvePreset {
         id,
         label,
@@ -146,34 +283,89 @@ pub const PRESETS: [CurvePreset; 34] = [
     preset("ease", "Ease", "Basic", bez(0.25, 0.1, 0.25, 1.0)),
     preset("sine_in", "Sine In", "Sine", bez(0.12, 0.0, 0.39, 0.0)),
     preset("sine_out", "Sine Out", "Sine", bez(0.61, 1.0, 0.88, 1.0)),
-    preset("sine_in_out", "Sine In-Out", "Sine", bez(0.37, 0.0, 0.63, 1.0)),
+    preset(
+        "sine_in_out",
+        "Sine In-Out",
+        "Sine",
+        bez(0.37, 0.0, 0.63, 1.0),
+    ),
     preset("quad_in", "Quad In", "Quad", bez(0.11, 0.0, 0.5, 0.0)),
     preset("quad_out", "Quad Out", "Quad", bez(0.5, 1.0, 0.89, 1.0)),
-    preset("quad_in_out", "Quad In-Out", "Quad", bez(0.45, 0.0, 0.55, 1.0)),
+    preset(
+        "quad_in_out",
+        "Quad In-Out",
+        "Quad",
+        bez(0.45, 0.0, 0.55, 1.0),
+    ),
     preset("cubic_in", "Cubic In", "Cubic", bez(0.32, 0.0, 0.67, 0.0)),
     preset("cubic_out", "Cubic Out", "Cubic", bez(0.33, 1.0, 0.68, 1.0)),
-    preset("cubic_in_out", "Cubic In-Out", "Cubic", bez(0.65, 0.0, 0.35, 1.0)),
+    preset(
+        "cubic_in_out",
+        "Cubic In-Out",
+        "Cubic",
+        bez(0.65, 0.0, 0.35, 1.0),
+    ),
     preset("quart_in", "Quart In", "Quart", bez(0.5, 0.0, 0.75, 0.0)),
     preset("quart_out", "Quart Out", "Quart", bez(0.25, 1.0, 0.5, 1.0)),
-    preset("quart_in_out", "Quart In-Out", "Quart", bez(0.76, 0.0, 0.24, 1.0)),
+    preset(
+        "quart_in_out",
+        "Quart In-Out",
+        "Quart",
+        bez(0.76, 0.0, 0.24, 1.0),
+    ),
     preset("quint_in", "Quint In", "Quint", bez(0.64, 0.0, 0.78, 0.0)),
     preset("quint_out", "Quint Out", "Quint", bez(0.22, 1.0, 0.36, 1.0)),
-    preset("quint_in_out", "Quint In-Out", "Quint", bez(0.83, 0.0, 0.17, 1.0)),
+    preset(
+        "quint_in_out",
+        "Quint In-Out",
+        "Quint",
+        bez(0.83, 0.0, 0.17, 1.0),
+    ),
     preset("expo_in", "Expo In", "Expo", bez(0.7, 0.0, 0.84, 0.0)),
     preset("expo_out", "Expo Out", "Expo", bez(0.16, 1.0, 0.3, 1.0)),
-    preset("expo_in_out", "Expo In-Out", "Expo", bez(0.87, 0.0, 0.13, 1.0)),
+    preset(
+        "expo_in_out",
+        "Expo In-Out",
+        "Expo",
+        bez(0.87, 0.0, 0.13, 1.0),
+    ),
     preset("circ_in", "Circ In", "Circ", bez(0.55, 0.0, 1.0, 0.45)),
     preset("circ_out", "Circ Out", "Circ", bez(0.0, 0.55, 0.45, 1.0)),
-    preset("circ_in_out", "Circ In-Out", "Circ", bez(0.85, 0.0, 0.15, 1.0)),
+    preset(
+        "circ_in_out",
+        "Circ In-Out",
+        "Circ",
+        bez(0.85, 0.0, 0.15, 1.0),
+    ),
     preset("back_in", "Back In", "Back", bez(0.36, 0.0, 0.66, -0.56)),
     preset("back_out", "Back Out", "Back", bez(0.34, 1.56, 0.64, 1.0)),
-    preset("back_in_out", "Back In-Out", "Back", bez(0.68, -0.6, 0.32, 1.6)),
+    preset(
+        "back_in_out",
+        "Back In-Out",
+        "Back",
+        bez(0.68, -0.6, 0.32, 1.6),
+    ),
     preset("elastic_in", "Elastic In", "Elastic", KeyCurve::ElasticIn),
-    preset("elastic_out", "Elastic Out", "Elastic", KeyCurve::ElasticOut),
-    preset("elastic_in_out", "Elastic In-Out", "Elastic", KeyCurve::ElasticInOut),
+    preset(
+        "elastic_out",
+        "Elastic Out",
+        "Elastic",
+        KeyCurve::ElasticOut,
+    ),
+    preset(
+        "elastic_in_out",
+        "Elastic In-Out",
+        "Elastic",
+        KeyCurve::ElasticInOut,
+    ),
     preset("bounce_in", "Bounce In", "Bounce", KeyCurve::BounceIn),
     preset("bounce_out", "Bounce Out", "Bounce", KeyCurve::BounceOut),
-    preset("bounce_in_out", "Bounce In-Out", "Bounce", KeyCurve::BounceInOut),
+    preset(
+        "bounce_in_out",
+        "Bounce In-Out",
+        "Bounce",
+        KeyCurve::BounceInOut,
+    ),
 ];
 
 /// The families of [`PRESETS`], in order.
@@ -184,7 +376,9 @@ pub const FAMILIES: [&str; 11] = [
 /// The preset a curve is (or nearly is), for showing its name.
 pub fn preset_of(curve: KeyCurve) -> Option<&'static CurvePreset> {
     PRESETS.iter().find(|p| match (p.curve, curve) {
-        (KeyCurve::Bezier(a), KeyCurve::Bezier(b)) => a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3),
+        (KeyCurve::Bezier(a), KeyCurve::Bezier(b)) => {
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+        }
         (a, b) => a == b,
     })
 }
@@ -220,8 +414,14 @@ mod tests {
         for family in FAMILIES {
             assert!(PRESETS.iter().any(|p| p.family == family), "{family}");
         }
-        assert_eq!(preset_of(KeyCurve::BounceOut).map(|p| p.id), Some("bounce_out"));
-        assert_eq!(preset_of(bez(0.25, 0.1, 0.25, 1.0)).map(|p| p.id), Some("ease"));
+        assert_eq!(
+            preset_of(KeyCurve::BounceOut).map(|p| p.id),
+            Some("bounce_out")
+        );
+        assert_eq!(
+            preset_of(bez(0.25, 0.1, 0.25, 1.0)).map(|p| p.id),
+            Some("ease")
+        );
         assert!(preset_of(bez(0.1, 0.2, 0.3, 0.4)).is_none());
     }
 
@@ -238,7 +438,10 @@ mod tests {
             assert!(find("in").eval(0.3) < 0.3, "{family} in");
             assert!(find("out").eval(0.3) > 0.3, "{family} out");
             let io = find("in_out");
-            assert!(io.eval(0.25) < 0.25 && io.eval(0.75) > 0.75, "{family} in-out");
+            assert!(
+                io.eval(0.25) < 0.25 && io.eval(0.75) > 0.75,
+                "{family} in-out"
+            );
             assert!((io.eval(0.5) - 0.5).abs() < 0.02, "{family} in-out middle");
         }
     }
@@ -250,15 +453,21 @@ mod tests {
         let back_in = KeyCurve::Bezier([0.36, 0.0, 0.66, -0.56]);
         assert!(back_in.eval(0.2) < 0.0, "back in pulls back first");
         // Elastic out passes 1 and comes back across it.
-        let samples: Vec<f32> = (1..40).map(|i| KeyCurve::ElasticOut.eval(i as f32 / 40.0)).collect();
+        let samples: Vec<f32> = (1..40)
+            .map(|i| KeyCurve::ElasticOut.eval(i as f32 / 40.0))
+            .collect();
         assert!(samples.iter().any(|v| *v > 1.0) && samples.iter().any(|v| *v < 1.0 && *v > 0.9));
         // Bounce out hits 1 several times on the way down and never passes it.
-        let b: Vec<f32> = (1..100).map(|i| KeyCurve::BounceOut.eval(i as f32 / 100.0)).collect();
+        let b: Vec<f32> = (1..100)
+            .map(|i| KeyCurve::BounceOut.eval(i as f32 / 100.0))
+            .collect();
         assert!(b.iter().all(|v| *v <= 1.0 + 1e-5));
         let dips = b.windows(2).filter(|w| w[1] < w[0] - 0.005).count();
         assert!(dips >= 3, "{dips} bounces");
         // Bounce in is bounce out the other way round.
-        assert!((KeyCurve::BounceIn.eval(0.3) - (1.0 - KeyCurve::BounceOut.eval(0.7))).abs() < 1e-6);
+        assert!(
+            (KeyCurve::BounceIn.eval(0.3) - (1.0 - KeyCurve::BounceOut.eval(0.7))).abs() < 1e-6
+        );
     }
 
     #[test]
@@ -279,7 +488,9 @@ mod tests {
         assert!(KeyCurve::default().is_linear());
         let json = serde_json::to_string(&KeyCurve::BounceOut).unwrap();
         assert_eq!(json, "\"BounceOut\"");
-        let back: KeyCurve = serde_json::from_str(&serde_json::to_string(&bez(0.1, 0.2, 0.3, 0.4)).unwrap()).unwrap();
+        let back: KeyCurve =
+            serde_json::from_str(&serde_json::to_string(&bez(0.1, 0.2, 0.3, 0.4)).unwrap())
+                .unwrap();
         assert_eq!(back, bez(0.1, 0.2, 0.3, 0.4));
     }
 }

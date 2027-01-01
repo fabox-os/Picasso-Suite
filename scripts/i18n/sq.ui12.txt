@@ -1,0 +1,10 @@
+Shortcut preset|Paracaktimi i shkurtoreve
+Custom shortcuts|Shkurtore vetjake
+Picasso default|Picasso i paracaktuar
+Resolve-style essentials|Bazat e stilit Resolve
+Beginner-safe|I sigurt për fillestarët
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete lë hapësirë; Shift+Delete e mbyll.
+Apply preset and replace current shortcuts?|Zbato paracaktimin dhe zëvendëso shkurtoret?
+Apply preset|Zbato paracaktimin
+Current page|Faqja aktuale
+Open workspace|Hap hapësirën e punës

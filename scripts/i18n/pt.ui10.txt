@@ -1,0 +1,44 @@
+Optimised Media|Multimédia otimizada
+Use optimised media|Usar cópias otimizadas
+Optimised|Otimizado
+Waiting|À espera
+Not optimised|Por otimizar
+Read as it is|Ler como está
+Optimise All|Otimizar tudo
+Delete Copies|Eliminar cópias
+Delete All|Eliminar tudo
+Save New Archive Version...|Guardar nova versão...
+Save Single-file Archive...|Guardar arquivo único...
+Restore Single-file Archive...|Restaurar arquivo único...
+Edit Media Metadata|Editar metadados
+Reel|Bobina
+Scene|Cena
+Take|Take
+Camera|Câmara
+Description / notes|Descrição / notas
+Apply|Aplicar
+Clear fields|Limpar campos
+Whole timeline mix (up to 30 minutes)|Mistura completa (até 30 min)
+Beat-driven look|Look de batida
+Picture + editable title|Imagem + título editável
+My looks|Os meus looks
+Apply to selected clip|Aplicar ao clip escolhido
+Track height|Altura da pista
+Waveform display gain|Ganho visual da onda
+Horizontal zoom|Zoom horizontal
+Decibel • Timeline display|Decibel • Vista da cronologia
+
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Cópias pequenas dos vídeos que são descodificadas rapidamente para manter a reprodução fluida. São guardadas na pasta de dados e partilhadas entre projetos; a exportação usa os originais, salvo indicação contrária na página Entrega.
+The viewer plays the copies when there are any|O visor reproduz as cópias quando estão disponíveis
+The media pool has no video files.|A biblioteca não tem vídeos.
+Optimising... {}%|A otimizar... {}%
+Makes a copy of every video in the media pool|Cria uma cópia de cada vídeo no projeto
+Stops making copies; the ones already made are kept|Para a criação de cópias; mantém as concluídas
+Deletes the copies of this project's video files|Elimina as cópias dos vídeos deste projeto
+Deletes every optimised copy, for every project|Elimina todas as cópias otimizadas de todos os projetos
+Kept in {}|Guardado em {}
+Single-file portable archive (.picarchive): includes the entire media pool, project and metadata.|Arquivo portátil (.picarchive): inclui todos os ficheiros, o projeto e os metadados.
+Editing workspace extracted from {}|Área de edição extraída de {}
+Save Project saves the extracted project. Save a new archive version to keep changes portable; the original archive and its media are never overwritten.|Guardar projeto grava o projeto extraído. Guarde uma nova versão do arquivo para manter a portabilidade; o original e os ficheiros nunca são substituídos.
+
+Cancel|Cancelar

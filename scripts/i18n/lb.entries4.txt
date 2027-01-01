@@ -1,0 +1,25 @@
+Edit Media Metadata...|Mediametadaten änneren...
+Cut at Nearest Beat|Um nächste Beat schneiden
+Cut Selected Clips on Beats|Clips um Beat schneiden
+Beat and Custom Looks...|Beat an eege Looken...
+Corner Pin (Free)|Fräi Ecker
+Warper (3×3)|Verformen (3×3)
+Production Effects|Produktiounseffekter
+Drop Shadow|Schlagschiet
+Stop Motion|Stop-Motion
+Night Vision|Nuetsiicht
+Camera Overlays|Kamera-Iwwerlagerung
+Night Vision Overlay|Nuetsiicht-Iwwerlagerung
+Binoculars Overlay|Spektiv-Iwwerlagerung
+CCTV Overlay|CCTV-Iwwerlagerung
+DSLR Overlay|DSLR-Iwwerlagerung
+Video Camera Overlay|Videokamera-Iwwerlagerung
+Video Call Overlay|Videouruff-Iwwerlagerung
+Drone Overlay|Dronen-Iwwerlagerung
+Motion Smoothing|Beweegung glätten
+Audio Spectrum Bars|Tounspektrum-Balken
+Audio Waveform Line|Tounwellelinn
+Particles|Partikelen
+Bus Format...|Busformat...
+AI Editing / MCP Setup...|KI-Schnëtt / MCP astellen...
+IMF Package (HD SDR)...|IMF-Pak (HD SDR)...

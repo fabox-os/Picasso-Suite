@@ -67,3 +67,203 @@ frame rate to {} frames per second?
 Don't Change
 Change
 Version {}
+Optimised Media
+Use optimised media
+Optimised
+Waiting
+Not optimised
+Read as it is
+Optimise All
+Delete Copies
+Delete All
+Save New Archive Version...
+Save Single-file Archive...
+Restore Single-file Archive...
+Edit Media Metadata
+Reel
+Scene
+Take
+Camera
+Description / notes
+Apply
+Clear fields
+Whole timeline mix (up to 30 minutes)
+Beat-driven look
+Picture + editable title
+My looks
+Apply to selected clip
+Track height
+Waveform display gain
+Horizontal zoom
+Decibel • Timeline display
+Cancel
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.
+The viewer plays the copies when there are any
+The media pool has no video files.
+Optimising... {}%
+Makes a copy of every video in the media pool
+Stops making copies; the ones already made are kept
+Deletes the copies of this project's video files
+Deletes every optimised copy, for every project
+Kept in {}
+Single-file portable archive (.picarchive): includes the entire media pool, project and metadata.
+Editing workspace extracted from {}
+Save Project saves the extracted project. Save a new archive version to keep changes portable; the original archive and its media are never overwritten.
+Create Subtitles from Audio
+Creates a new subtitle track from audio. Everything runs on this computer; your audio is not sent anywhere.
+Audio source
+Timeline mix (up to 2 hours)
+Only marked In/Out range
+Choose local model folder…
+Use bundled model catalog
+Local Parakeet TDT int8: automatic language and real token timing. No downloads.
+Local Faster-Whisper CTranslate2: CPU int8 and model attention-aligned word timestamps. No downloads.
+Choose Python…
+Use default
+Check runtime
+Runtime available
+Checking…
+Words in subtitle
+Uses model-aligned word timings; cue boundaries follow the first and last word.
+Uses model-supplied token timing; cue boundaries follow the first and last word.
+Create Subtitles
+8-bit PNG
+16-bit PNG (native stills)
+Search for a menu command
+Clear command search
+No commands match your search
+Command unavailable in the current context
+Optional local speech recognition
+Include local speech tools
+Select a trusted dedicated Python virtual environment and an installed Faster-Whisper CTranslate2 model. No model is downloaded; the bridge validates Linux sandboxing at execution.
+Choose speech Python…
+Choose speech model…
+Choose an existing executable and workspace, and valid speech paths if enabled.
+Matching menu commands
+Native HDR
+Native HDR clip grade
+Original HDR video
+Native 10-bit HDR export only. Source tags are checked at Deliver; the normal viewer and scopes remain SDR.
+Grade changed outside this panel.
+Reload clip values
+The clip or track is locked.
+Linear-light exposure
+RGB balance
+Reset to neutral
+Apply HDR grade
+Apply creates one Undo step. In Deliver choose native PQ or HLG, matching your source.
+Tone-mapped SDR reference
+Actual high-depth source and staged grade, tone-mapped for this reference only. Not an HDR monitor.
+Render SDR reference
+Reference is outdated; render again.
+Creates editable subtitles from audio. Cloud recognition is lightweight; local models are optional. No audio is uploaded until you deliberately approve a cloud job.
+Speech recognition
+Deepgram Nova-3 (cloud, multilingual)
+Local models (optional, offline inference)
+Automatic multilingual speech recognition with provider word timestamps. No model download.
+Deepgram API key (this job only)
+Enter API key
+Use DEEPGRAM_API_KEY from environment
+The API key is not saved in preferences or the project, and is cleared from this dialog when a job starts.
+Sends the audible selected timeline mix, including effects.
+Sends only the selected clip's source interval, before timeline effects.
+Maximum five minutes per request. Audio is sent directly to api.deepgram.com. Provider terms and retention apply. Model-improvement opt-out is requested; provider charges may apply, even if stopped after sending.
+I authorize sending this selected audio to Deepgram for this job.
+Send audio & create subtitles
+Selected audio to send
+AI Editing / MCP Setup
+Connect an MCP-compatible AI client
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.
+1. Dedicated project workspace
+Choose workspace…
+Not selected
+Copy your saved project and media into this folder to scope the client's access.
+2. Picasso bridge executable
+Choose executable…
+Select an installed bridge
+3. Client connection
+Copy MCP configuration
+Show configuration
+4. Open an AI-edited snapshot
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.
+Save the current project first.
+Open saved snapshot…
+5. Review and apply to this project
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.
+Export review base…
+Review edit request…
+Color Keyframes
+Parameter
+Value
+Exposure (stops)
+Linear
+Smooth
+◆ Update key
+◇ Add key
+← Previous
+Next →
+Frame {} / {}
+{} key(s) · click graph to scrub
+Audio output buses
+Stereo submixes → Main
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.
+Buses
++ Add bus
+Name
+Output
+Main
+Balance
+Mute bus
+Bus equalizer
+Bus dynamics
+Bus inserts ({})
+Add sound effect
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.
+Remove bus
+Track outputs
+{} track(s) → {}
+Ring out after last clip (extend timeline)
+Up
+Down
+Drive
+Ceiling
+Source Tape
+Pool order · picture and audio
+Play tape
+Previous clip
+Next clip
+Out
+Clear
+Full source
+Shot Match - Reference Still
+Match a shot to a gallery reference
+Robust dark/light and median channel matching, applied in a new editable node.
+Choose a still with comparable lighting and framing; not a colour chart calibration.
+Reference still
+Grab current frame as reference
+Match strength
+Add match node
+Color Warper - Hue / Saturation
+HUE / SATURATION MESH
+Move a point to change nearby colours; the centre stays neutral.
+Preserve luminance
+Hue (degrees)
+Saturation
+Reset selected
+Double-click any point to restore its original colour.
+BRANCHED COMPOSITION
+SERIAL COMPOSITION
++ Add tool…
+Edit merge…
++ Split / Merge
+{} effect(s) · select a node to edit
+Clip Blur Effects
+Clip-level native effects. Order and composition routing are available in Spectra.
+Add effect
+Open Spectra
+Enable effect
+Remove this effect
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.
+Selected: {}° / {}%
+Primaries

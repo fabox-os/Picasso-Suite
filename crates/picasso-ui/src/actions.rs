@@ -13,6 +13,7 @@ use picasso_core::{
 };
 
 use crate::app::{Page, StudioApp};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::effect_bundle::{library, load_title, load_transition};
 use crate::menu::{self, Act, Entry};
 use crate::menu_extra::RampDialog;
@@ -38,6 +39,8 @@ pub(crate) struct ClipCopy {
     blend: picasso_core::BlendMode,
     sound: bool,
     nodes: Vec<ColorGrade>,
+    high_precision_grade:bool,
+    hdr_grade:picasso_core::HdrGrade,
     /// The link the copied clip had, so pasted copies of linked clips are linked again.
     link: Option<u64>,
 }
@@ -266,7 +269,7 @@ impl StudioApp {
             .unwrap_or_else(|| self.project().fps.nominal().max(2));
         self.run(Command::SetTransition {
             clip,
-            transition: Some(Transition { kind, frames }),
+            transition: Some(Transition { kind, frames, settings: Default::default() }),
         });
     }
 
@@ -394,6 +397,8 @@ impl StudioApp {
                 blend: c.blend,
                 sound: c.sound,
                 nodes: c.nodes,
+                high_precision_grade:c.high_precision_grade,
+                hdr_grade:c.hdr_grade,
                 link: c.link,
                 reverse: c.reverse,
                 freeze: c.freeze,
@@ -448,6 +453,8 @@ impl StudioApp {
                     blend: c.blend,
                     sound: c.sound,
                     nodes: c.nodes.clone(),
+                    high_precision_grade:c.high_precision_grade,
+                hdr_grade:c.hdr_grade,
                     reverse: c.reverse,
                     freeze: c.freeze,
                 })
@@ -563,6 +570,8 @@ impl StudioApp {
                             blend: picasso_core::BlendMode::Normal,
                             sound: true,
                             nodes: Vec::new(),
+                            high_precision_grade:false,
+                            hdr_grade:Default::default(),
                             reverse: c.reverse,
                             freeze: c.freeze,
                         })
@@ -870,6 +879,7 @@ impl StudioApp {
 
     /// J and L: start at normal speed, then double the speed on each press in the same direction.
     fn shuttle(&mut self, forward: bool) {
+        self.extra.dynamic_preview = false;
         let sign = if forward { 1.0 } else { -1.0 };
         if self.playing && self.play_speed * sign > 0.0 {
             self.play_speed = (self.play_speed.abs() * 2.0).min(MAX_SPEED) * sign;
@@ -991,11 +1001,30 @@ impl StudioApp {
             | Act::ToggleEnableClip
             | Act::FreezeFrame
             | Act::ReverseClip
-            | Act::MarkClip
-            | Act::ResetCurrentGrade
-            | Act::ApplyLut => self.target_clip().is_some(),
+            | Act::MarkClip => self.target_clip().is_some(),
+            Act::ResetCurrentGrade | Act::ApplyLut | Act::ApplyLook(_) => self.target_clip().is_some_and(|id| project.clip(id).is_some_and(|(t,_)|t.kind==TrackKind::Video)),
+            Act::AddEffect(kind) => self.target_clip().is_some_and(|id|project.clip(id).is_some_and(|(t,_)|t.kind==TrackKind::Video)) && !(cfg!(target_arch="wasm32") && matches!(kind,picasso_core::EffectKind::AudioSpectrumBars|picasso_core::EffectKind::AudioWaveformLine)),
+            Act::NewMulticam => project.media.iter().filter(|m|matches!(m.source,MediaSource::Video{..})).take(2).count()==2,
+            Act::MulticamViewer => self.multicam.viewer || !project.multicams.is_empty(),
             Act::Revert => self.saved_text.is_some(),
-            Act::Quit | Act::FolderAsBin => cfg!(not(target_arch = "wasm32")),
+            Act::Quit
+            | Act::FolderAsBin
+            | Act::NewProjectLibrary
+            | Act::OpenProjectLibrary
+            | Act::RevealProjectLibrary
+            | Act::RestoreArchive
+            | Act::ImportEffectBundle
+            | Act::McpSetup => cfg!(not(target_arch = "wasm32")),
+            Act::ImportMetadata | Act::ExportMetadata => !project.media.is_empty(),
+            Act::EditMediaMetadata => self.media_notes_target().is_some(),
+            Act::TrimEditor => self.can_open_trim_editor() || self.extra.trim_editor.is_some(),
+            Act::AddSplitterCombiner => self.can_add_splitter_combiner(),
+            Act::Adr => self.can_adr(),
+            Act::AudioLinkGroup => self.can_audio_link_group(),
+            Act::AudioLinkDecompose => self.can_audio_link_decompose(),
+            Act::CacheAudioEffects => self.can_cache_audio_effects(),
+            Act::LoopJog => self.can_loop_jog(),
+            Act::SoundLibrary | Act::DualScreen | Act::VideoCleanFeed => cfg!(not(target_arch = "wasm32")),
             Act::ClearIn => project.mark_in.is_some(),
             Act::ClearOut => project.mark_out.is_some(),
             Act::ClearInOut => project.mark_in.is_some() || project.mark_out.is_some(),
@@ -1018,19 +1047,17 @@ impl StudioApp {
             | Act::LabelNode
             | Act::ToggleHighlight => self.current_clip().is_some(),
             Act::ChangeClipSpeed
-            | Act::AddEffect(_)
-            | Act::ApplyLook(_)
             | Act::SpeedRamp
             | Act::ChangeClipDuration
             | Act::LockClip
             | Act::RenderInPlace
             | Act::ClipAttributes
-            | Act::NewMulticam
-            | Act::MulticamViewer
             | Act::SetClipColor(_)
             | Act::NormalizeAudio => self.target_clip().is_some(),
             Act::AutoAlignWaveform => self.can_align_by_waveform(),
             Act::MarkBeats => self.can_mark_beats(),
+            Act::CutAtBeat => self.can_cut_at_beat(),
+            Act::CutOnBeats => self.can_cut_on_beats(),
             Act::DipMusic => self.can_dip_music(),
             Act::RemoveVoiceDip => self.can_remove_voice_dip(),
             Act::AutoSubtitles => self.can_auto_subtitle(),
@@ -1044,6 +1071,7 @@ impl StudioApp {
                             .is_some_and(|m| m.timecode.is_some())
                     })
             }
+            Act::ExportImf => cfg!(not(target_arch = "wasm32")) && project.duration() > 0,
             Act::MarkTimeline
             | Act::SelectNearestEdit
             | Act::ExportEdl
@@ -1072,10 +1100,11 @@ impl StudioApp {
                 .map(|(_, c)| c.color == color),
             Act::PositionLock => Some(self.extra.position_lock),
             Act::TrimMode => Some(self.extra.trim_mode),
+            Act::BladeMode => Some(self.extra.blade_mode),
             Act::DynamicTrim => Some(self.extra.dynamic_trim),
             Act::LoopTrim => Some(self.extra.loop_trim),
             Act::AsymmetricTrim => Some(self.extra.asymmetric),
-            Act::SelectionMode => Some(!self.extra.trim_mode),
+            Act::SelectionMode => Some(!self.extra.trim_mode&&!self.extra.blade_mode),
             Act::SelectionFollowsPlayhead => Some(self.extra.selection_follows),
             Act::TimecodeWindow => Some(self.extra.timecode_window),
             Act::ShowInspector => Some(self.inspector_open),
@@ -1104,6 +1133,17 @@ impl StudioApp {
                 }),
             Act::OverlayCheckerboard => Some(self.overlays.checkerboard),
             Act::FullScreenViewer => Some(self.viewer_full),
+            Act::TrimEditor => Some(self.extra.trim_editor.is_some()),
+            Act::TimelineWindow => Some(self.extra.detached_timeline.is_some()),
+            Act::ShowCurrentFrame => Some(self.extra.workspace_tools.current_frame),
+            Act::ShowToolbar => Some(self.extra.workspace_tools.toolbar),
+            Act::LoopJog => Some(self.extra.prefs.loop_jog),
+            Act::CacheAudioEffects => Some(self.sound.cache_active()),
+            Act::ViewerTransformOverlay => Some(self.extra.workspace_tools.overlay),
+            Act::DualScreen => Some(self.extra.workspace_tools.dual_screen),
+            Act::VideoCleanFeed => Some(self.extra.workspace_tools.clean_feed),
+            Act::ToggleEffectsMemoryCache => Some(self.render_cache.memory_enabled()),
+
             Act::ToggleScopes => Some(self.scopes_visible),
             Act::ToggleEnableClip => Some(
                 self.target_clip()
@@ -1120,6 +1160,41 @@ impl StudioApp {
         let at = self.playhead;
         match act {
             Act::ProjectManager => self.show_project_manager(),
+            Act::ImportPreconformedEdl => self.import_preconformed_edl_dialog(ctx),
+            Act::ImportBin => self.import_bin_dialog(ctx),
+            Act::ExportBin => self.export_bin(ctx),
+            Act::TrimEditor => self.toggle_trim_editor(),
+            Act::TimelineWindow => self.toggle_timeline_window(),
+            Act::ShowCurrentFrame => self.toggle_current_frame(),
+            Act::ShowToolbar => self.toggle_page_toolbar(),
+            Act::ViewerTransformOverlay => self.toggle_transform_overlay(),
+            Act::ToggleEffectsMemoryCache => self.toggle_effects_memory_cache(),
+            Act::ShowCompositingNodes => self.show_compositing_nodes(ctx),
+            Act::AddCompositingTool => self.open_compositing_tool(ctx),
+            Act::AddSplitterCombiner => self.add_splitter_combiner(),
+            Act::ToggleLightbox => self.toggle_lightbox(),
+            Act::Adr => self.open_adr(),
+            Act::AudioLinkGroup => self.audio_link_group(),
+            Act::AudioBuses => self.open_audio_buses(),
+            Act::AudioLinkDecompose => self.audio_link_decompose(),
+            Act::CacheAudioEffects => self.cache_audio_effects(),
+            Act::LoopJog => self.loop_jog(),
+            Act::SoundLibrary => self.open_sound_library(ctx),
+            Act::DualScreen => self.toggle_dual_screen(),
+            Act::VideoCleanFeed => self.toggle_clean_feed(),
+            Act::Tutorials => self.toggle_tutorials(),
+            Act::NewProjectLibrary => self.project_library_dialog(ctx, true),
+            Act::OpenProjectLibrary => self.project_library_dialog(ctx, false),
+            Act::RevealProjectLibrary => self.reveal_project_library(),
+            Act::RestoreArchive => self.restore_archive_dialog(ctx),
+            Act::ImportMetadata => self.import_metadata_dialog(ctx),
+            Act::EditMediaMetadata => self.open_media_notes(),
+            Act::ExportMetadata => self.export_metadata_dialog(ctx),
+            Act::SearchEffects => {
+                self.page = Page::Edit;
+                self.effects_library_open = true;
+                self.effects_library.focus_search();
+            }
             Act::NewProject => self.new_project(),
             Act::OpenProject => self.open_dialog(ctx),
             Act::SaveProject => self.save(ctx, false),
@@ -1184,35 +1259,44 @@ impl StudioApp {
             Act::AddAudioEffect(kind) => self.add_audio_effect(kind),
             Act::ChooseVideoLayout => self.open_video_layout(),
             Act::MarkBeats => self.mark_beats(),
+            Act::CutAtBeat => self.cut_at_beat(),
+            Act::CutOnBeats => self.cut_on_beats(),
             Act::DipMusic => self.dip_music(),
             Act::RemoveVoiceDip => self.remove_voice_dip(),
             Act::AutoSubtitles => self.open_auto_subtitles(),
-            Act::ApplyLook(i) => match (self.target_clip(), picasso_core::effect_looks::LOOKS.get(i)) {
-                (Some(clip), Some(look)) => {
-                    let mut effects = self
-                        .project()
-                        .clip(clip)
-                        .map(|(_, c)| c.effects.clone())
-                        .unwrap_or_default();
-                    if effects.len() + look.effects.len() > picasso_core::MAX_EFFECTS {
-                        self.fail(format!(
-                            "{} adds {} effects: a clip has at most {}",
-                            look.label,
-                            look.effects.len(),
-                            picasso_core::MAX_EFFECTS
-                        ));
-                    } else {
-                        effects.extend(look.effect_list());
-                        if self.run(Command::SetEffects { clip, effects }).is_some() {
-                            self.inspector_open = true;
-                            self.info(format!("Added the look {}: change it in the Inspector", look.label));
+            Act::OpenLooks => self.open_looks(),
+            Act::ApplyLook(i) => {
+                if !self.act_enabled(act) { self.fail(if self.target_clip().is_none() { "select a clip first" } else { "select a picture clip to apply a look" }); return; }
+                match (self.target_clip(), picasso_core::effect_looks::LOOKS.get(i)) {
+                    (Some(clip), Some(look)) => {
+                        let mut effects = self
+                            .project()
+                            .clip(clip)
+                            .map(|(_, c)| c.effects.clone())
+                            .unwrap_or_default();
+                        if effects.len() + look.effects.len() > picasso_core::MAX_EFFECTS {
+                            self.fail(format!(
+                                "{} adds {} effects: a clip has at most {}",
+                                look.label,
+                                look.effects.len(),
+                                picasso_core::MAX_EFFECTS
+                            ));
+                        } else {
+                            effects.extend(look.effect_list());
+                            if self.run(Command::SetEffects { clip, effects }).is_some() {
+                                self.inspector_open = true;
+                                self.info(format!(
+                                    "Added the look {}: change it in the Inspector",
+                                    look.label
+                                ));
+                            }
                         }
                     }
+                    (None, _) => self.fail("select a clip first"),
+                    (_, None) => {}
                 }
-                (None, _) => self.fail("select a clip first"),
-                (_, None) => {}
-            },
-            Act::AddEffect(kind) => match self.target_clip() {
+            }
+            Act::AddEffect(kind) => match self.target_clip().filter(|_|self.act_enabled(act)) {
                 Some(clip) => {
                     if self.run(Command::AddEffect { clip, kind }).is_some() {
                         self.inspector_open = true;
@@ -1259,10 +1343,7 @@ impl StudioApp {
                     .filter(|w| w[0].end() == w[1].start && w[1].transition.is_none())
                     .map(|w| Command::SetTransition {
                         clip: w[1].id,
-                        transition: Some(Transition {
-                            kind: TransitionKind::CrossDissolve,
-                            frames,
-                        }),
+                        transition: Some(Transition { kind: TransitionKind::CrossDissolve, frames, settings: Default::default() }),
                     })
                     .collect();
                 let n = commands.len();
@@ -1504,6 +1585,7 @@ impl StudioApp {
                 MediaSource::Generator {
                     pattern,
                     colors: pattern.default_colors(),
+                    settings: Default::default(),
                 },
             ),
             Act::GenerateBars => self.add_generated("Color Bars", MediaSource::ColorBars),
@@ -1530,11 +1612,13 @@ impl StudioApp {
             Act::ResetCurrentGrade => {
                 if let Some(clip) = self.target_clip() {
                     let node = self.node_for(clip);
-                    self.run(Command::SetGrade {
-                        clip,
-                        grade: ColorGrade::default(),
-                        node,
-                    });
+                    let mut grade = ColorGrade::default();
+                    if let Some(old) = self.project().clip(clip).and_then(|(_, c)| c.node(node)) {
+                        grade.mode = old.mode;
+                        grade.label = old.label.clone();
+                        grade.mix = old.mix;
+                    }
+                    self.run(Command::SetGrade { clip, grade, node });
                 }
             }
             Act::AddSerialNode => {
@@ -1578,20 +1662,20 @@ impl StudioApp {
             Act::SaveLayout => self.extra.save_layout = Some(String::new()),
             Act::LoadLayout => self.extra.load_layout = true,
             Act::PageMedia => self.page = Page::Media,
+            Act::PagePhoto => self.page = Page::Capture,
             Act::PageCut => self.page = Page::Cut,
             Act::PageEdit => self.page = Page::Edit,
             Act::PageColor => self.page = Page::Color,
             Act::PageDeliver => self.page = Page::Deliver,
             Act::PageAudio => self.page = Page::Audio,
 
+            Act::McpSetup => self.show_mcp_setup(),
             Act::About => self.show_about = true,
             #[cfg(not(target_arch = "wasm32"))]
             Act::ExportLog => self.export_log(ctx),
             // The browser build's messages are in the browser's console.
             #[cfg(target_arch = "wasm32")]
-            Act::ExportLog => {
-                self.info("the browser's console (F12) holds this page's log")
-            }
+            Act::ExportLog => self.info("the browser's console (F12) holds this page's log"),
             #[cfg(not(target_arch = "wasm32"))]
             Act::CheckForUpdates => self.updater.check(ctx),
             // The browser build is the page itself: reloading it gets the latest version.
@@ -1627,6 +1711,7 @@ impl StudioApp {
             Act::ShowMixer => self.go_to_page(Page::Audio),
             Act::ShowMediaPool => self.go_to_page(Page::Media),
             Act::ShowEditIndex => self.extra.edit_index = !self.extra.edit_index,
+            Act::FindClips => { self.extra.edit_index = true; self.extra.edit_index_focus = true; },
             Act::TimecodeWindow => self.extra.timecode_window = !self.extra.timecode_window,
             Act::PlayAroundMark => self.play_around_mark(),
             Act::ChangeClipSpeed => self.open_speed_dialog(),
@@ -1656,6 +1741,12 @@ impl StudioApp {
             Act::ExportOtio => self.export_otio(ctx),
             Act::ExportXml(premiere) => self.export_xml(ctx, premiere),
             Act::ExportAaf => self.export_aaf(ctx),
+            Act::ExportImf => {
+                #[cfg(not(target_arch="wasm32"))]
+                self.pick_imf_export(ctx);
+                #[cfg(target_arch="wasm32")]
+                self.fail("IMF authoring requires configured desktop tools");
+            },
             Act::ImportTimeline => self.open_dialog(ctx),
             Act::ImportEffectBundle => self.bundle_dialog(ctx),
             Act::ExportSubtitles => self.export_subtitles(ctx),
@@ -1675,11 +1766,20 @@ impl StudioApp {
                 None => self.fail("select a clip first"),
             },
             Act::TrimMode => {
+                self.extra.blade_mode = false;
                 self.extra.trim_mode = true;
                 self.info("Trim mode: drag a clip to slip it, an edge to ripple the track");
             }
-            Act::SelectionMode => self.extra.trim_mode = false,
-            Act::DynamicTrim => self.toggle_dynamic_trim(),
+            Act::SelectionMode => {self.extra.trim_mode=false;self.extra.blade_mode=false;},
+            Act::BladeMode => {
+                self.extra.trim_mode=false;
+                self.extra.dynamic_trim=false;
+                self.extra.dynamic_edit=None;
+                self.extra.dynamic_preview=false;
+                self.extra.blade_mode=true;
+                self.info("Blade mode: click inside a clip to split; A returns to selection");
+            },
+            Act::DynamicTrim => {self.toggle_dynamic_trim(); if self.extra.dynamic_trim {self.extra.blade_mode=false;}},
             Act::LoopTrim => {
                 self.extra.loop_trim = !self.extra.loop_trim;
                 self.info(if self.extra.loop_trim {
@@ -1708,7 +1808,11 @@ impl StudioApp {
                 crate::i18n::set(language);
                 #[cfg(not(test))]
                 self.extra.prefs.save();
-                self.info(format!("{}: {}", crate::i18n::tr("Language"), language.name()));
+                self.info(format!(
+                    "{}: {}",
+                    crate::i18n::tr("Language"),
+                    language.name()
+                ));
             }
         }
     }
@@ -1765,6 +1869,7 @@ impl StudioApp {
                     });
                 }
                 // Installed titles from effect bundles, offered directly in the Titles menu.
+                #[cfg(not(target_arch = "wasm32"))]
                 Entry::Sub { label, items } if *label == "Titles" => {
                     let installed = library().titles;
                     ui.menu_button(crate::i18n::tr(label), |ui| {
@@ -1787,6 +1892,7 @@ impl StudioApp {
                 }
                 // Installed transitions from effect bundles, offered directly in the
                 // Video Transitions menu.
+                #[cfg(not(target_arch = "wasm32"))]
                 Entry::Sub { label, items } if *label == "Video Transitions" => {
                     let installed = library().transitions;
                     ui.menu_button(crate::i18n::tr(label), |ui| {

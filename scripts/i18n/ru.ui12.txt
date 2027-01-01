@@ -1,0 +1,10 @@
+Shortcut preset|Набор сочетаний клавиш
+Custom shortcuts|Свои сочетания клавиш
+Picasso default|Picasso по умолчанию
+Resolve-style essentials|Основы в стиле Resolve
+Beginner-safe|Безопасно для новичков
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete оставляет зазор; Shift+Delete закрывает его.
+Apply preset and replace current shortcuts?|Применить набор и заменить текущие сочетания?
+Apply preset|Применить набор
+Current page|Текущая страница
+Open workspace|Открыть рабочую область

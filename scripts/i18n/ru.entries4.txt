@@ -1,0 +1,25 @@
+Edit Media Metadata...|Изменить метаданные медиа...
+Cut at Nearest Beat|Разрез по ближайшей доле
+Cut Selected Clips on Beats|Разрезать клипы по долям
+Beat and Custom Looks...|Ритм и свои стили...
+Corner Pin (Free)|Свободные углы
+Warper (3×3)|Деформация (3×3)
+Production Effects|Производственные эффекты
+Drop Shadow|Падающая тень
+Stop Motion|Покадровая анимация
+Night Vision|Ночное видение
+Camera Overlays|Наложения камеры
+Night Vision Overlay|Наложение ночного видения
+Binoculars Overlay|Наложение бинокля
+CCTV Overlay|Наложение CCTV
+DSLR Overlay|Наложение DSLR
+Video Camera Overlay|Наложение видеокамеры
+Video Call Overlay|Наложение видеозвонка
+Drone Overlay|Наложение дрона
+Motion Smoothing|Сглаживание движения
+Audio Spectrum Bars|Столбцы спектра звука
+Audio Waveform Line|Линия звуковой волны
+Particles|Частицы
+Bus Format...|Формат шины...
+AI Editing / MCP Setup...|Монтаж ИИ / Настройка MCP...
+IMF Package (HD SDR)...|Пакет IMF (HD SDR)...

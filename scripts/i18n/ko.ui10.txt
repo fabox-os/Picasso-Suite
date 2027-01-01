@@ -1,0 +1,19 @@
+Optimised Media|최적화 미디어
+Use optimised media|최적화 미디어 사용
+Optimised|최적화됨
+Waiting|대기 중
+Not optimised|최적화 안 됨
+Read as it is|원본 사용
+Optimise All|모두 최적화
+Cancel|취소
+Delete Copies|복사본 삭제
+Delete All|모두 삭제
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|미디어 풀의 동영상 파일을 빠르게 디코딩할 수 있는 작은 복사본으로 만들어 타임라인과 뷰어를 원활하게 유지합니다. 복사본은 데이터 폴더에 저장되며 모든 프로젝트에서 공유됩니다. 딜리버 페이지에서 다르게 지정하지 않으면 내보내기는 원본을 사용합니다.
+The viewer plays the copies when there are any|복사본이 있으면 뷰어에서 재생합니다
+The media pool has no video files.|미디어 풀에 동영상 파일이 없습니다.
+Optimising... {}%|최적화 중... {}%
+Makes a copy of every video in the media pool|미디어 풀의 모든 동영상에 대한 복사본을 만듭니다
+Stops making copies; the ones already made are kept|복사본 생성을 중지합니다. 이미 생성된 복사본은 유지됩니다
+Deletes the copies of this project's video files|이 프로젝트 동영상 파일의 복사본을 삭제합니다
+Deletes every optimised copy, for every project|모든 프로젝트의 모든 최적화 복사본을 삭제합니다
+Kept in {}|저장 위치: {}

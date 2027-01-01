@@ -48,7 +48,7 @@ jobs:
       # also applies to the libraries those load.
       - run: cargo build --release -p picasso-suite -p picasso-bridge
         env:
-          RUSTFLAGS: -C link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN
+          RUSTFLAGS: -C link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN:$ORIGIN/lib:$ORIGIN/../lib/picasso-suite
           # `picasso-suite --version` names the commit, so the tests can tell which build runs.
           PICASSO_BUILD_COMMIT: ${{ github.sha }}
       - name: Gather FFmpeg's libraries
@@ -62,11 +62,14 @@ jobs:
           done
           ls -la dist/linux-lib
           # Every FFmpeg library the program needs must be found beside it.
-          cp target/release/picasso-suite dist/linux-lib/
+          cp target/release/picasso-suite target/release/picasso-bridge dist/linux-lib/
           ldd dist/linux-lib/picasso-suite
+          ldd dist/linux-lib/picasso-bridge
           # (A `! cmd` line does not stop a step, hence the if.)
           if ldd dist/linux-lib/picasso-suite | grep "not found"; then exit 1; fi
-          rm dist/linux-lib/picasso-suite
+          if ldd dist/linux-lib/picasso-bridge | grep "not found"; then exit 1; fi
+          python3 scripts/check_mcp_stdio.py "$PWD/dist/linux-lib/picasso-bridge"
+          rm dist/linux-lib/picasso-suite dist/linux-lib/picasso-bridge
           cp ffmpeg-linux/LICENSE.txt dist/FFMPEG-LICENSE.txt
       # The menus and docks ask for small icons too; they are made from the 256-pixel one.
       - name: Icons in more sizes
@@ -117,6 +120,12 @@ jobs:
           cp target/release/picasso-suite dist/linux-lib/* $D/usr/lib/picasso-suite/
           cp target/release/picasso-bridge $D/usr/bin/
           cp dist/FFMPEG-LICENSE.txt $D/usr/lib/picasso-suite/
+          cp crates/picasso-ui/assets/fonts/OFL.txt $D/usr/lib/picasso-suite/NOTO-OFL.txt
+          cp crates/picasso-ui/assets/fonts/Kalam-OFL.txt $D/usr/lib/picasso-suite/
+          cp third_party/sonora/LICENSE $D/usr/lib/picasso-suite/SONORA-LICENSE.txt
+          cp third_party/tract/NOTICES.txt $D/usr/lib/picasso-suite/TRACT-NOTICES.txt
+          cp third_party/candle-core/LICENSE $D/usr/lib/picasso-suite/CANDLE-LICENSE.txt
+          cp third_party/candle-core/PICASSO-PATCH.md $D/usr/lib/picasso-suite/CANDLE-PATCH.md
           cp packaging/linux/$ID.desktop $D/usr/share/applications/
           cp packaging/linux/$ID.desktop assets/icon.png $D/
           mv $D/icon.png $D/$ID.png
@@ -186,6 +195,7 @@ jobs:
           picasso-suite --menu-status > /dev/null
           usage=$(picasso-bridge 2>&1 || true)
           echo "$usage" | grep -q usage
+          if ldd /usr/bin/picasso-bridge | grep "not found"; then exit 1; fi
           # winit opens these when the window opens, so ldd cannot see them.
           for lib in libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXrandr.so.2 libXi.so.6 \
                      libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0; do
@@ -229,6 +239,40 @@ jobs:
         run: |
           chmod +x pkg/*.AppImage
           cd pkg && ./*.AppImage --menu-status > /dev/null
+      - name: AppImage update is transactional on a disposable copy
+        if: matrix.appimage
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          set -euo pipefail
+          artifact=$(realpath pkg/*.AppImage)
+          arch=$(uname -m)
+          scratch=$(mktemp -d "$PWD/appimage-update-test.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          target="$scratch/previous-$arch.AppImage"
+          broken="$scratch/truncated-$arch.AppImage"
+          cp -- "$artifact" "$target"
+          chmod +x "$target"
+          before_inode=$(stat -c '%i' "$target")
+          head -c 1024 "$artifact" > "$broken"
+          # The running AppImage itself invokes the native updater, but only on the scratch copy.
+          if "$target" --update-from "$broken"; then
+            echo "Truncated AppImage was incorrectly accepted" >&2
+            exit 1
+          fi
+          cmp -- "$target" "$artifact"
+          test "$(stat -c '%i' "$target")" = "$before_inode"
+          "$target" --update-from "$artifact"
+          cmp -- "$target" "$artifact"
+          test "$(stat -c '%i' "$target")" != "$before_inode"
+          shopt -s nullglob
+          backups=("$target".previous-*)
+          test "${#backups[@]}" = 1
+          cmp -- "${backups[0]}" "$artifact"
+          stages=("$scratch"/.picasso-suite-update-*)
+          test "${#stages[@]}" = 0
+          "$target" --version
       - name: The window opens
         if: matrix.window
         run: |
@@ -357,6 +401,14 @@ jobs:
           Copy-Item target/release/picasso-suite.exe, target/release/picasso-bridge.exe, README.md, CHANGELOG.md, LICENSE $name
           Copy-Item "$env:FFMPEG_DIR/bin/*.dll" $name
           Copy-Item "$env:FFMPEG_DIR/LICENSE.txt" "$name/FFMPEG-LICENSE.txt"
+          python scripts/check_mcp_stdio.py "$PWD/$name/picasso-bridge.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged MCP bridge failed" }
+          Copy-Item crates/picasso-ui/assets/fonts/OFL.txt "$name/NOTO-OFL.txt"
+          Copy-Item crates/picasso-ui/assets/fonts/Kalam-OFL.txt $name
+          Copy-Item third_party/sonora/LICENSE "$name/SONORA-LICENSE.txt"
+          Copy-Item third_party/tract/NOTICES.txt "$name/TRACT-NOTICES.txt"
+          Copy-Item third_party/candle-core/LICENSE "$name/CANDLE-LICENSE.txt"
+          Copy-Item third_party/candle-core/PICASSO-PATCH.md "$name/CANDLE-PATCH.md"
           Get-ChildItem $name | Format-Table Name, Length
           Compress-Archive $name "$name.zip"
       # Help > Check for Updates over an unpacked copy: the files in use are renamed to *.old and

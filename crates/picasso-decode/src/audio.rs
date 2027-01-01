@@ -9,7 +9,7 @@ use ff::software::resampling::Context as Resampler;
 use ff::ChannelLayout;
 use ffmpeg_next as ff;
 
-use crate::{init, DecodeError, MICROS};
+use crate::{DecodeError, MICROS};
 
 /// The sample rate of everything the program mixes.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -37,9 +37,7 @@ pub struct AudioDecoder {
 impl AudioDecoder {
     /// Opens the audio of `path`; `None` when the file has no audio.
     pub fn open(path: &Path) -> Result<Option<Self>, DecodeError> {
-        crate::guard(path)?;
-        init();
-        let input = ff::format::input(path).map_err(|e| DecodeError::Open(e.to_string()))?;
+        let input = crate::open(path)?;
         let Some(stream) = input.streams().best(MediaType::Audio) else {
             return Ok(None);
         };
@@ -79,11 +77,11 @@ impl AudioDecoder {
 
     fn to_sample(&self, pts: i64) -> i64 {
         let tb = self.time_base;
-        let us = pts
-            .saturating_mul(i64::from(tb.numerator()))
-            .saturating_mul(MICROS)
-            / i64::from(tb.denominator()).max(1);
-        us.saturating_mul(i64::from(SAMPLE_RATE)) / MICROS
+        // Rescale once, directly into 48 kHz samples. Rounding via microseconds first can
+        // shift a PCM packet by one whole sample (notably IMF audio resources at 48 kHz).
+        let value = i128::from(pts) * i128::from(tb.numerator()) * i128::from(SAMPLE_RATE)
+            / i128::from(tb.denominator().max(1));
+        value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
     fn push(&mut self, out: &ff::frame::Audio, first_pts: Option<i64>) {
@@ -202,9 +200,7 @@ impl AudioDecoder {
 /// How long the sound of a file lasts, in microseconds (`None` when the container does not say).
 /// An error when the file has no sound.
 pub fn probe_audio(path: &Path) -> Result<Option<i64>, DecodeError> {
-    crate::guard(path)?;
-    init();
-    let input = ff::format::input(path).map_err(|e| DecodeError::Open(e.to_string()))?;
+    let input = crate::open(path)?;
     let stream = input
         .streams()
         .best(MediaType::Audio)

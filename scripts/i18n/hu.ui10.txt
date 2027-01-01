@@ -1,0 +1,19 @@
+Optimised Media|Optimalizált média
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|A médiakészlet videófájljainak kisebb másolatai gyorsan dekódolhatók, így az idősáv és a lejátszó akadásmentes marad. Az adatkönyvtárban tárolódnak, és minden projekt közösen használja őket; az exportálás az eredetiket használja, hacsak a Leadás oldal másként nem rendelkezik.
+Use optimised media|Optimalizált média használata
+The viewer plays the copies when there are any|A lejátszó a másolatokat játssza le, ha vannak
+The media pool has no video files.|A médiakészletben nincsenek videófájlok.
+Optimising... {}%|Optimalizálás... {}%
+Waiting|Várakozik
+Optimised|Optimalizált
+Read as it is|Eredeti olvasása
+Not optimised|Nincs optimalizálva
+Optimise All|Összes optimalizálása
+Makes a copy of every video in the media pool|Másolatot készít a médiakészlet minden videójáról
+Cancel|Mégse
+Stops making copies; the ones already made are kept|Leállítja a másolatok készítését; az elkészültek megmaradnak
+Delete Copies|Másolatok törlése
+Deletes the copies of this project's video files|Törli a projekt videófájljainak másolatait
+Delete All|Összes törlése
+Deletes every optimised copy, for every project|Törli minden projekt összes optimalizált másolatát
+Kept in {}|Tárolási hely: {}

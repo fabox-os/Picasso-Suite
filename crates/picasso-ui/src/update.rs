@@ -22,6 +22,14 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use egui::Context;
+#[path = "update_appimage.rs"]
+mod appimage;
+#[path = "update_archive.rs"]
+mod archive;
+#[path = "update_linux.rs"]
+mod linux;
+use sha2::{Digest, Sha256};
+use std::io::Read;
 
 /// The GitHub repository the releases come from.
 const REPO: &str = "fabox-os/Picasso-Suite";
@@ -31,6 +39,7 @@ pub(crate) const RELEASES_PAGE: &str = "https://github.com/fabox-os/Picasso-Suit
 const DOWNLOAD_PREFIX: &str = "https://github.com/fabox-os/Picasso-Suite/releases/download/";
 /// The longest release notes shown in the window.
 const MAX_NOTES: usize = 6000;
+const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// What to do with a package saved to Downloads for a copy that was not installed (see
 /// [`Install::Downloads`]).
 #[cfg(windows)]
@@ -157,11 +166,7 @@ fn downloads_dir() -> PathBuf {
     match home {
         Some(home) => {
             let downloads = home.join("Downloads");
-            if downloads.is_dir() {
-                downloads
-            } else {
-                home
-            }
+            if downloads.is_dir() { downloads } else { home }
         }
         None => std::env::temp_dir(),
     }
@@ -181,6 +186,8 @@ pub(crate) struct Release {
     pub notes: String,
     /// The package for this kind of install: its file name and download address.
     pub package: Option<(String, String)>,
+    pub package_size: Option<u64>,
+    pub package_sha256: Option<String>,
 }
 
 /// This build's version: the release tag it was built from when the build says so
@@ -219,12 +226,18 @@ pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
 
 /// Reads GitHub's answer about the latest release; the package is the one for `install`.
 fn parse_release(json: &str, install: &Install) -> Result<Release, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
     let tag = v["tag_name"]
         .as_str()
         .ok_or("GitHub did not name a release")?
         .to_string();
+    if v["draft"].as_bool() == Some(true)
+        || v["prerelease"].as_bool() == Some(true)
+        || !safe_release_tag(&tag)
+    {
+        return Err("Invalid or non-stable release metadata".into());
+    }
     let mut notes = v["body"].as_str().unwrap_or("").replace("\r\n", "\n");
     if notes.len() > MAX_NOTES {
         let mut cut = MAX_NOTES;
@@ -234,23 +247,111 @@ fn parse_release(json: &str, install: &Install) -> Result<Release, String> {
         notes.truncate(cut);
         notes.push_str("\n...");
     }
-    let package = v["assets"].as_array().and_then(|assets| {
-        assets.iter().find_map(|a| {
-            let name = a["name"].as_str()?;
-            // The name is put in a path: only a plain file name is taken.
-            if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) || name.starts_with('.') {
-                return None;
-            }
-            let url = a["browser_download_url"].as_str()?;
-            (install.wants(name) && url.starts_with(DOWNLOAD_PREFIX))
-                .then(|| (name.to_string(), url.to_string()))
+    let asset = v["assets"].as_array().and_then(|assets| {
+        assets.iter().find(|a| {
+            let (Some(name), Some(url)) = (a["name"].as_str(), a["browser_download_url"].as_str())
+            else {
+                return false;
+            };
+            let base = format!("picasso-suite-{}", tag.trim_start_matches(['v', 'V']));
+            safe_package_name(name)
+                && (name.starts_with(&format!("{base}-")) || name == format!("{base}.flatpak"))
+                && install.wants(name)
+                && url == format!("{DOWNLOAD_PREFIX}{tag}/{name}")
         })
     });
+    let (package, package_size, package_sha256) = if let Some(a) = asset {
+        let name = a["name"].as_str().ok_or("Missing package name")?;
+        let url = a["browser_download_url"]
+            .as_str()
+            .ok_or("Missing package address")?;
+        let size = match a.get("size") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| *n > 0 && *n <= MAX_PACKAGE_BYTES)
+                    .ok_or("Invalid release package size")?,
+            ),
+        };
+        let sha = match a.get("digest") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => {
+                let digest = v
+                    .as_str()
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("Invalid release asset SHA-256 digest")?;
+                Some(digest.to_ascii_lowercase())
+            }
+        };
+        (Some((name.to_owned(), url.to_owned())), size, sha)
+    } else {
+        (None, None, None)
+    };
     Ok(Release {
         tag,
         notes,
         package,
+        package_size,
+        package_sha256,
     })
+}
+
+fn safe_release_tag(tag: &str) -> bool {
+    if tag.is_empty()
+        || tag.len() > 64
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return false;
+    }
+    let core = tag
+        .trim_start_matches(['v', 'V'])
+        .split_once('-')
+        .map_or(tag.trim_start_matches(['v', 'V']), |(a, _)| a);
+    let mut parts = core.split('.');
+    (0..3).all(|_| {
+        parts.next().is_some_and(|p| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u64>().is_ok()
+        })
+    }) && parts.next().is_none()
+}
+fn safe_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 240
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+/// The API digest protects download integrity, not a separately verified code signature.
+fn verify_release_asset(path: &Path, size: Option<u64>, sha: Option<&str>) -> Result<(), String> {
+    let metadata = appimage::regular(path)?;
+    if size.is_some_and(|s| s != metadata.len()) {
+        return Err("Downloaded package size does not match the release asset".into());
+    }
+    if let Some(expected) = sha {
+        let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        let mut buf = [0u8; 65536];
+        let mut bytes = 0u64;
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            if bytes > MAX_PACKAGE_BYTES {
+                return Err("Downloaded package exceeds 2 GiB".into());
+            }
+            hash.update(&buf[..n]);
+        }
+        if bytes != metadata.len() || format!("{:x}", hash.finalize()) != expected {
+            return Err("Downloaded package checksum does not match the release asset".into());
+        }
+    }
+    Ok(())
 }
 
 /// A program run with no console window popping up on Windows.
@@ -283,79 +384,143 @@ fn run(mut cmd: Command, what: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+fn system_program(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        root.join("System32").join(name)
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/bin").join(name)
+    }
+}
+fn system_curl() -> PathBuf {
+    system_program(if cfg!(windows) { "curl.exe" } else { "curl" })
+}
+fn require_online_integrity(install: &Install, release: &Release) -> Result<(), String> {
+    // Legacy metadata can still be saved by hand, but not silently installed over this app.
+    if !matches!(install, Install::Downloads(_))
+        && (release.package_size.is_none() || release.package_sha256.is_none())
+    {
+        return Err("The release does not provide both size and SHA-256 metadata. Download and verify it manually; automatic replacement was refused.".into());
+    }
+    Ok(())
+}
 /// Asks GitHub for the latest release.
 fn fetch_latest(install: &Install) -> Result<Release, String> {
-    let mut cmd = quiet("curl");
-    cmd.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20"])
-        .args(["-H", "Accept: application/vnd.github+json"])
-        .args(["-H", "User-Agent: picasso-suite-updater"])
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"));
+    let mut cmd = quiet(system_curl());
+    cmd.args([
+        "-q",
+        "-fsSL",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "20",
+        "--max-filesize",
+        "8388608",
+    ])
+    .args(["-H", "Accept: application/vnd.github+json"])
+    .args(["-H", "User-Agent: picasso-suite-updater"])
+    .arg(format!(
+        "https://api.github.com/repos/{REPO}/releases/latest"
+    ));
     let body = run(cmd, "Asking GitHub for the latest release")?;
     parse_release(&String::from_utf8_lossy(&body), install)
 }
 
 /// Downloads `url` (a file of this repository's releases) to `dest`.
 fn download(url: &str, dest: &Path) -> Result<(), String> {
-    if !url.starts_with(DOWNLOAD_PREFIX) {
+    let valid = url
+        .strip_prefix(DOWNLOAD_PREFIX)
+        .and_then(|tail| tail.split_once('/'))
+        .is_some_and(|(tag, name)| safe_release_tag(tag) && safe_package_name(name));
+    if !valid {
         return Err("the package is not on this project's release page".into());
     }
-    let mut cmd = quiet("curl");
-    cmd.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "900", "-o"])
-        .arg(dest)
-        .arg(url);
+    let mut cmd = quiet(system_curl());
+    cmd.args([
+        "-q",
+        "-fsSL",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "900",
+        "--max-filesize",
+        "2147483648",
+        "-o",
+    ])
+    .arg(dest)
+    .arg("--")
+    .arg(url);
     run(cmd, "Downloading the new version").map(|_| ())
 }
 
-/// An empty folder for this update's files.
-fn work_dir(tag: &str) -> Result<PathBuf, String> {
+/// A private, uniquely created folder for this update. Do not remove any other process's work.
+fn work_dir_at(root: &Path, tag: &str) -> Result<PathBuf, String> {
     let safe: String = tag
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(64)
         .collect();
-    // The package is installed (with pkexec, as root, for a .deb or .rpm) after it is downloaded here, so
-    // nobody else may be able to put another file in its place in between: the folder has a name
-    // nobody can guess and is made for this user alone, never a name another user could have made.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let temp = std::env::temp_dir();
-    let dir = temp.join(format!("picasso-suite-update-{safe}-{}-{nonce:x}", std::process::id()));
-    // What an earlier update left (a real folder; a link is not followed).
-    if let Ok(entries) = std::fs::read_dir(&temp) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink());
-            if is_dir && name.starts_with("picasso-suite-update-") && entry.path() != dir {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    }
+    let dir = root.join(format!(
+        ".picasso-suite-update-{safe}-{}-{nonce:x}",
+        std::process::id()
+    ));
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        // `create` (not `create_dir_all`) fails when the name exists, so a folder made by someone else is never used.
         std::fs::DirBuilder::new()
             .mode(0o700)
-            .recursive(true)
             .create(&dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
-
-/// The folder (at most two levels down) that holds `file`.
-fn folder_with(root: &Path, file: &str) -> Option<PathBuf> {
-    if root.join(file).exists() {
-        return Some(root.into());
+fn work_dir(tag: &str) -> Result<PathBuf, String> {
+    work_dir_at(&std::env::temp_dir(), tag)
+}
+fn work_dir_for_install(install: &Install, tag: &str) -> Result<PathBuf, String> {
+    match install {
+        // Stage on the target filesystem: atomic renames cannot cross mounts.
+        Install::WindowsZip(dir) => work_dir_at(dir, tag),
+        Install::MacApp(target) | Install::AppImage(target) => work_dir_at(
+            target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(".")),
+            tag,
+        ),
+        Install::Downloads(dir) => {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            work_dir_at(dir, tag)
+        }
+        // The Flatpak host can read the application's shared cache.
+        Install::Flatpak => {
+            let cache = std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+            work_dir_at(&cache, tag)
+        }
+        _ => work_dir(tag),
     }
-    let entries = std::fs::read_dir(root).ok()?;
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .find_map(|p| folder_with(&p, file))
 }
 
 /// What happened, for the window.
@@ -365,27 +530,55 @@ pub(crate) struct Installed {
     pub restart: bool,
 }
 
-/// Where package `file` is put before it is installed. Flatpak and the Linux packages are
-/// installed by programs outside this one, which must be able to read the file: inside a Flatpak
-/// the cache folder is shared with the host.
-fn package_path(install: &Install, file: &str, work: &Path) -> PathBuf {
-    match install {
-        Install::Flatpak => {
-            let cache = std::env::var_os("XDG_CACHE_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            let _ = std::fs::create_dir_all(&cache);
-            cache.join(file)
+/// Every package is copied/downloaded to a private per-update folder, never a predictable
+/// sibling of the installed executable or directly over a user's existing Downloads file.
+fn package_path(_install: &Install, file: &str, work: &Path) -> PathBuf {
+    work.join(file)
+}
+
+fn copy_package(source: &Path, target: &Path) -> Result<(), String> {
+    let expected = appimage::regular(source)?.len();
+    let mut input = std::fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        let count = std::io::copy(&mut input.by_ref().take(MAX_PACKAGE_BYTES + 1), &mut output)
+            .map_err(|e| e.to_string())?;
+        if count != expected {
+            return Err("Package changed while being copied".into());
         }
-        // Beside the AppImage, so it can be renamed over it (a rename cannot cross drives).
-        Install::AppImage(target) => target.with_file_name(format!(".{file}.download")),
-        // Saved to Downloads itself: the user keeps the package there.
-        Install::Downloads(dir) => {
-            let _ = std::fs::create_dir_all(dir);
-            dir.join(file)
-        }
-        _ => work.join(file),
+        output.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(output);
+        let _ = std::fs::remove_file(target);
     }
+    result
+}
+fn publish_download(package: &Path, target: &Path) -> Result<(), String> {
+    // Hard link is a no-clobber atomic publication on ordinary local filesystems. A removable
+    // filesystem may not support links: exclusive create/copy still never overwrites a file.
+    if std::fs::hard_link(package, target).is_ok() {
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err(format!(
+            "{} already exists; it was not overwritten",
+            target.display()
+        ));
+    }
+    copy_package(package, target)?;
+    if let Err(e) =
+        std::fs::metadata(package).and_then(|m| std::fs::set_permissions(target, m.permissions()))
+    {
+        let _ = std::fs::remove_file(target);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 /// Downloads `release`'s package and installs it over this copy.
@@ -394,20 +587,42 @@ fn download_and_install(
     release: &Release,
     step: &dyn Fn(&str),
 ) -> Result<Installed, String> {
+    require_online_integrity(install, release)?;
     let (file, url) = release
         .package
         .clone()
         .ok_or("this release has no package for this kind of install")?;
-    let work = work_dir(&release.tag)?;
+    let work = work_dir_for_install(install, &release.tag)?;
     let package = package_path(install, &file, &work);
     step(&format!("Downloading {file}..."));
     if let Err(e) = download(&url, &package) {
         // curl leaves what it had when the connection broke.
-        let _ = std::fs::remove_file(&package);
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(e);
+    }
+    step("Verifying download…");
+    if let Err(e) = verify_release_asset(
+        &package,
+        release.package_size,
+        release.package_sha256.as_deref(),
+    ) {
+        let _ = std::fs::remove_dir_all(&work);
         return Err(e);
     }
     step("Installing...");
-    install_package(install, &package, &work, &release.tag)
+    let result = install_package(install, &package, &work, &release.tag);
+    if result.is_err()
+        && matches!(
+            install,
+            Install::AppImage(_)
+                | Install::Downloads(_)
+                | Install::WindowsZip(_)
+                | Install::MacApp(_)
+        )
+    {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    result
 }
 
 /// `picasso-suite --update-from <package>`: installs a release package that is already on this
@@ -426,23 +641,31 @@ pub fn update_from_file(path: &Path) -> Result<String, String> {
         .and_then(|n| n.to_str())
         .ok_or("the package has no file name")?
         .to_string();
-    if !install.wants(&file) {
+    if !safe_package_name(&file) || !install.wants(&file) {
         return Err(format!(
             "{file} is not a package for this copy ({install:?})"
         ));
     }
-    let work = work_dir("from-file")?;
+    let work = work_dir_for_install(&install, "from-file")?;
     let package = package_path(&install, &file, &work);
-    // Copied to where a download would be, unless it is there already.
-    let same = matches!(
-        (path.canonicalize(), package.canonicalize()),
-        (Ok(a), Ok(b)) if a == b
-    );
-    if !same {
-        std::fs::copy(path, &package).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = copy_package(path, &package) {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(e);
     }
-    install_package(&install, &package, &work, &file)?;
-    Ok(format!("{file} is installed over this copy ({install:?})"))
+    verify_release_asset(&package, None, None)?;
+    let result = install_package(&install, &package, &work, &file);
+    if result.is_err()
+        && matches!(
+            install,
+            Install::AppImage(_)
+                | Install::Downloads(_)
+                | Install::WindowsZip(_)
+                | Install::MacApp(_)
+        )
+    {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    result.map(|done| done.message)
 }
 
 /// This build's version, and the commit it was built from when the build says so
@@ -466,11 +689,23 @@ fn install_package(
         Install::WindowsZip(dir) => install_windows(package, work, dir)?,
         Install::MacApp(app) => install_mac(package, work, app)?,
         Install::Flatpak => {
-            let mut cmd = quiet("flatpak-spawn");
-            cmd.args(["--host", "flatpak", "install", "--noninteractive", "-y", "--reinstall"]);
+            let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
+            linux::validate_flatpak(package, work, true, linux::installed_flatpak_branch(&info)?)?;
+            let mut cmd = quiet("/usr/bin/flatpak-spawn");
+            cmd.args([
+                "--host",
+                "/usr/bin/flatpak",
+                "install",
+                "--bundle",
+                "--app",
+                "--no-deps",
+                "--no-related",
+                "--noninteractive",
+                "-y",
+                "--reinstall",
+            ]);
             // A per-user install is replaced per-user; flatpak would otherwise install it for
             // the whole system, asking for a password, next to the old one.
-            let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
             let user = is_user_flatpak(&info);
             if user {
                 cmd.arg("--user");
@@ -478,8 +713,7 @@ fn install_package(
             cmd.arg(package);
             run(cmd, "Installing the Flatpak").map_err(|e| {
                 format!(
-                    "{e}\n\nInstall it from a terminal instead:\nflatpak install {}--reinstall {}",
-                    if user { "--user " } else { "" },
+                    "{e}\n\nThe validated bundle is preserved at {} for a manual update.",
                     package.display()
                 )
             })?;
@@ -498,8 +732,14 @@ fn install_package(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if name.ends_with(".AppImage") {
+                appimage::validate(package)?;
                 make_runnable(package).map_err(|e| format!("{}: {e}", package.display()))?;
+            } else if name.ends_with("-windows.zip") {
+                archive::unpack(package, &work.join("checked"), archive::Platform::Windows)?;
+            } else if name.ends_with(".zip") {
+                archive::unpack(package, &work.join("checked"), archive::Platform::Mac)?;
             }
+            publish_download(package, &dir.join(&name))?;
             Installed {
                 message: format!(
                     "Picasso Suite {tag} is saved as {name} in {}. {}",
@@ -511,125 +751,44 @@ fn install_package(
         }
         Install::Unmanaged => return Err("this copy cannot update itself".into()),
     };
-    if !matches!(install, Install::Flatpak | Install::Deb | Install::Rpm) {
-        let _ = std::fs::remove_dir_all(work);
-    }
+    let _ = std::fs::remove_dir_all(work);
     Ok(done)
 }
 
-/// Unpacks the Windows zip and puts its files in `dir`, renaming the files in use first.
+/// Extract only a validated flat Windows distribution and preserve previous files.
 fn install_windows(zip: &Path, work: &Path, dir: &Path) -> Result<Installed, String> {
-    let unpacked = work.join("unpacked");
-    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-    // Windows 10 and later carry bsdtar, which reads zip files. It is named by its full path: a
-    // GNU tar (from Git, say) earlier on the PATH cannot.
-    let tar = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("tar"));
-    let mut cmd = quiet(tar);
-    cmd.arg("-xf").arg(zip).arg("-C").arg(&unpacked);
-    run(cmd, "Unpacking the new version")?;
-    let source = folder_with(&unpacked, "picasso-suite.exe")
-        .ok_or("the new version's zip has no picasso-suite.exe")?;
-    let entries = std::fs::read_dir(&source).map_err(|e| e.to_string())?;
-    // What was done, so a failure half way can put the old version back: (new file, the old
-    // file renamed out of its way, if there was one).
-    let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let undo = |done: &[(PathBuf, Option<PathBuf>)]| {
-        for (to, old) in done.iter().rev() {
-            let _ = std::fs::remove_file(to);
-            if let Some(old) = old {
-                let _ = std::fs::rename(old, to);
-            }
-        }
-    };
-    for entry in entries.flatten() {
-        let from = entry.path();
-        if !from.is_file() {
-            continue;
-        }
-        let to = dir.join(entry.file_name());
-        let mut old = None;
-        if to.exists() {
-            let mut name = to.as_os_str().to_owned();
-            name.push(".old");
-            let renamed = PathBuf::from(name);
-            let _ = std::fs::remove_file(&renamed);
-            if let Err(e) = std::fs::rename(&to, &renamed) {
-                undo(&done);
-                return Err(format!(
-                    "{} cannot be replaced ({e}). If Picasso Suite is in Program Files, move its \
-                     folder somewhere you can write to, or update it by hand.",
-                    to.display()
-                ));
-            }
-            old = Some(renamed);
-        }
-        let copied = std::fs::copy(&from, &to);
-        done.push((to.clone(), old));
-        if let Err(e) = copied {
-            undo(&done);
-            return Err(format!(
-                "{}: {e}. The version you had is kept.",
-                to.display()
-            ));
-        }
-    }
-    Ok(Installed {
-        message: "The new version is installed. Restart Picasso Suite to use it.".into(),
-        restart: true,
-    })
+    let source = archive::unpack(zip, &work.join("unpacked"), archive::Platform::Windows)?;
+    archive::replace_windows(&source, dir)?;
+    Ok(Installed{message:"The new version is installed. Restart Picasso Suite to use it. Previous files are kept beside the application as .old backups.".into(),restart:true})
 }
-
-/// Unpacks the macOS zip and puts the new app where `app` is.
+/// Extract a constrained app bundle, validate its native code structure and on macOS
+/// verify its existing code signature. An ad hoc signature is integrity, not publisher identity.
 fn install_mac(zip: &Path, work: &Path, app: &Path) -> Result<Installed, String> {
-    let unpacked = work.join("unpacked");
-    let mut cmd = quiet("ditto");
-    cmd.args(["-x", "-k"]).arg(zip).arg(&unpacked);
-    run(cmd, "Unpacking the new version")?;
-    let new_app = std::fs::read_dir(&unpacked)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .ok_or("the new version's zip has no app")?;
-    let old = old_app_path(app);
-    let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(app, &old).map_err(|e| format!("{} cannot be replaced: {e}", app.display()))?;
-    let mut cmd = quiet("ditto");
-    cmd.arg(&new_app).arg(app);
-    if let Err(e) = run(cmd, "Copying the new app") {
-        // Put the old app back so the program still starts.
-        let _ = std::fs::remove_dir_all(app);
-        let _ = std::fs::rename(&old, app);
-        return Err(e);
+    let source = archive::unpack(zip, &work.join("unpacked"), archive::Platform::Mac)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = quiet("/usr/bin/codesign");
+        cmd.args(["--verify", "--deep", "--strict"]).arg(&source);
+        run(cmd, "Verifying the signed macOS app")?;
     }
+    let backup = archive::replace_mac(&source, app)?;
     Ok(Installed {
-        message: "The new version is installed. Restart Picasso Suite to use it.".into(),
+        message: format!(
+            "The new version is installed. Restart to use it. Previous app kept at {}.",
+            backup.display()
+        ),
         restart: true,
     })
 }
 
-fn old_app_path(app: &Path) -> PathBuf {
-    let mut old = app.as_os_str().to_owned();
-    old.push(".old");
-    PathBuf::from(old)
-}
-
-/// Makes the downloaded AppImage runnable and renames it over the old one. The running copy keeps
-/// reading the old file until it closes.
+/// Validate and atomically replace a native Type 2 AppImage, keeping the previous image.
 fn install_appimage(new: &Path, target: &Path, tag: &str) -> Result<Installed, String> {
-    let replaced = make_runnable(new).and_then(|()| std::fs::rename(new, target));
-    if let Err(e) = replaced {
-        let _ = std::fs::remove_file(new);
-        return Err(format!(
-            "{} cannot be replaced ({e}). Download the new AppImage from the release page instead.",
-            target.display()
-        ));
-    }
+    let backup = appimage::replace(new, target)?;
     Ok(Installed {
-        message: format!("Picasso Suite {tag} is installed. Restart Picasso Suite to use it."),
+        message: format!(
+            "Picasso Suite {tag} is installed. Restart to use it. Previous AppImage kept at {}.",
+            backup.display()
+        ),
         restart: true,
     })
 }
@@ -682,61 +841,48 @@ fn package_manager(install: &Install) -> (&'static str, &'static [&'static str])
 
 /// Installs a `.deb` or `.rpm` with the system's package manager, asking for the password
 /// (through `pkexec`) unless this program already runs as root.
-fn install_linux_package(install: &Install, package: &Path, tag: &str) -> Result<Installed, String> {
-    let manual = match install {
-        Install::Deb => format!("sudo apt install {}", package.display()),
-        _ => format!("sudo dnf install {}", package.display()),
-    };
+fn install_linux_package(
+    install: &Install,
+    package: &Path,
+    tag: &str,
+) -> Result<Installed, String> {
+    linux::validate_package(install, package)?;
     let (program, args) = package_manager(install);
+    let program = PathBuf::from("/usr/bin").join(program);
     let mut cmd = if running_as_root() {
-        quiet(program)
+        quiet(&program)
     } else {
-        let mut c = quiet("pkexec");
-        c.arg(program);
+        let mut c = quiet("/usr/bin/pkexec");
+        c.arg(&program);
         c
     };
-    cmd.args(args).arg(package);
-    run(cmd, "Installing the package")
-        .map_err(|e| format!("{e}\n\nInstall it from a terminal instead:\n{manual}"))?;
+    cmd.args(args).arg("--").arg(package);
+    run(cmd, "Installing the package").map_err(|e| {
+        format!(
+            "{e}\n\nThe validated package is preserved at {} for a manual update.",
+            package.display()
+        )
+    })?;
     Ok(Installed {
         message: format!("Picasso Suite {tag} is installed. Restart Picasso Suite to use it."),
         restart: true,
     })
 }
 
-/// Deletes what the last update left behind: `*.old` files beside the program on Windows, the old
-/// app on macOS. Run at start.
-pub(crate) fn clean_up() {
-    match Install::detect() {
-        Install::WindowsZip(dir) => clean_up_dir(&dir),
-        Install::MacApp(app) => {
-            let _ = std::fs::remove_dir_all(old_app_path(&app));
-        }
-        _ => {}
-    }
-}
-
-/// Deletes the `*.old` files an update left in `dir`.
-fn clean_up_dir(dir: &Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy().ends_with(".old") {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
-}
+/// Previous-version backups are intentionally retained. Startup must never delete arbitrary
+/// files ending in .old, or remove the user's only recovery copy after a failed launch.
+pub(crate) fn clean_up() {}
 
 /// Opens `url` in the web browser.
 pub(crate) fn open_in_browser(url: &str) {
     let mut cmd = if cfg!(windows) {
-        let mut c = quiet("rundll32");
+        let mut c = quiet(system_program("rundll32.exe"));
         c.arg("url.dll,FileProtocolHandler");
         c
     } else if cfg!(target_os = "macos") {
-        quiet("open")
+        quiet(system_program("open"))
     } else {
-        quiet("xdg-open")
+        quiet(system_program("xdg-open"))
     };
     let _ = cmd.arg(url).spawn();
 }
@@ -745,7 +891,7 @@ pub(crate) fn open_in_browser(url: &str) {
 fn relaunch(install: &Install) {
     match install {
         Install::MacApp(app) => {
-            let _ = quiet("open").arg("-n").arg(app).spawn();
+            let _ = quiet(system_program("open")).arg("-n").arg(app).spawn();
         }
         // The program itself runs from a folder the AppImage mounts, which goes away on exit.
         Install::AppImage(file) => {
@@ -871,9 +1017,11 @@ impl Updater {
                         ui.label(format!("You have {current}."));
                         if !release.notes.trim().is_empty() {
                             ui.add_space(4.0);
-                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                                ui.label(&release.notes);
-                            });
+                            egui::ScrollArea::vertical()
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    ui.label(&release.notes);
+                                });
                         }
                         ui.add_space(6.0);
                         if let Install::Downloads(dir) = &install {
@@ -911,7 +1059,10 @@ impl Updater {
                             ui.label(step);
                         });
                     }
-                    Phase::Done { message, restart: r } => {
+                    Phase::Done {
+                        message,
+                        restart: r,
+                    } => {
                         ui.label(message);
                         if *r {
                             ui.weak("Save your project first: restarting closes it.");
@@ -1015,8 +1166,14 @@ mod tests {
         // The Linux packages are this computer's kind of processor.
         let arch = std::env::consts::ARCH;
         let deb = if arch == "aarch64" { "arm64" } else { "amd64" };
-        assert_eq!(pick(Install::Deb), Some(format!("picasso-suite-0.2.0-hotfix-{deb}.deb")));
-        assert_eq!(pick(Install::Rpm), Some(format!("picasso-suite-0.2.0-hotfix-{arch}.rpm")));
+        assert_eq!(
+            pick(Install::Deb),
+            Some(format!("picasso-suite-0.2.0-hotfix-{deb}.deb"))
+        );
+        assert_eq!(
+            pick(Install::Rpm),
+            Some(format!("picasso-suite-0.2.0-hotfix-{arch}.rpm"))
+        );
         assert_eq!(
             pick(Install::AppImage(PathBuf::from("x"))),
             Some(format!("picasso-suite-0.2.0-hotfix-{arch}.AppImage"))
@@ -1068,7 +1225,10 @@ mod tests {
 
     #[test]
     fn each_package_goes_to_its_package_manager() {
-        assert_eq!(package_manager(&Install::Deb), ("apt-get", &["install", "-y"][..]));
+        assert_eq!(
+            package_manager(&Install::Deb),
+            ("apt-get", &["install", "-y"][..])
+        );
         // openSUSE (no dnf): the release's rpm is unsigned, which zypper refuses unless told.
         if !Path::new("/usr/bin/dnf").exists() {
             let (program, args) = package_manager(&Install::Rpm);
@@ -1107,30 +1267,27 @@ mod tests {
 mod windows_install_tests {
     use super::*;
 
-    /// Downloads the real latest Windows zip and installs it over a fake older copy in a temporary
-    /// folder (run with `--ignored`; needs the network).
+    /// Optional actual native release archive, supplied explicitly. Never contacts GitHub,
+    /// modifies a real installation, or uses a fake text file as a PE executable.
     #[test]
-    #[ignore]
+    #[ignore = "requires explicit local native Windows release ZIP (PICASSO_TEST_WINDOWS_ZIP)"]
     fn the_windows_zip_installs_over_an_older_copy() {
-        let dir = std::env::temp_dir().join("picasso-update-install-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(std::fs::create_dir_all(&dir).is_ok());
-        for (name, text) in [("picasso-suite.exe", "old"), ("ffmpeg.exe", "old"), ("README.md", "old")] {
-            assert!(std::fs::write(dir.join(name), text).is_ok());
-        }
-        let install = Install::WindowsZip(dir.clone());
-        let release = fetch_latest(&install);
-        assert!(release.is_ok(), "{release:?}");
-        let Ok(release) = release else { return };
-        let done = download_and_install(&install, &release, &|_| {});
-        assert!(done.as_ref().is_ok_and(|d| d.restart), "{:?}", done.err());
-        let size = |name: &str| std::fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0);
-        assert!(size("picasso-suite.exe") > 1_000_000);
-        assert!(size("ffmpeg.exe") > 1_000_000);
-        assert_eq!(std::fs::read_to_string(dir.join("picasso-suite.exe.old")).ok().as_deref(), Some("old"));
-        clean_up_dir(&dir);
-        assert!(!dir.join("picasso-suite.exe.old").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        let package = PathBuf::from(
+            std::env::var_os("PICASSO_TEST_WINDOWS_ZIP").expect("local Windows release ZIP"),
+        );
+        let dir = work_dir("windows-native-updater-test").unwrap();
+        let old = archive::unpack(&package, &dir.join("old"), archive::Platform::Windows).unwrap();
+        std::fs::write(old.join("README.md"), b"old copy").unwrap();
+        let work = work_dir_at(&old, "replacement").unwrap();
+        let done = install_windows(&package, &work, &old).unwrap();
+        assert!(done.restart);
+        assert_eq!(
+            std::fs::read(old.join("README.md.old")).unwrap(),
+            b"old copy"
+        );
+        assert_ne!(std::fs::read(old.join("README.md")).unwrap(), b"old copy");
+        assert!(old.join("picasso-suite.exe.old").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -1142,14 +1299,82 @@ mod hardening_tests {
     fn each_update_gets_a_folder_of_its_own_that_nobody_else_made() {
         let one = work_dir("v9.9.9").unwrap();
         let two = work_dir("v9.9.9").unwrap();
-        assert_ne!(one, two, "a name nobody can guess, never one that was there before");
+        assert_ne!(
+            one, two,
+            "a name nobody can guess, never one that was there before"
+        );
+        assert!(one.is_dir(), "another active update was not deleted");
         assert!(two.is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&two).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(&two).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
+        let _ = std::fs::remove_dir_all(&one);
         let _ = std::fs::remove_dir_all(&two);
+    }
+
+    #[test]
+    fn exact_release_asset_identity_and_digest_required_for_automatic_install() {
+        let install = Install::WindowsZip(PathBuf::from("x"));
+        let reply = serde_json::json!({"tag_name":"v9.9.9","assets":[{"name":"picasso-suite-9.9.9-windows.zip","browser_download_url":format!("{DOWNLOAD_PREFIX}v9.9.9/picasso-suite-9.9.9-windows.zip")}]});
+        let r = parse_release(&reply.to_string(), &install).unwrap();
+        assert!(require_online_integrity(&install, &r).is_err());
+        let name = "picasso-suite-9.9.9-windows.zip";
+        for url in [
+            format!("{DOWNLOAD_PREFIX}v9.9.8/{name}"),
+            format!("{DOWNLOAD_PREFIX}v9.9.9/../{name}"),
+            format!("{DOWNLOAD_PREFIX}v9.9.9/%2e%2e/{name}"),
+        ] {
+            let reply = serde_json::json!({"tag_name":"v9.9.9","assets":[{"name":name,"browser_download_url":url}]});
+            assert!(
+                parse_release(&reply.to_string(), &install)
+                    .unwrap()
+                    .package
+                    .is_none()
+            );
+        }
+        let reply = serde_json::json!({"tag_name":"v9.9.9","prerelease":true});
+        assert!(parse_release(&reply.to_string(), &install).is_err());
+    }
+    #[test]
+    fn published_asset_size_and_sha256_are_verified_and_bad_metadata_is_rejected() {
+        let dir = work_dir("asset-integrity-test").unwrap();
+        let package = dir.join("package");
+        std::fs::write(&package, b"abc").unwrap();
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_release_asset(&package, Some(3), Some(digest)).is_ok());
+        assert!(verify_release_asset(&package, Some(4), Some(digest)).is_err());
+        assert!(verify_release_asset(&package, Some(3), Some(&"0".repeat(64))).is_err());
+        let reply = serde_json::json!({"tag_name":"v9.9.9","assets":[{
+            "name":"picasso-suite-9.9.9-windows.zip","browser_download_url":format!("{DOWNLOAD_PREFIX}v9.9.9/picasso-suite-9.9.9-windows.zip"),
+            "size":3,"digest":format!("sha256:{digest}")
+        }]});
+        let install = Install::WindowsZip(PathBuf::from("x"));
+        let r = parse_release(&reply.to_string(), &install).unwrap();
+        assert_eq!(r.package_size, Some(3));
+        assert_eq!(r.package_sha256.as_deref(), Some(digest));
+        let mut bad = reply.clone();
+        bad["assets"][0]["digest"] = serde_json::json!("sha256:wrong");
+        assert!(parse_release(&bad.to_string(), &install).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn private_staging_and_download_publication_do_not_clobber_existing_files() {
+        let dir = work_dir("download-publication-test").unwrap();
+        let package = dir.join("new.zip");
+        let target = dir.join("original.zip");
+        std::fs::write(&package, b"new").unwrap();
+        std::fs::write(&target, b"keep").unwrap();
+        assert!(publish_download(&package, &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let target2 = dir.join("published.zip");
+        publish_download(&package, &target2).unwrap();
+        assert_eq!(std::fs::read(&target2).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1157,7 +1382,8 @@ mod hardening_tests {
         let json = r#"{"tag_name":"v9.9.9","body":"","assets":[
             {"name":"../../picasso-suite-windows.zip","browser_download_url":"https://github.com/fabox-os/Picasso-Suite/releases/download/v9.9.9/evil.zip"},
             {"name":".picasso-suite-windows.zip","browser_download_url":"https://github.com/fabox-os/Picasso-Suite/releases/download/v9.9.9/h.zip"}]}"#;
-        let release = parse_release(json, &Install::WindowsZip(PathBuf::from("."))).unwrap_or_else(|_| panic!("parsed"));
+        let release = parse_release(json, &Install::WindowsZip(PathBuf::from(".")))
+            .unwrap_or_else(|_| panic!("parsed"));
         assert!(release.package.is_none(), "{:?}", release.package);
     }
 }

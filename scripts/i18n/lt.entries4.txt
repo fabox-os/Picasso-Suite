@@ -1,0 +1,25 @@
+Edit Media Metadata...|Keisti medijos metaduomenis...
+Cut at Nearest Beat|Kirpti artimiausiam taktui
+Cut Selected Clips on Beats|Kirpti klipus pagal taktus
+Beat and Custom Looks...|Taktai ir savi stiliai...
+Corner Pin (Free)|Laisvi kampai
+Warper (3×3)|Deformacija (3×3)
+Production Effects|Gamybos efektai
+Drop Shadow|Metamas šešėlis
+Stop Motion|Stop kadro animacija
+Night Vision|Naktinis matymas
+Camera Overlays|Kameros perdangos
+Night Vision Overlay|Naktinio matymo perdanga
+Binoculars Overlay|Žiūronų perdanga
+CCTV Overlay|CCTV perdanga
+DSLR Overlay|DSLR perdanga
+Video Camera Overlay|Vaizdo kameros perdanga
+Video Call Overlay|Vaizdo skambučio perdanga
+Drone Overlay|Drono perdanga
+Motion Smoothing|Judesio glodinimas
+Audio Spectrum Bars|Garso spektro stulpeliai
+Audio Waveform Line|Garso bangos linija
+Particles|Dalelės
+Bus Format...|Magistralės forma...
+AI Editing / MCP Setup...|DI montažas / MCP sąranka...
+IMF Package (HD SDR)...|IMF paketas (HD SDR)...

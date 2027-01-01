@@ -1,0 +1,25 @@
+Edit Media Metadata...|Muokkaa median metatietoja...
+Cut at Nearest Beat|Leikkaa lähimpään iskuun
+Cut Selected Clips on Beats|Leikkaa valitut leikkeet iskuille
+Beat and Custom Looks...|Iskut ja omat ulkoasut...
+Corner Pin (Free)|Vapaat kulmat
+Warper (3×3)|Vääristys (3×3)
+Production Effects|Tuotantotehosteet
+Drop Shadow|Heittovarjo
+Stop Motion|Pysäytysanimaatio
+Night Vision|Pimeänäkö
+Camera Overlays|Kamerapeitteet
+Night Vision Overlay|Pimeänäköpeite
+Binoculars Overlay|Kiikaripeite
+CCTV Overlay|CCTV-peite
+DSLR Overlay|DSLR-peite
+Video Camera Overlay|Videokamerapeite
+Video Call Overlay|Videopuhelupeite
+Drone Overlay|Droonipeite
+Motion Smoothing|Liikkeen tasoitus
+Audio Spectrum Bars|Äänispektripalkit
+Audio Waveform Line|Ääniaaltoviiva
+Particles|Hiukkaset
+Bus Format...|Väylän muoto...
+AI Editing / MCP Setup...|AI-editointi / MCP-asetus...
+IMF Package (HD SDR)...|IMF-paketti (HD SDR)...

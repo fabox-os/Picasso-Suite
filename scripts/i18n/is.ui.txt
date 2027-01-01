@@ -207,7 +207,7 @@ Snap to clips, markers and the playhead|Smella á klipp, merki, haus
 Soft Clip|Soft Clip
 Tape|Spóla
 Trim|Snyrting
-View|Skoða
+View|Sýn
 Full|Fullt
 Clip|Klipp
 Keyframes|Lykilrammar

@@ -1,0 +1,1 @@
+Picasso uses Sonora AGC2 and its dependencies (Sonora Common Audio, FFT and SIMD), version 0.2.0, for offline voice activity detection based on the WebRTC recurrent neural network. All are BSD-3-Clause licensed. The upstream project and sources are at https://github.com/dignifiedquire/sonora.

@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Penyuntingan AI / MCP
+Connect an MCP-compatible AI client|Hubungkan klien AI yang mendukung MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Penyuntingan cloud memakai kunci API dan model di klien MCP Anda. Jembatan Picasso tidak perlu kredensial atau port jaringan.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Subtitel cloud memakai layanan opsional terpisah di Buat Subtitel dari Audio. Model lokal bersifat opsional dan tidak disertakan.
+1. Dedicated project workspace|1. Folder kerja proyek
+Choose workspace…|Pilih folder…
+Not selected|Belum dipilih
+Copy your saved project and media into this folder to scope the client's access.|Salin proyek tersimpan dan media ke folder ini untuk membatasi akses klien.
+2. Picasso bridge executable|2. Program jembatan Picasso
+Choose executable…|Pilih program…
+Select an installed bridge|Pilih jembatan terpasang
+3. Client connection|3. Koneksi klien
+Copy MCP configuration|Salin konfigurasi MCP
+Show configuration|Lihat konfigurasi
+4. Open an AI-edited snapshot|4. Buka salinan hasil suntingan AI
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Klien menyunting proyek terpisah. Buka sendiri salinannya; proyek Anda tidak pernah berubah otomatis.
+Save the current project first.|Simpan proyek dahulu.
+Open saved snapshot…|Buka salinan tersimpan…
+5. Review and apply to this project|5. Tinjau dan terapkan ke proyek ini
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Ekspor salinan dasar. Minta klien membuat permintaan suntingan (.picasso-edit.json), tinjau, lalu terapkan sebagai satu langkah Urungkan.
+Export review base…|Ekspor dasar…
+Review edit request…|Tinjau permintaan…
+Color Keyframes|Keyframe warna
+Parameter|Parameter
+Value|Nilai
+Exposure (stops)|Eksposur (stop)
+Linear|Linear
+Smooth|Halus
+◆ Update key|◆ Perbarui kunci
+◇ Add key|◇ Tambah kunci
+← Previous|← Sebelumnya
+Next →|Berikutnya →
+Frame {} / {}|Frame {} / {}
+{} key(s) · click graph to scrub|{} kunci · klik grafik untuk menggeser
+Audio output buses|Bus keluaran audio
+Stereo submixes → Main|Submix stereo → Utama
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Setiap trek punya satu keluaran. Level, keseimbangan, bisu, dan insert bus berlaku saat pemutaran dan ekspor. Keluaran fisik tetap perangkat stereo terpilih.
+Buses|Bus
++ Add bus|+ Tambah bus
+Name|Nama
+Output|Keluaran
+Main|Utama
+Balance|Keseimbangan
+Mute bus|Bisukan bus
+Bus equalizer|Ekualiser bus
+Bus dynamics|Dinamika bus
+Bus inserts ({})|Insert bus ({})
+Add sound effect|Tambah efek
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Insert memproses seluruh bus sebelum level dan keseimbangan. Terapkan untuk mendengar dan menyimpan. Klip gabungan 1× mempertahankan insertnya. Bounce dulu klip yang dipercepat atau dibalik.
+Apply|Terapkan
+Remove bus|Hapus bus
+Track outputs|Keluaran trek
+{} track(s) → {}|{} trek → {}
+Ring out after last clip (extend timeline)|Biarkan ekor bunyi setelah klip terakhir
+Up|Naik
+Down|Turun
+Drive|Drive
+Ceiling|Batas
+Search for a menu command|Cari perintah menu
+Matching menu commands|Perintah ditemukan
+No commands match your search|Tidak ada perintah cocok
+Source Tape|Pita sumber
+Pool order · picture and audio|Urutan media · gambar dan suara
+Play tape|Putar
+Previous clip|Klip sebelumnya
+Next clip|Klip berikutnya
+In|Awal
+Out|Akhir
+Clear|Hapus
+Full source|Seluruh klip
+Shot Match - Reference Still|Cocokkan shot - Gambar acuan
+Match a shot to a gallery reference|Cocokkan shot dengan gambar galeri
+Robust dark/light and median channel matching, applied in a new editable node.|Menyamakan bayangan, sorotan, dan median per kanal di node baru.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Pilih gambar dengan cahaya dan bingkai serupa; ini bukan kalibrasi kartu warna.
+Reference still|Gambar acuan
+Grab current frame as reference|Pakai frame saat ini
+Match strength|Kekuatan
+Add match node|Tambah node
+Color Warper - Hue / Saturation|Pembengkok warna - Rona / Saturasi
+HUE / SATURATION MESH|JARING RONA / SATURASI
+Move a point to change nearby colours; the centre stays neutral.|Geser titik untuk mengubah warna di dekatnya; pusat tetap netral.
+Preserve luminance|Jaga luminansi
+Hue (degrees)|Rona (derajat)
+Saturation|Saturasi
+Reset selected|Atur ulang titik
+Double-click any point to restore its original colour.|Klik ganda titik untuk mengembalikan warnanya.
+BRANCHED COMPOSITION|KOMPOSISI BERCABANG
+SERIAL COMPOSITION|KOMPOSISI SERI
++ Add tool…|+ Alat…
+Edit merge…|Edit gabungan…
++ Split / Merge|+ Pisah / Gabung
+{} effect(s) · select a node to edit|{} efek · pilih node untuk disunting
+Clip Blur Effects|Buram pada klip
+Clip-level native effects. Order and composition routing are available in Spectra.|Efek bawaan klip. Urutan dan rute diatur di Spectra.
+Add effect|Tambahkan
+Open Spectra|Buka Spectra
+Enable effect|Aktifkan efek
+Remove this effect|Hapus efek
+Optional local speech recognition|Ucapan lokal (opsional)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Kunci pada {} dtk · ◇ tambah / ◆ hapus di playhead; di antaranya linear.
+Selected: {}° / {}%|Titik: {}° / {}%
+Primaries|Primer

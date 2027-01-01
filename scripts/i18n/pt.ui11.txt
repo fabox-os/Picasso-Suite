@@ -1,0 +1,20 @@
+Create Subtitles from Audio|Criar legendas do áudio
+Creates a new subtitle track from audio. Everything runs on this computer; your audio is not sent anywhere.|Cria uma faixa de legendas a partir do áudio. Tudo corre neste computador; o áudio não é enviado para fora.
+Audio source|Fonte de áudio
+Timeline mix (up to 2 hours)|Mistura da timeline (até 2 h)
+Only marked In/Out range|Só o intervalo In/Out
+Choose local model folder…|Escolher pasta do modelo…
+Use bundled model catalog|Usar catálogo de modelos
+Local Parakeet TDT int8: automatic language and real token timing. No downloads.|Parakeet TDT int8 local: idioma automático e tempos reais dos tokens. Sem transferências.
+Local Faster-Whisper CTranslate2: CPU int8 and model attention-aligned word timestamps. No downloads.|Faster-Whisper CTranslate2 local: CPU int8 e tempos por palavra alinhados pelo modelo. Sem transferências.
+Choose Python…|Escolher Python…
+Use default|Predefinido
+Check runtime|Testar runtime
+Runtime available|Runtime disponível
+Checking…|A verificar…
+Words in subtitle|Palavras/legenda
+Uses model-aligned word timings; cue boundaries follow the first and last word.|Usa tempos alinhados pelo modelo; os limites seguem a primeira e última palavra.
+Uses model-supplied token timing; cue boundaries follow the first and last word.|Usa tempos dos tokens do modelo; os limites seguem a primeira e última palavra.
+Create Subtitles|Criar legendas
+8-bit PNG|PNG 8 bits
+16-bit PNG (native stills)|PNG 16 bits (nativo)

@@ -1,0 +1,10 @@
+Shortcut preset|Kiirklahvide mall
+Custom shortcuts|Kohandatud kiirklahvid
+Picasso default|Picasso vaikimisi
+Resolve-style essentials|Resolve'i põhitööriistad
+Beginner-safe|Algajale turvaline
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete jätab vahe; Shift+Delete sulgeb selle.
+Apply preset and replace current shortcuts?|Rakenda mall ja asenda praegused kiirklahvid?
+Apply preset|Rakenda mall
+Current page|Praegune leht
+Open workspace|Ava tööruum

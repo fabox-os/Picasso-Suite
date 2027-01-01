@@ -388,3 +388,37 @@ fx
 i
 px
 x
+Shortcut preset
+Custom shortcuts
+Picasso default
+Resolve-style essentials
+Beginner-safe
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.
+Apply preset and replace current shortcuts?
+Apply preset
+Current page
+Open workspace
+Create or open a project and choose its frame rate and canvas size.
+Import clips, make bins and review their metadata before editing.
+Use Media Management for optimised copies or relink missing files.
+Import a still image, select it in an album and compare its original and edited preview.
+Adjust crop, rotation and color without changing the source file.
+Export the selected photo as PNG; Undo restores the previous adjustment.
+Switch to Source Tape to browse the current bin as one picture-preview strip.
+Use Append to add footage at the end, or Smart Insert to insert at the nearest edit point.
+Choose Blade Edit Mode and click inside a clip to split at that frame. Return to Selection Mode with A.
+Drag media into the timeline; use In/Out to mark its playback range.
+Use B for Blade, A for Selection and T for Trim. Undo an edit with Ctrl+Z (default).
+Select an adjacent edit to audition and apply a precise roll in Trim Editor.
+Select a picture clip and open Spectra to see the ordered effect stages.
+Add or rearrange tools; enable/bypass to compare actual output.
+Use motion tracking or Corner Pin to position overlays; native third-party effects require explicit approval.
+Choose a timeline clip and add a serial color node.
+Set exposure and balance with the wheels or primary bars; consult scopes.
+Grab a still for split/wipe compare, or use Lightbox to browse graded shots.
+Select the recording device; assign mono inputs or a stereo pair to each armed track.
+Set tracks' levels, pan and bus routing, and observe live meters.
+Analyse beats, add markers or use ADR cues and effect automation where the project calls for them.
+Select a range, codec and export destination; add a render job and verify the actual output.
+Exchange editable timelines with AAF, XML or OTIO within their documented capabilities.
+Save a project snapshot before AI-assisted editing through Help > AI Editing / MCP Setup.

@@ -1,0 +1,25 @@
+Edit Media Metadata...|Uredi metapodatke medija...
+Cut at Nearest Beat|Reži na najbližem taktu
+Cut Selected Clips on Beats|Reži odabrane isječke na takt
+Beat and Custom Looks...|Takt i vlastiti izgledi...
+Corner Pin (Free)|Slobodni kutovi
+Warper (3×3)|Deformacija (3×3)
+Production Effects|Produkcijski efekti
+Drop Shadow|Bačena sjena
+Stop Motion|Stop animacija
+Night Vision|Noćni vid
+Camera Overlays|Slojevi kamere
+Night Vision Overlay|Sloj noćnog vida
+Binoculars Overlay|Sloj dalekozora
+CCTV Overlay|CCTV sloj
+DSLR Overlay|DSLR sloj
+Video Camera Overlay|Sloj videokamere
+Video Call Overlay|Sloj videopoziva
+Drone Overlay|Sloj drona
+Motion Smoothing|Zaglađivanje pokreta
+Audio Spectrum Bars|Trake zvučnog spektra
+Audio Waveform Line|Linija zvučnog vala
+Particles|Čestice
+Bus Format...|Format sabirnice...
+AI Editing / MCP Setup...|AI montaža / MCP postavke...
+IMF Package (HD SDR)...|IMF paket (HD SDR)...

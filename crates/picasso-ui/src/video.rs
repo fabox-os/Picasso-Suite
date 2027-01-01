@@ -117,6 +117,8 @@ mod native {
     /// Decodes the videos of one project, one worker thread per file, on demand.
     pub(super) struct VideoPool {
         shared: Arc<Shared>,
+        // Separate, lazily opened audio decode cache, with the media path identity it belongs to.
+        audio_visualizer: Mutex<Option<(u64, picasso_audio::AudioPool)>>,
     }
 
     impl VideoPool {
@@ -132,6 +134,7 @@ mod native {
 
         fn with(ctx: egui::Context, keep: usize, one_shot: bool) -> Self {
             Self {
+                audio_visualizer: Mutex::new(None),
                 shared: Arc::new(Shared {
                     state: Mutex::default(),
                     changed: Condvar::new(),
@@ -278,6 +281,61 @@ mod native {
                     .map(|(s, _)| s)
                     .unwrap_or_else(|e| e.into_inner().0);
             }
+        }
+
+        fn audio_window(&self,project:&picasso_core::Project,frame:u64,wait:bool)->picasso_render::AudioWindow {
+            use picasso_render::{AudioWindow,AUDIO_VISUALIZER_SAMPLES};
+            use picasso_audio::SampleSource;
+            // Do not infer fake frequencies for a media file without sound; use exactly the
+            // same plan and decoder as normal timeline audio. This pre-track-FX mix has no
+            // stateful delay/reverb history, so seeking and export are deterministic.
+            let mut plan=picasso_audio::plan(project);
+            for track in &mut plan.tracks {*track=Default::default();}
+            let from=picasso_audio::frames_to_samples(project,frame);
+            let mut samples=vec![0.0;AUDIO_VISUALIZER_SAMPLES*2];
+            if !plan.clips.iter().any(|clip|clip.gain>0.0 && clip.start<from.saturating_add(AUDIO_VISUALIZER_SAMPLES as u64) && clip.start.saturating_add(clip.len)>from) {
+                return AudioWindow::Ready(samples);
+            }
+            use std::hash::{Hash,Hasher};
+            let mut hash=std::collections::hash_map::DefaultHasher::new();
+            for item in &project.media {
+                item.id.0.hash(&mut hash);
+                match &item.source {
+                    picasso_core::MediaSource::Audio{path}|picasso_core::MediaSource::Video{path}=>path.hash(&mut hash),
+                    _=>{}
+                }
+            }
+            let signature=hash.finish();
+            let mut state=self.audio_visualizer.lock().unwrap_or_else(|e|e.into_inner());
+            if !state.as_ref().is_some_and(|(key,_)|*key==signature) {
+                let shared=Arc::downgrade(&self.shared);
+                *state=Some((signature,picasso_audio::AudioPool::new(move||{
+                    if let Some(shared)=shared.upgrade(){shared.announce();}
+                })));
+            }
+            let Some((_,pool))=state.as_ref() else {return AudioWindow::Unavailable("audio decoder unavailable".into());};
+            if wait {
+                // read_visualizer follows the existing decoder's explicit absent-audio state,
+                // but returns false if requested samples are not available.
+                struct Exact<'a>(&'a picasso_audio::AudioPool);
+                impl SampleSource for Exact<'_> {
+                    fn add_samples(&self,media:MediaId,path:&str,source_sample:u64,gain:f32,out:&mut[f32])->bool{
+                        self.0.read_visualizer(media,path,source_sample,gain,out)
+                    }
+                }
+                if !picasso_audio::mix_block(&plan,&Exact(pool),from,&mut samples){
+                    return AudioWindow::Unavailable("audio visualization could not decode the requested window".into());
+                }
+            } else {
+                pool.prefetch(&plan,from,1);
+                if !picasso_audio::mix_block(&plan,pool,from,&mut samples) {
+                    return AudioWindow::Pending;
+                }
+            }
+            if plan.clips.iter().any(|clip|clip.start<from.saturating_add(AUDIO_VISUALIZER_SAMPLES as u64) && clip.start.saturating_add(clip.len)>from && pool.visualizer_failed(clip.media)) {
+                return AudioWindow::Unavailable("audio visualization could not decode a sounding media item".into());
+            }
+            AudioWindow::Ready(samples)
         }
 
         fn generation(&self) -> u64 {
@@ -523,6 +581,52 @@ mod native {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn native_audio_visualizer_uses_decoded_tone_and_exports_same_pixels() {
+            use picasso_core::{Command,Effect,EffectKind,MediaSource,Outcome,Project,TrackKind};
+            use picasso_audio::{WavFormat,wav_header,encode_wav};
+            let path=std::env::temp_dir().join(format!("picasso-viz-{}-{}.wav",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            let frames=96_000u64;
+            let tone=(0..frames).flat_map(|i|{
+                let frequency=if i<48_000{400.0}else{4000.0};
+                let value=0.6*(std::f32::consts::TAU*frequency*i as f32/48_000.0).sin();
+                [value,value]
+            }).collect::<Vec<_>>();
+            let mut wav=wav_header(WavFormat::Pcm16,48_000,frames).unwrap();
+            encode_wav(WavFormat::Pcm16,&tone,&mut wav);
+            std::fs::write(&path,wav).unwrap();
+            let mut p=Project::new("Actual audio visualization");
+            p.width=160;p.height=90;
+            let v=p.tracks.iter().find(|t|t.kind==TrackKind::Video).unwrap().id;
+            let Outcome::Track(a)=(Command::AddTrack{kind:TrackKind::Audio}).apply(&mut p).unwrap() else {panic!()};
+            let Outcome::Media(card)=(Command::AddMedia{name:"Card".into(),source:MediaSource::Solid{rgb:[25,30,35]},length:None,default_duration:48}).apply(&mut p).unwrap() else {panic!()};
+            let Outcome::Media(sound)=(Command::AddMedia{name:"Test tone".into(),source:MediaSource::Audio{path:path.to_string_lossy().into()},length:Some(48),default_duration:48}).apply(&mut p).unwrap() else {panic!()};
+            let Outcome::Clip(video)=(Command::AddClip{track:v,media:card,start:0,duration:Some(48),with_sound:false}).apply(&mut p).unwrap() else {panic!()};
+            Command::AddClip{track:a,media:sound,start:0,duration:Some(48),with_sound:true}.apply(&mut p).unwrap();
+            let cache=super::super::new_cache(&egui::Context::default());
+            let baseline=picasso_render::render_frame(&p,&cache,0,160,90).unwrap();
+            p.clip_mut(video).unwrap().effects.push(Effect::new(EffectKind::AudioSpectrumBars));
+            let (low,exact)=picasso_render::render_frame_exact(&p,&cache.blocking(),0,160,90).unwrap();
+            assert!(exact);
+            let high=picasso_render::render_frame(&p,&cache.blocking(),24,160,90).unwrap();
+            assert_ne!(low,baseline);assert_ne!(low,high);
+            p.clip_mut(video).unwrap().effects[0]=Effect::new(EffectKind::AudioWaveformLine);
+            let line=picasso_render::render_frame(&p,&cache.blocking(),0,160,90).unwrap();
+            assert_ne!(line,baseline);assert_ne!(line,low);
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
+            loop {
+                let (preview,exact)=picasso_render::render_frame_exact(&p,&cache,0,160,90).unwrap();
+                if exact {assert_eq!(preview,line);break;}
+                assert!(std::time::Instant::now()<deadline,"audio preview never became exact");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let mut png=Vec::new();
+            picasso_render::export_sequence(&p,&cache.blocking(),0,1,(160,90),|_,bytes|{png=bytes;Ok(())},|_,_|true).unwrap();
+            assert_eq!(picasso_render::Decoded::from_bytes(&png).unwrap().rgba,line.rgba);
+            drop(cache);
+            let _=std::fs::remove_file(path);
+        }
+
         use super::*;
 
         /// Eight seconds of 640x360 with a key frame only every 250 pictures; `None` when the
@@ -822,7 +926,7 @@ mod native {
             });
             let media = MediaId(0);
             shared.lock().fell_back.insert(media, true);
-            let pool = VideoPool { shared };
+            let pool = VideoPool { shared, audio_visualizer: Mutex::new(None) };
             // Through the trait the cache asks, and not only for the media that did.
             assert!(FrameSource::fell_back(&pool, media));
             assert!(!FrameSource::fell_back(&pool, MediaId(1)));

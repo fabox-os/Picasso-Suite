@@ -1,0 +1,10 @@
+Shortcut preset|Tastevirlag
+Custom shortcuts|Eeegen Tastekierzel
+Picasso default|Picasso-Standard
+Resolve-style essentials|Resolve-Grondtasten
+Beginner-safe|Sécher fir Ufänger
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete léisst e Lach; Shift+Delete mécht et zou.
+Apply preset and replace current shortcuts?|Virlag uwenden an aktuell Tastekierzel ersetzen?
+Apply preset|Virlag uwenden
+Current page|Aktuell Säit
+Open workspace|Aarbechtsberäich opmaachen

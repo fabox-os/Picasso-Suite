@@ -1,0 +1,25 @@
+Edit Media Metadata...|Redigera mediemetadata...
+Cut at Nearest Beat|Klipp vid närmaste slag
+Cut Selected Clips on Beats|Klipp valda klipp på slag
+Beat and Custom Looks...|Slag och egna utseenden...
+Corner Pin (Free)|Fria hörn
+Warper (3×3)|Förvrängning (3×3)
+Production Effects|Produktionseffekter
+Drop Shadow|Slagskugga
+Stop Motion|Stop motion
+Night Vision|Mörkerseende
+Camera Overlays|Kameraöverlägg
+Night Vision Overlay|Mörkerseendeöverlägg
+Binoculars Overlay|Kikaröverlägg
+CCTV Overlay|CCTV-överlägg
+DSLR Overlay|DSLR-överlägg
+Video Camera Overlay|Videokameraöverlägg
+Video Call Overlay|Videosamtalsöverlägg
+Drone Overlay|Drönaröverlägg
+Motion Smoothing|Rörelseutjämning
+Audio Spectrum Bars|Ljudspektrumstaplar
+Audio Waveform Line|Ljudvågslinje
+Particles|Partiklar
+Bus Format...|Bussformat...
+AI Editing / MCP Setup...|AI-redigering / MCP-inställning...
+IMF Package (HD SDR)...|IMF-paket (HD SDR)...

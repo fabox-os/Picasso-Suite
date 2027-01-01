@@ -1,0 +1,3 @@
+voice_dip_speech.pcm is 8 kHz, signed 16-bit little-endian mono PCM, synthesized specifically for Picasso's regression tests from original text using the local FFmpeg flite filter:
+ffmpeg -f lavfi -i "flite=text='The editor is checking spoken dialogue. Please listen to the clear voice.':voice=slt" -ar 8000 -ac 1 -f s16le voice_dip_speech.pcm
+No user recording or copyrighted music is included.

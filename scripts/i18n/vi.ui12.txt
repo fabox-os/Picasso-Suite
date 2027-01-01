@@ -1,0 +1,10 @@
+Shortcut preset|Bộ phím tắt
+Custom shortcuts|Phím tắt riêng
+Picasso default|Picasso mặc định
+Resolve-style essentials|Cơ bản kiểu Resolve
+Beginner-safe|An toàn cho người mới
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete để lại khoảng trống; Shift+Delete khép lại.
+Apply preset and replace current shortcuts?|Áp dụng bộ và thay phím tắt hiện tại?
+Apply preset|Áp dụng bộ
+Current page|Trang hiện tại
+Open workspace|Mở không gian làm việc

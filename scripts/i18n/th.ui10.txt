@@ -1,0 +1,19 @@
+Optimised Media|สื่อที่ปรับให้เหมาะสม
+Use optimised media|ใช้สื่อที่ปรับให้เหมาะสม
+Optimised|ปรับแล้ว
+Waiting|รอดำเนินการ
+Not optimised|ยังไม่ได้ปรับ
+Read as it is|ใช้ต้นฉบับ
+Optimise All|ปรับทั้งหมด
+Cancel|ยกเลิก
+Delete Copies|ลบสำเนา
+Delete All|ลบทั้งหมด
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|สำเนาขนาดเล็กของไฟล์วิดีโอในคลังสื่อ ถอดรหัสได้รวดเร็ว เพื่อให้ไทม์ไลน์และหน้าต่างแสดงผล ทำงานได้ลื่นไหล สำเนาเก็บไว้ในโฟลเดอร์ข้อมูล และใช้ร่วมกันทุกโปรเจกต์ การส่งออกจะใช้ไฟล์ต้นฉบับ เว้นแต่ตั้งค่าเป็นอย่างอื่น ในหน้าส่งออก
+The viewer plays the copies when there are any|หน้าต่างแสดงผลจะเล่นสำเนา เมื่อมี
+The media pool has no video files.|ไม่มีไฟล์วิดีโอ ในคลังสื่อ
+Optimising... {}%|กำลังปรับ... {}%
+Makes a copy of every video in the media pool|สร้างสำเนาวิดีโอทุกไฟล์ ในคลังสื่อ
+Stops making copies; the ones already made are kept|หยุดสร้างสำเนา โดยเก็บสำเนา ที่สร้างเสร็จแล้วไว้
+Deletes the copies of this project's video files|ลบสำเนาไฟล์วิดีโอ ของโปรเจกต์นี้
+Deletes every optimised copy, for every project|ลบสำเนาที่ปรับแล้วทั้งหมด ของทุกโปรเจกต์
+Kept in {}|เก็บไว้ใน {}

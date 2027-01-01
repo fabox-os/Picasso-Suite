@@ -40,7 +40,7 @@ Media, Photo, Cut, Edit, Spectra, Color, Decibel and Deliver pages, on Windows, 
 
 Picasso Suite is a video editor in the shape of an editing suite: bring media in, cut it, grade it, mix the sound and render it, with every step on a page of its own and the pages in the order Resolve has them. Menus follow a written spec ([`Menu-Spec.md`](Menu-Spec.md)), and the status of every entry is listed ([`Menu-Status.md`](Menu-Status.md)).
 
-**NOTE: Picasso Suite is before 1.0. 603 of 632 menu entries work (95.41%) and the rest are shown disabled. Keep copies of projects you care about and use it at your own risk.**
+**NOTE: Picasso Suite is before 1.0. Menu action coverage is tracked below; contextual actions require their applicable media, and professional workflow, hardware and third-party compatibility limitations are listed in ROADMAP.md. Keep copies of projects you care about.**
 
 ## Features
 
@@ -48,6 +48,8 @@ Picasso Suite is a video editor in the shape of an editing suite: bring media in
 - **Professional timeline workflow.** Media pool and bins, a multi-track timeline, linked picture and sound, blade, trim, ripple, roll, slip and slide, Dynamic Trim, compound clips, multicam, speed changes and ramps, keyframes, transitions, titles, Paste Mix to Current Track, and undo/redo.
 - **Smooth playback and scrubbing.** The viewer's picture is put together on a thread of its own, scrubbing long-GOP camera video is fast, and Optimised Media makes small copies of heavy footage for smooth playback.
 - **Hardware accelerated.** Decoding on the graphics card (D3D11 on Windows, VideoToolbox on macOS, VA-API or CUDA on Linux) with the processor as the fallback and a switch in System Preferences. Export on NVENC, Intel Quick Sync, AMD AMF, VideoToolbox or VA-API.
+- **AI-assisted editing.** Provider-independent local MCP supports real native project, timeline, multicam, color, effects, mixer, media, captions, interchange and bounded delivery. Review an AI edit request directly in the desktop before applying, with one Undo. See [the MCP workflow guide](docs/mcp.md). Cloud-first editing uses the API key/model in your compatible MCP client; desktop cloud subtitles use an explicitly authorized per-job provider key. The optional Linux local speech tool can return model-aligned frame captions from a scoped native mix, disabled by default with no automatic model download. See [AI workflows](docs/ai-workflows.md).
+- **Learn or switch from Resolve.** Choose a familiar shortcut profile or a beginner-safe one; eight actionable page tutorials and linked Blade editing with Undo.
 - **Color, with the scopes.** Serial, parallel and layer nodes; lift, gamma, gain and offset wheels; custom curves (Y, R, G, B, intensity and soft clip); qualifier and power windows; LUTs; gallery stills; parade, waveform, vectorscope and histogram.
 - **Audio, finished in place.** Decibel has a per-track EQ and compressor, meters, loudness (BS.1770), recording from the microphone, voice-over, Bounce Mix to Track and Bounce Selected Tracks, and audio scrubbing.
 - **Effects, in groups.** **Effects > Picasso FX** has 134 effects in twelve groups, added from the menu: *Key* (green, blue, red, magenta, cyan and yellow screens, HSL keys for six hues, 3D keyers, luma key, matte shrink, grow and soften), *Color*, *Blur* (box, radial, zoom, tilt-shift, lens, noise reduction), *Light* (glow, diffusion, light rays, bloom, halation, lens flare, aperture spikes, lens reflections), *Distort*, *Warp* (lens barrel and pincushion, ripple, waves, bows, square dents, corner pins), *Texture* (fast noise, texture pop, detail recovery, analog, film and JPEG damage), *Transform* (feathered crops, collages), *Sharpen*, *Restore* (despill, gamut limiter, contrast pop, fringe fixes, false colour, dehaze, deband, dead pixels, beauty), *Time* (echo, strobe, motion trails, smear, motion blur, deflicker, colour stabiliser, frame replacer, dirt removal) and *Stylize* (borders, edge detect, emboss, stroke, watercolor, relief, ink and cutout looks). A clip's whole effect stack can be saved as a preset and applied in one click.
@@ -57,7 +59,7 @@ Picasso Suite is a video editor in the shape of an editing suite: bring media in
 - **Video layouts.** A new project asks for a platform (YouTube, Instagram, Facebook, TikTok...), a template (video, short, reel, story, post...) and a quality (4K to 720p), and sets the picture size from them. **File > Choose Video Layout...** changes it later.
 - **More looks.** 22 more effects (glitches, film and tape, light leaks, stars, bokeh, oil paint, neon edges, infinite zoom, shockwave, a cinematic grade), 18 look transitions (ink, bubbles, honeycomb, digital rain, shatter, VHS roll and more) under **Video Transitions > Looks**, and titles that come in (fade, slide, pop, typewriter, blur and more) from the Inspector's Text+ section.
 - **Sound effects.** **Effects > Audio FX** adds 29 sound effects to a track after its EQ and compressor: reverb, chorus, flanger, phaser, echo, tremolo, auto pan and stereo widen; bitcrush, tape and vinyl; megaphone, telephone, walkie-talkie and underwater; noise gate, de-esser, leveler and limiter; and voice changers (chipmunk, deep voice, robot, alien and more). The Audio FX window turns each on or off, orders and sets them.
-- **Pictures that look right.** HDR video (HLG, PQ, BT.2020) is mapped to the SDR timeline, every YUV picture is read with its own colour matrix (BT.709, BT.601, BT.2020), and a clip played faster, slower or in reverse keeps its pitch.
+- **Pictures that look right.** HDR video (HLG, PQ, BT.2020) is mapped to the SDR timeline; explicit original-footage native PQ/HLG 10-bit cuts/trims/exposure output to FFV1 or H.265 is supported separately, every YUV picture is read with its own colour matrix (BT.709, BT.601, BT.2020), and a clip played faster, slower or in reverse keeps its pitch.
 - **Any format FFmpeg reads.** H.264, H.265/HEVC, ProRes, DNxHR, AV1, VP9 and more, plus images and sound. FFmpeg comes with every package.
 - **Deliver.** H.264, H.265 and AV1 (8 or 10-bit), VP9, ProRes, DNxHR, lossless FFV1, WAV, MP3 and PNG sequences, with a render queue and Resolve's render presets.
 - **Interoperability.** Opens DaVinci Resolve `.drp` projects, `.drt` timelines, `.drb` bins and XML exports; exports Final Cut Pro 7 / Premiere XML, AAF (Avid Media Composer, Pro Tools), OpenTimelineIO and EDL, and imports the same, matching their clips to your media.
@@ -68,12 +70,12 @@ Picasso Suite is a video editor in the shape of an editing suite: bring media in
 ## Status
 
 <!-- status:start -->
-![Status: 95.45% of the menu entries work, 77.22% of the roadmap is done](docs/status.svg)
+![Status: 100.00% of the menu entries work, 91.02% of the roadmap is done](docs/status.svg)
 
 | | Done | Total | |
 |---|---|---|---|
-| Menu entries | 609 | 638 | 95.45% |
-| Roadmap items* | 122 | 158 | 77.22% |
+| Menu entries | 669 | 669 | 100.00% |
+| Roadmap items* | 152 | 167 | 91.02% |
 
 Green is made, grey is not. Menu entries: every entry of every menu ([`Menu-Status.md`](Menu-Status.md)); the rest are shown disabled. \* Roadmap items ([`ROADMAP.md`](ROADMAP.md)): the to-do items are bigger than the done ones, so this share looks better than the work left. Made by `python3 scripts/status.py`.
 <!-- status:end -->
@@ -121,16 +123,18 @@ Green is made, grey is not. Menu entries: every entry of every menu ([`Menu-Stat
 Download a package from the [latest release](https://github.com/fabox-os/Picasso-Suite/releases/latest).
 FFmpeg is included in all of them.
 
+The current release is **0.9.2**: 669 of 669 menu entries work (some need the right media or platform).
+
 | OS | Package | Install |
 |---|---|---|
-| Windows | `picasso-suite-0.9.1-windows.zip` | Unzip the whole folder and run `picasso-suite.exe` |
-| macOS (Apple silicon and Intel) | `picasso-suite-0.9.1-macos-universal.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer (0.6.4 and later; 0.6.2 and earlier ran on macOS 14 on Apple silicon) |
-| macOS (Apple silicon only) | `picasso-suite-0.9.1-macos-arm64.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer |
-| Debian/Ubuntu (22.04 or newer) | `picasso-suite-0.9.1-amd64.deb` | `sudo apt install ./picasso-suite-0.9.1-amd64.deb` |
-| Fedora/openSUSE | `picasso-suite-0.9.1-x86_64.rpm` | `sudo dnf install ./picasso-suite-0.9.1-x86_64.rpm` (openSUSE: `sudo zypper install`) |
-| Any Linux | `picasso-suite-0.9.1.flatpak` | `flatpak install ./picasso-suite-0.9.1.flatpak` |
-| Any Linux (glibc 2.35 or newer), no install | `picasso-suite-0.9.1-x86_64.AppImage` | `chmod +x picasso-suite-0.9.1-x86_64.AppImage`, then run it |
-| Linux on ARM64 | `picasso-suite-0.9.1-arm64.deb`, `-aarch64.rpm`, `-aarch64.AppImage`, `-aarch64.flatpak` | as above |
+| Windows | `picasso-suite-0.9.2-windows.zip` | Unzip the whole folder and run `picasso-suite.exe` |
+| macOS (Apple silicon and Intel) | `picasso-suite-0.9.2-macos-universal.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer (0.6.4 and later; 0.6.2 and earlier ran on macOS 14 on Apple silicon) |
+| macOS (Apple silicon only) | `picasso-suite-0.9.2-macos-arm64.zip` | Unzip, move to Applications, right-click → Open (the app is not signed); needs macOS 15 or newer |
+| Debian/Ubuntu (22.04 or newer) | `picasso-suite-0.9.2-amd64.deb` | `sudo apt install ./picasso-suite-0.9.2-amd64.deb` |
+| Fedora/openSUSE | `picasso-suite-0.9.2-x86_64.rpm` | `sudo dnf install ./picasso-suite-0.9.2-x86_64.rpm` (openSUSE: `sudo zypper install`) |
+| Any Linux | `picasso-suite-0.9.2.flatpak` | `flatpak install ./picasso-suite-0.9.2.flatpak` |
+| Any Linux (glibc 2.35 or newer), no install | `picasso-suite-0.9.2-x86_64.AppImage` | `chmod +x picasso-suite-0.9.2-x86_64.AppImage`, then run it |
+| Linux on ARM64 | `picasso-suite-0.9.2-arm64.deb`, `-aarch64.rpm`, `-aarch64.AppImage`, `-aarch64.flatpak` | as above |
 
 The ARM64 packages, the AppImage and the ARM64 Flatpak come with releases after 0.2.1; the universal macOS app with 0.3.0 and later.
 

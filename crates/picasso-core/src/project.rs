@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::EditError;
 use crate::time::Fps;
-use picasso_color::{ColorGrade, NodeMode};
+use picasso_color::ColorGrade;
 
 /// The newest project file version this build writes and reads.
 pub const FILE_VERSION: u32 = 1;
@@ -57,6 +57,8 @@ pub enum MediaSource {
     Generator {
         pattern: crate::GeneratorKind,
         colors: [[u8; 3]; 4],
+        #[serde(default, skip_serializing_if = "crate::GeneratorSettings::is_default")]
+        settings: crate::GeneratorSettings,
     },
     /// A still image. `path` is where it was imported from; the bytes are not in the project.
     Image { path: String },
@@ -66,7 +68,7 @@ pub enum MediaSource {
     Audio { path: String },
     /// A compound clip: the clips of timeline `timeline` (one of the project's timelines that
     /// is kept for it), shown and heard as one clip.
-    Compound { timeline: u64 },
+    Compound { timeline: u64, #[serde(default, skip_serializing_if = "std::ops::Not::not")] audio_only: bool },
     /// An effects clip: transparent, with no picture of its own. Its grade and effects apply to
     /// the composite of the tracks below it, like Resolve's Effects Clip.
     EffectsClip,
@@ -133,6 +135,12 @@ pub struct TextStyle {
     /// How the title comes in, and over how many milliseconds from the start of its clip.
     pub animation: crate::title_animation::TitleAnimation,
     pub animation_ms: u32,
+    /// Independent exit animation, applied near the end of the actual timeline clip.
+    pub animation_out: crate::title_animation::TitleAnimation,
+    pub animation_out_ms: u32,
+    /// Independent title finish/layout, with an editable highlight or accent.
+    pub look: crate::TitleLook,
+    pub accent: [u8;3],
 }
 
 impl Default for TextStyle {
@@ -154,6 +162,10 @@ impl Default for TextStyle {
             opacity: 100,
             animation: crate::title_animation::TitleAnimation::None,
             animation_ms: 600,
+            animation_out: crate::title_animation::TitleAnimation::None,
+            animation_out_ms: 600,
+            look: crate::TitleLook::Plain,
+            accent: [255,197,68],
         }
     }
 }
@@ -177,6 +189,7 @@ impl TextStyle {
         self.animation_ms = self
             .animation_ms
             .clamp(*crate::title_animation::ANIMATION_MS.start(), *crate::title_animation::ANIMATION_MS.end());
+        self.animation_out_ms = self.animation_out_ms.clamp(100, 5000);
         self
     }
 }
@@ -230,7 +243,7 @@ impl MediaSource {
     /// on video tracks.
     pub fn track_kind(&self) -> TrackKind {
         match self {
-            Self::Audio { .. } => TrackKind::Audio,
+            Self::Audio { .. } | Self::Compound { audio_only: true, .. } => TrackKind::Audio,
             _ => TrackKind::Video,
         }
     }
@@ -351,6 +364,9 @@ pub struct ClipAudio {
     /// How the two fades go: straight, even power, midway, late or early rise, silk.
     #[serde(default, skip_serializing_if = "is_straight")]
     pub fade_curve: crate::FadeCurve,
+    /// Opt-in pitch preservation for retimed compound sources; older edits retain tape speed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compound_pitch_lock: bool,
 }
 
 fn is_straight(shape: &crate::FadeCurve) -> bool {
@@ -373,6 +389,7 @@ impl ClipAudio {
             fade_in,
             fade_out,
             fade_curve: self.fade_curve,
+            compound_pitch_lock: self.compound_pitch_lock,
         }
     }
 }
@@ -503,6 +520,127 @@ impl BlendMode {
     }
 }
 
+/// Maximum number of third-party OpenFX filters on one clip. They are rendered in order
+/// after the built-in effects. Projects store plugin identities, never executable paths.
+pub const MAX_OPENFX_EFFECTS: usize = 4;
+pub const MAX_OPENFX_KEYS: usize = 128;
+const MAX_OPENFX_TOTAL_KEYS: usize = 1024;
+
+/// The timeline chooses a parameter value per frame while an isolated Filter instance itself
+/// still exposes a static value. A negative frame preserves the exact interpolation across a
+/// cut or trim; it is outside the visible left edge of this clip.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFxKeyframe {
+    pub frame: i64,
+    pub value: f64,
+}
+
+/// Explicit still-image routing to the exact named additional input exposed by a General OFX effect.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFxAuxiliary {
+    pub name: String,
+    pub media: MediaId,
+}
+impl OpenFxAuxiliary {
+    pub fn is_valid(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.len() <= 63
+            && self.name != "Source"
+            && self.name != "Output"
+            && self.name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFxEffect {
+    pub identifier: String,
+    pub version_major: u32,
+    pub enabled: bool,
+    #[serde(default)]
+    pub parameters: std::collections::BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub animation: std::collections::BTreeMap<String, Vec<OpenFxKeyframe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary: Option<OpenFxAuxiliary>,
+}
+
+impl OpenFxEffect {
+    fn name_valid(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 255 && !name.chars().any(|c| c.is_control())
+    }
+
+    pub fn is_valid(&self) -> bool {
+        Self::name_valid(&self.identifier)
+            && self.auxiliary.as_ref().is_none_or(OpenFxAuxiliary::is_valid)
+            && self.parameters.keys().chain(self.animation.keys()).collect::<HashSet<_>>().len() <= 32
+            && self.parameters.iter().all(|(name, value)| {
+                Self::name_valid(name) && value.is_finite()
+            })
+            && self.animation.values().map(Vec::len).sum::<usize>() <= MAX_OPENFX_TOTAL_KEYS
+            && self.animation.iter().all(|(name, keys)| {
+                Self::name_valid(name) && !keys.is_empty() && keys.len() <= MAX_OPENFX_KEYS
+                    && keys.iter().all(|k| k.frame.unsigned_abs() <= MAX_FRAMES && k.value.is_finite())
+                    && keys.windows(2).all(|pair| pair[0].frame < pair[1].frame)
+            })
+    }
+
+    /// Return the animated value, if this parameter has keys. Discrete choices and switches
+    /// use held values; numeric parameters interpolate linearly. Bounds outside the authored
+    /// range hold the nearest endpoint.
+    pub fn animated_value(&self, name: &str, frame: i64, hold: bool) -> Option<f64> {
+        let keys = self.animation.get(name)?;
+        let index = keys.partition_point(|k| k.frame <= frame);
+        if index == 0 {
+            return keys.first().map(|k| k.value);
+        }
+        let left = keys.get(index - 1)?;
+        let Some(right) = keys.get(index) else { return Some(left.value); };
+        if hold || frame == left.frame {
+            return Some(left.value);
+        }
+        let t = (frame - left.frame) as f64 / (right.frame - left.frame) as f64;
+        Some(left.value * (1.0 - t) + right.value * t)
+    }
+
+    /// Insert or replace a key without mutating the track on invalid input or over-budget data.
+    pub fn set_key(&mut self, name: &str, frame: i64, value: f64) -> Result<(), &'static str> {
+        let mut next = self.clone();
+        let keys = next.animation.entry(name.into()).or_default();
+        match keys.binary_search_by_key(&frame, |k| k.frame) {
+            Ok(index) => keys[index].value = value,
+            Err(index) => keys.insert(index, OpenFxKeyframe { frame, value }),
+        }
+        if !next.is_valid() {
+            return Err("invalid OpenFX keyframe or keyframe limit reached");
+        }
+        self.animation = next.animation;
+        Ok(())
+    }
+
+    pub fn remove_key(&mut self, name: &str, frame: i64) {
+        if let Some(keys) = self.animation.get_mut(name) {
+            keys.retain(|k| k.frame != frame);
+            if keys.is_empty() {
+                self.animation.remove(name);
+            }
+        }
+    }
+
+    /// Shift all keys while preserving those before the clip's new start. Keeping the original
+    /// pair on either side of the edit is exact for both linear and held interpolation.
+    pub(crate) fn shift_keys(&mut self, delta: i64) {
+        for keys in self.animation.values_mut() {
+            for k in keys.iter_mut() {
+                k.frame = k.frame.saturating_add(delta).clamp(-(MAX_FRAMES as i64), MAX_FRAMES as i64);
+            }
+            keys.dedup_by_key(|k| k.frame);
+        }
+    }
+}
+
 /// A piece of media placed on a track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
@@ -537,6 +675,12 @@ pub struct Clip {
     /// The serial nodes after the first one (`grade`), applied in order: node 02, 03 and on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<ColorGrade>,
+    /// Opt-in float carry across compatible serial grading nodes, SDR working space only.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub high_precision_grade:bool,
+    /// Dedicated clip-local grade for native PQ/HLG Deliver, separate from SDR Color.
+    #[serde(default, skip_serializing_if="crate::HdrGrade::is_identity")]
+    pub hdr_grade: crate::HdrGrade,
     /// Whether the clip's sound is heard. A video clip whose sound has its own linked clip on an
     /// audio track is silent, so the sound is not heard twice.
     #[serde(default = "enabled_by_default")]
@@ -562,6 +706,13 @@ pub struct Clip {
     /// Video effects, applied in order after the grade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<picasso_color::Effect>,
+    /// Optional acyclic split/merge of two native-effect lanes. OpenFX and placement remain
+    /// serial after the native stack.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub spectra_branch:Option<crate::SpectraBranch>,
+    /// Native OpenFX CPU filters. Only expressly approved local plugins may render these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ofx_effects: Vec<OpenFxEffect>,
     /// Stabilization: whether it is on, how it is modeled and the measured frame transforms.
     #[serde(default)]
     pub stabilization: crate::StabilizationSettings,
@@ -726,6 +877,69 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
+    pub fn supports_direction(self)->bool {
+        matches!(self,Self::SlideLeft|Self::SlideRight|Self::SlideUp|Self::SlideDown|
+            Self::PanLeft|Self::PanRight|Self::PanUp|Self::PanDown|
+            Self::SlideOutLeft|Self::SlideOutRight|Self::SlideOutUp|Self::SlideOutDown|
+            Self::WipeLeft|Self::WipeRight|Self::WipeUp|Self::WipeDown|
+            Self::PushLeft|Self::PushRight|Self::PushUp|Self::PushDown|
+            Self::BarnDoorHorizontal|Self::BarnDoorVertical|Self::BarnDoorHorizontalReverse|Self::BarnDoorVerticalReverse|
+            Self::SplitHorizontal|Self::SplitVertical|Self::SplitHorizontalReverse|Self::SplitVerticalReverse|
+            Self::BandWipe|Self::BandWipeVertical|Self::BandWipeBilinear|Self::BandWipeVerticalBilinear|
+            Self::CenterWipe|Self::VenetianBlindWipe|Self::BurnAway|Self::FallAndBounce|Self::ParticleWind|Self::LensFlareWipe)
+    }
+    pub fn direction_is_axis(self)->bool {
+        matches!(self,Self::BarnDoorHorizontal|Self::BarnDoorVertical|Self::BarnDoorHorizontalReverse|Self::BarnDoorVerticalReverse|
+            Self::SplitHorizontal|Self::SplitVertical|Self::SplitHorizontalReverse|Self::SplitVerticalReverse|
+            Self::BandWipe|Self::BandWipeVertical|Self::BandWipeBilinear|Self::BandWipeVerticalBilinear|Self::CenterWipe)
+    }
+    pub fn supports_zoom(self)->bool {
+        matches!(self,Self::ZoomIn|Self::ZoomInOut|Self::CrashZoom|Self::FilmStrip|Self::ZoomSwirl|Self::RadialZoomBlur|Self::KaleidoscopeSpin|Self::ForegroundWipe)
+    }
+    pub fn supports_strength(self)->bool {
+        !matches!(self,Self::CrossDissolve|Self::DipToBlack)
+    }
+    pub fn default_elements(self)->Option<u8> {
+        match self {
+            Self::Circles|Self::PaintOn|Self::BandWipe|Self::BandWipeVertical|Self::BandWipeBilinear|Self::BandWipeVerticalBilinear|Self::VenetianBlindWipe|Self::Honeycomb|Self::Shatter=>Some(8),
+            Self::SlicePush|Self::KaleidoscopeSpin|Self::PixelSwap=>Some(6),
+            Self::Glitch=>Some(24),Self::Bubbles=>Some(12),Self::DigitalRain=>Some(48),
+            Self::RgbDisplacement=>Some(28),Self::TriangleMosaic=>Some(10),
+            Self::NoiseDissolve=>Some(27),Self::InkBleed=>Some(6),Self::LiquidSmudge|Self::PlasmaBurn=>Some(5),Self::ParticleWind=>Some(30),
+            _=>None,
+        }
+    }
+    pub fn default_effect_color(self)->Option<[u8;3]>{
+        match self {
+            Self::BrightnessFlash | Self::ForegroundWipe | Self::ParticleWind=>Some([255;3]),
+            Self::TunnelOfLight=>Some([255,242,204]),Self::BurnAway=>Some([255,115,26]),
+            Self::FilmStrip=>Some([28,28,32]),Self::LensFlareWipe=>Some([255,217,153]),
+            Self::InkBleed=>Some([10,10,26]),Self::DigitalRain=>Some([51,255,102]),Self::PlasmaBurn=>Some([255,191,64]),
+            _=>None,
+        }
+    }
+    pub fn supports_angle(self)->bool {
+        matches!(self,Self::Rotate|Self::Rotate90|Self::ClockWipe|Self::RoundAndDown)
+    }
+    /// These kinds have explicit moving edges that can carry a border.
+    pub fn supports_edge(self) -> bool {
+        matches!(self,
+            Self::ForegroundWipe | Self::SlideOutLeft | Self::SlideOutRight | Self::SlideOutUp | Self::SlideOutDown |
+            Self::BarnDoorVertical | Self::BarnDoorHorizontal | Self::BarnDoorVerticalReverse | Self::BarnDoorHorizontalReverse |
+            Self::SplitHorizontal | Self::SplitVertical | Self::SplitHorizontalReverse | Self::SplitVerticalReverse |
+            Self::WipeLeft | Self::WipeRight | Self::WipeUp | Self::WipeDown | Self::PushLeft | Self::PushRight |
+            Self::PushUp | Self::PushDown | Self::BandWipe | Self::BandWipeVertical | Self::BandWipeBilinear |
+            Self::BandWipeVerticalBilinear | Self::CenterWipe | Self::ClockWipe | Self::RadialWipe | Self::SpiralWipe |
+            Self::VenetianBlindWipe | Self::XWipe | Self::ArrowIris | Self::CrossIris | Self::DiamondIris |
+            Self::EyeIris | Self::HexagonIris | Self::OvalIris | Self::PentagonIris | Self::SquareIris |
+            Self::TriangleIris | Self::ArrowIrisDown | Self::ArrowIrisLeft | Self::ArrowIrisRight |
+            Self::HexagonIrisVertical | Self::OvalIrisTall | Self::PentagonIrisDown | Self::TriangleIrisDown |
+            Self::TriangleIrisLeft | Self::TriangleIrisRight | Self::BoxUpperLeft | Self::BoxUpperRight |
+            Self::BoxLowerLeft | Self::BoxLowerRight | Self::BoxLeftCenter | Self::BoxTopCenter |
+            Self::BoxRightCenter | Self::BoxBottomCenter | Self::HeartShape | Self::StarShape |
+            Self::StarShape4 | Self::StarShape6 | Self::TriangleLeftShape | Self::TriangleRightShape)
+    }
+
     /// Every kind: the two dissolves, then the more transitions.
     pub const ALL: [Self; 115] = [
         Self::CrossDissolve,
@@ -995,6 +1209,57 @@ pub struct Transition {
     #[serde(default)]
     pub kind: TransitionKind,
     pub frames: u64,
+    #[serde(default, skip_serializing_if = "TransitionSettings::is_default")]
+    pub settings: TransitionSettings,
+}
+
+/// Cardinal direction of a travelling transition. None keeps each original preset.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub enum TransitionDirection { Left,Right,Up,Down }
+impl TransitionDirection {
+    pub const ALL:[Self;4]=[Self::Left,Self::Right,Self::Up,Self::Down];
+    pub fn label(self)->&'static str {match self {Self::Left=>"Left",Self::Right=>"Right",Self::Up=>"Up",Self::Down=>"Down"}}
+    pub fn vector(self)->(f32,f32){match self {Self::Left=>(-1.0,0.0),Self::Right=>(1.0,0.0),Self::Up=>(0.0,-1.0),Self::Down=>(0.0,1.0)}}
+}
+
+/// Non-destructive transition parameters; percentages are normalized in the renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransitionSettings {
+    pub reverse: bool,
+    pub direction: Option<TransitionDirection>,
+    /// Relative zoom amplitude in percent of the original look.
+    pub zoom: Option<u16>,
+    /// Effect mix in percent; zero is a clean dissolve, 100 is the complete effect.
+    pub strength: Option<u8>,
+    /// Number of bands/cells/rings where the effect uses a repeating field.
+    pub elements: Option<u8>,
+    /// Absolute rotation in degrees for rotate, clock and round-and-down.
+    pub angle: Option<i16>,
+    /// Color of an intrinsic light, film edge, ink or plasma (None uses the original preset).
+    pub effect_color: Option<[u8;3]>,
+    /// Temporal shutter width (0–100 percent of a transition frame).
+    pub motion_blur: u8,
+    /// Width of the colored edge (0–20 percent of the wipe's travel).
+    pub border: u8,
+    pub border_color: [u8; 3],
+    /// Dip to Color Dissolve midpoint (None retains the historical black dip).
+    pub dip_color: Option<[u8;3]>,
+    /// Additional feather, in percent of the wipe travel.
+    pub feather: u8,
+}
+impl TransitionSettings {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+    pub fn sanitized(mut self) -> Self {
+        self.zoom=self.zoom.map(|v|v.min(200));
+        self.strength=self.strength.map(|v|v.min(100));
+        self.elements=self.elements.map(|v|v.clamp(2,64));
+        self.angle=self.angle.map(|v|v.clamp(-360,360));
+        self.motion_blur = self.motion_blur.min(100);
+        self.border = self.border.min(20);
+        self.feather = self.feather.min(25);
+        self
+    }
 }
 
 /// The longest transition, in frames.
@@ -1023,6 +1288,12 @@ pub struct ImportedClip {
     pub reverse: bool,
     pub freeze: bool,
     pub enabled: bool,
+    /// A discrete source picture slot: do not infer embedded sound from its file.
+    #[serde(default)]
+    pub picture_only: bool,
+    /// Constant clip audio level from supported external interchange operations.
+    #[serde(default)]
+    pub audio_gain_db: Option<f32>,
     /// A transition from the clip before, centred on the cut.
     pub transition: Option<Transition>,
 }
@@ -1098,10 +1369,10 @@ impl Clip {
         let along = self.source_frames(frame.saturating_sub(self.start));
         if self.reverse {
             // Counted back from the last frame the clip uses.
-            let last = self.source_in + self.source_span().saturating_sub(1);
+            let last = self.source_in.saturating_add(self.source_span().saturating_sub(1));
             return last.saturating_sub(along).max(self.source_in);
         }
-        self.source_in + along
+        self.source_in.saturating_add(along)
     }
 
     /// The first frame after the clip.
@@ -1138,62 +1409,72 @@ impl Clip {
         self.grade.has_effect() || self.nodes.iter().any(ColorGrade::has_effect)
     }
 
-    /// Grades a frame of the clip's picture through every node, in order.
+    /// Legacy direct grading entry: sample the first clip frame.
     pub fn apply_nodes(&self, rgba: &mut [u8], width: usize, height: usize) {
-        let all: Vec<&ColorGrade> = std::iter::once(&self.grade).chain(&self.nodes).collect();
-        // The picture the last serial or layer node was given, for the parallel nodes after it.
-        let mut branch: Option<Vec<u8>> = None;
-        for (i, node) in all.iter().enumerate() {
-            let active = node.has_effect() || (node.highlight && node.enabled);
-            match node.mode {
-                NodeMode::Parallel if i > 0 => {
-                    if !active {
-                        continue;
-                    }
-                    let input = branch.clone().unwrap_or_else(|| rgba.to_vec());
-                    let mut out = input.clone();
-                    node.apply_frame(&mut out, width, height);
-                    let k = node.mix / 100.0;
-                    for ((px, a), b) in rgba
-                        .chunks_exact_mut(4)
-                        .zip(input.chunks_exact(4))
-                        .zip(out.chunks_exact(4))
-                    {
-                        for c in 0..3 {
-                            let d = (f32::from(b[c]) - f32::from(a[c])) * k;
-                            px[c] = (f32::from(px[c]) + d).round().clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                }
-                mode => {
-                    if all.get(i + 1).is_some_and(|n| n.mode == NodeMode::Parallel) {
-                        branch = Some(rgba.to_vec());
-                    }
-                    if !active {
-                        continue;
-                    }
-                    if mode == NodeMode::Layer && i > 0 && node.mix < 100.0 {
-                        let before = rgba.to_vec();
-                        node.apply_frame(rgba, width, height);
-                        let k = node.mix / 100.0;
-                        for (px, old) in rgba.chunks_exact_mut(4).zip(before.chunks_exact(4)) {
-                            for c in 0..3 {
-                                let a = f32::from(old[c]);
-                                px[c] = (a + (f32::from(px[c]) - a) * k + 0.5) as u8;
-                            }
-                        }
-                    } else {
-                        node.apply_frame(rgba, width, height);
-                    }
-                }
-            }
-        }
+        self.apply_nodes_at(rgba,width,height,self.start);
+    }
+
+    /// Grade each node at the timeline frame shown by the renderer. Animation is clip-local
+    /// and holds the first/last visible frame when a transition samples beyond its edge.
+    pub fn apply_nodes_at(&self, rgba:&mut [u8], width:usize, height:usize, at:u64) {
+        let local=at.saturating_sub(self.start).min(self.duration.saturating_sub(1));
+        let all:Vec<_>=std::iter::once(&self.grade).chain(&self.nodes).map(|g|g.at_frame(local)).collect();
+        let refs:Vec<_>=all.iter().map(|g|g.as_ref()).collect();
+        crate::grade_precision::apply_nodes(&refs,rgba,width,height,self.high_precision_grade);
     }
 }
 
 /// A track's picture is on unless the project was saved before the switch existed.
 fn picture_on() -> bool {
     true
+}
+
+/// Maximum channels exposed from one physical capture device. One hardware clock
+/// keeps all routed takes aligned; devices and system defaults are machine-specific.
+pub const MAX_RECORD_CHANNELS: u16 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingInput {
+    Mono { channel: u16 },
+    Stereo { first: u16 },
+}
+impl RecordingInput {
+    pub fn required_channels(self) -> Option<u16> {
+        match self {
+            Self::Mono { channel } if (1..=MAX_RECORD_CHANNELS).contains(&channel) => Some(channel),
+            Self::Stereo { first } if (1..MAX_RECORD_CHANNELS).contains(&first) => Some(first + 1),
+            _ => None,
+        }
+    }
+}
+
+/// A stereo submix whose single destination is Main or another named bus.
+pub const MAX_AUDIO_BUSES: usize = 16;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioBus {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    /// EQ, dynamics, ordered native inserts and parameter automation applied to the summed bus.
+    #[serde(default, skip_serializing_if = "crate::audio_fx::TrackFx::is_plain")]
+    pub fx: crate::audio_fx::TrackFx,
+}
+impl AudioBus {
+    pub fn clean_name(name: &str) -> String {
+        name.trim().chars().filter(|c| !c.is_control()).take(64).collect()
+    }
+    pub fn gain(&self) -> [f32;2] {
+        let gain = if self.muted || self.gain_db <= MIN_GAIN_DB { 0.0 } else { 10f32.powf(self.gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB) / 20.0) };
+        [gain * (1.0-self.pan.max(0.0)), gain * (1.0+self.pan.min(0.0))]
+    }
 }
 
 /// A row of clips, sorted by start and never overlapping.
@@ -1220,6 +1501,16 @@ pub struct Track {
     /// The track's EQ and dynamics.
     #[serde(default, skip_serializing_if = "crate::audio_fx::TrackFx::is_plain")]
     pub fx: crate::audio_fx::TrackFx,
+    /// A linked audio mixer group. The tracks keep their own clips and pan; gain/mute/solo
+    /// changes can be made together. Older projects have no groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_link: Option<u64>,
+    /// Per-track mono channel or adjacent stereo pair on the selected physical recording device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input: Option<RecordingInput>,
+    /// A named stereo submix; None routes this track directly to Main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<u64>,
 }
 
 /// The whole project.
@@ -1231,8 +1522,16 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub media: Vec<MediaItem>,
+    /// Non-destructive adjustments to imported still photos.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub photo_edits: std::collections::BTreeMap<MediaId, crate::PhotoEdit>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub media_notes: std::collections::BTreeMap<MediaId, crate::MediaNotes>,
     /// Bottom track first: `tracks[0]` is V1 and later tracks are drawn over it.
     pub tracks: Vec<Track>,
+    /// Project-wide logical stereo buses used by tracks on any timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_buses: Vec<AudioBus>,
     /// Sorted by frame, at most one per frame.
     #[serde(default)]
     pub markers: Vec<Marker>,
@@ -1323,7 +1622,10 @@ impl Project {
             width: 1920,
             height: 1080,
             media: Vec::new(),
+            photo_edits: Default::default(),
+            media_notes: Default::default(),
             tracks: Vec::new(),
+            audio_buses: Vec::new(),
             markers: Vec::new(),
             mark_in: None,
             mark_out: None,
@@ -1351,6 +1653,9 @@ impl Project {
                 gain_db: 0.0,
                 pan: 0.0,
                 fx: Default::default(),
+                audio_link: None,
+                audio_input: None,
+                audio_output: None,
             });
         }
         p
@@ -1373,6 +1678,9 @@ impl Project {
             gain_db: 0.0,
             pan: 0.0,
             fx: Default::default(),
+            audio_link: None,
+                audio_input: None,
+                audio_output: None,
         });
         p
     }
@@ -1434,6 +1742,8 @@ impl Project {
                     link: None,
                     sound: true,
                     nodes: Vec::new(),
+                    high_precision_grade:false,
+                    hdr_grade:Default::default(),
                     reverse: false,
                     freeze: false,
                     transition: None,
@@ -1441,6 +1751,8 @@ impl Project {
                     color: None,
                     keyframes: Vec::new(),
                     effects: Vec::new(),
+                    spectra_branch:None,
+                    ofx_effects: Vec::new(),
                     stabilization: crate::StabilizationSettings::default(),
                     tracking_data: Vec::new(),
                     voice_dip: None,
@@ -1495,7 +1807,7 @@ impl Project {
             .iter()
             .chain(self.timelines.iter().flat_map(|t| t.tracks.iter()))
             .flat_map(|t| t.clips.iter())
-            .any(|c| c.media == media)
+            .any(|c| c.media == media || c.ofx_effects.iter().any(|e|e.auxiliary.as_ref().is_some_and(|a|a.media==media)))
     }
 
     pub(crate) fn fresh_id(&mut self) -> u64 {
@@ -1506,6 +1818,50 @@ impl Project {
 
     pub fn media(&self, id: MediaId) -> Option<&MediaItem> {
         self.media.iter().find(|m| m.id == id)
+    }
+
+    /// Track IDs controlled by a mixer group, including the requested track. An ordinary track
+    /// is its own group; group IDs are local to the active timeline.
+    pub fn audio_link_members(&self, id: TrackId) -> Vec<TrackId> {
+        let Some(track) = self.track(id) else { return Vec::new(); };
+        match track.audio_link {
+            None => vec![id],
+            Some(group) => self.tracks.iter().filter(|t| t.kind == TrackKind::Audio && t.audio_link == Some(group)).map(|t| t.id).collect(),
+        }
+    }
+
+    pub(crate) fn normalize_audio_links(&mut self) {
+        let mut counts = std::collections::HashMap::new();
+        for track in &self.tracks { if let Some(group) = track.audio_link { *counts.entry(group).or_insert(0usize) += 1; } }
+        for track in &mut self.tracks { if track.audio_link.is_some_and(|group| counts.get(&group).copied().unwrap_or(0) < 2) { track.audio_link = None; } }
+    }
+
+    pub fn audio_bus(&self, id: u64) -> Option<&AudioBus> {
+        self.audio_buses.iter().find(|b| b.id == id)
+    }
+    /// Validate a proposed single output, stopping on invalid IDs or cycles.
+    pub fn can_route_bus(&self, bus: u64, parent: Option<u64>) -> bool {
+        let mut next = parent;
+        for _ in 0..=MAX_AUDIO_BUSES {
+            let Some(id) = next else { return true; };
+            if id == bus { return false; }
+            let Some(b) = self.audio_bus(id) else { return false; };
+            next = b.parent;
+        }
+        false
+    }
+    /// Cumulative linear gain for internal compound tracks and audible-tail checks.
+    pub fn bus_gain(&self, output: Option<u64>) -> [f32;2] {
+        let mut result = [1.0,1.0];
+        let mut next = output;
+        for _ in 0..=MAX_AUDIO_BUSES {
+            let Some(id) = next else { return result; };
+            let Some(bus) = self.audio_bus(id) else { return [0.0;2]; };
+            let gain = bus.gain();
+            result = [result[0]*gain[0], result[1]*gain[1]];
+            next = bus.parent;
+        }
+        [0.0;2]
     }
 
     pub fn track(&self, id: TrackId) -> Option<&Track> {
@@ -1564,7 +1920,7 @@ impl Project {
             .collect()
     }
 
-    /// The media that clips on the timeline and on every other timeline use, without repeats and
+    /// The media that clips and their explicit OFX image inputs on every timeline use, without repeats and
     /// in pool order. Media that no clip uses is left out, and so is a clip whose media is gone.
     pub fn media_used(&self) -> Vec<MediaId> {
         let mut used: Vec<MediaId> = self
@@ -1572,7 +1928,7 @@ impl Project {
             .iter()
             .chain(self.timelines.iter().flat_map(|t| t.tracks.iter()))
             .flat_map(|t| t.clips.iter())
-            .map(|c| c.media)
+            .flat_map(|c| std::iter::once(c.media).chain(c.ofx_effects.iter().filter_map(|e|e.auxiliary.as_ref().map(|a|a.media))))
             .collect();
         used.sort_by_key(|m| m.0);
         used.dedup();
@@ -1582,12 +1938,27 @@ impl Project {
 
     /// The first frame after the last clip.
     pub fn duration(&self) -> u64 {
-        self.tracks
-            .iter()
-            .flat_map(|t| t.clips.iter())
-            .map(Clip::end)
-            .max()
-            .unwrap_or(0)
+        let edit_end = self.tracks.iter().flat_map(|t| t.clips.iter()).map(Clip::end).max().unwrap_or(0);
+        // Ring-out is opt-in. Only an enabled, audible clip can extend the edit; no compound
+        // recursion is needed because the outer clip's exact placement is already known.
+        let soloed = self.any_soloed();
+        self.tracks.iter().filter(|t| !t.muted && (!soloed || t.solo) && t.gain_db > MIN_GAIN_DB && self.bus_gain(t.audio_output) != [0.0;2])
+            .filter_map(|t| {
+                let mut tail = t.fx.ring_out_seconds();
+                let mut accumulated = if t.audio_output.is_some() { t.fx.natural_tail_seconds() } else { 0.0 };
+                let mut next = t.audio_output;
+                for _ in 0..MAX_AUDIO_BUSES {
+                    let Some(bus) = next.and_then(|id| self.audio_bus(id)) else { break; };
+                    let natural = bus.fx.natural_tail_seconds();
+                    accumulated += natural;
+                    if bus.fx.ring_out_seconds() > 0.0 { tail = tail.max(accumulated); }
+                    next = bus.parent;
+                }
+                if tail <= 0.0 { return None; }
+                let last = t.clips.iter().filter(|c| c.enabled && c.sound && !c.freeze && c.audio.gain_db > MIN_GAIN_DB && self.media(c.media).is_some_and(|m| matches!(m.source, MediaSource::Audio { .. } | MediaSource::Video { .. } | MediaSource::Compound { .. }))).map(Clip::end).max()?;
+                let frames = (tail * self.fps.as_f64()).ceil() as u64;
+                Some(last.saturating_add(frames).min(MAX_FRAMES))
+            }).fold(edit_end, u64::max)
     }
 
     /// The clip of `track` that shows `frame`.
@@ -1668,10 +2039,17 @@ impl Project {
                 return bad("two items share an id");
             }
             *max_id = (*max_id).max(t.id.0);
+            if let Some(group) = t.audio_link {
+                if t.kind != TrackKind::Audio || group == 0 || group == u64::MAX {
+                    return bad("invalid audio link group");
+                }
+                *max_id = (*max_id).max(group);
+            }
             clip_count = clip_count.saturating_add(t.clips.len());
             if clip_count > MAX_CLIPS {
                 return bad("too many clips");
             }
+            if t.audio_output.is_some_and(|id| self.audio_bus(id).is_none()) { return bad("invalid audio output bus"); }
             if !t.gain_db.is_finite() || !t.pan.is_finite() {
                 return bad("a track mix value is not a number");
             }
@@ -1693,15 +2071,40 @@ impl Project {
                 if c.start < previous_end {
                     return bad("clips overlap or are not in order");
                 }
+                if c.high_precision_grade && t.kind!=TrackKind::Video{
+                    return bad("high precision grading requires a video clip");
+                }
+                if !c.hdr_grade.is_valid() || (!c.hdr_grade.is_identity() && (t.kind != TrackKind::Video
+                    || !self.media(c.media).is_some_and(|m| matches!(m.source, MediaSource::Video{..})))) {
+                    return bad("native HDR grading requires original video media and valid settings");
+                }
+                if c.spectra_branch.is_some_and(|branch|t.kind!=TrackKind::Video||!branch.is_valid(&c.effects)){
+                    return bad("invalid Spectra split/merge routing");
+                }
+                if c.ofx_effects.len() > MAX_OPENFX_EFFECTS
+                    || c.ofx_effects.iter().any(|effect| !effect.is_valid() || effect.auxiliary.as_ref().is_some_and(|a|self.media(a.media).is_none_or(|m|!matches!(m.source,MediaSource::Image{..}))))
+                    || (t.kind != TrackKind::Video && !c.ofx_effects.is_empty())
+                {
+                    return bad("invalid OpenFX effect settings");
+                }
                 previous_end = end;
             }
         }
+        // A group with only one track (e.g. from a deleted track) has nothing to link.
+        self.normalize_audio_links();
         // Gains and fades that are out of range are brought back into it.
         for t in &mut self.tracks {
             t.gain_db = t.gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
             t.pan = t.pan.clamp(-1.0, 1.0);
             t.fx = std::mem::take(&mut t.fx).sanitized();
+            t.audio_input = t.audio_input.filter(|route| t.kind == TrackKind::Audio && route.required_channels().is_some());
             for c in &mut t.clips {
+                // Stored/compound/imported timelines also enter here. Keep grade animation
+                // sorted and bounded, not just the active timeline read from JSON.
+                c.grade.animation = std::mem::take(&mut c.grade.animation).sanitized();
+                for node in &mut c.nodes {
+                    node.animation = std::mem::take(&mut node.animation).sanitized();
+                }
                 c.audio = c.audio.sanitized(c.duration);
                 // A voice dip from a file is as untrusted as the rest: put in order, bounded.
                 c.voice_dip = c
@@ -1719,6 +2122,10 @@ impl Project {
                 for e in &mut c.effects {
                     *e = e.sanitized();
                 }
+                c.keyframes.retain(|track|match track.param{
+                    crate::KeyParam::Effect{index,property}=>c.effects.get(usize::from(index)).is_some_and(|e|property.descriptor(e.kind).is_some()),
+                    _=>true,
+                });
                 c.keyframes.dedup_by_key(|k| k.param);
                 c.speed = if c.speed.is_finite() {
                     c.speed.clamp(MIN_SPEED, MAX_SPEED)
@@ -1773,6 +2180,22 @@ impl Project {
         }
         let mut ids = HashSet::new();
         let mut max_id = 0;
+        if self.audio_buses.len() > MAX_AUDIO_BUSES { return bad("too many audio buses"); }
+        let mut names = HashSet::new();
+        for bus in &self.audio_buses {
+            if bus.id == 0 || !ids.insert(bus.id) || !bus.gain_db.is_finite() || !bus.pan.is_finite()
+                || AudioBus::clean_name(&bus.name).is_empty() || !names.insert(AudioBus::clean_name(&bus.name).to_lowercase())
+                || !self.can_route_bus(bus.id,bus.parent) {
+                return bad("invalid or cyclic audio bus");
+            }
+            max_id = max_id.max(bus.id);
+        }
+        for bus in &mut self.audio_buses {
+            bus.name = AudioBus::clean_name(&bus.name);
+            bus.gain_db = bus.gain_db.clamp(MIN_GAIN_DB,MAX_GAIN_DB);
+            bus.pan = bus.pan.clamp(-1.0,1.0);
+            bus.fx = std::mem::take(&mut bus.fx).sanitized();
+        }
         for m in &self.media {
             if !ids.insert(m.id.0) || m.default_duration == 0 || m.default_duration > MAX_FRAMES {
                 return bad("a media item is not valid");
@@ -1782,6 +2205,11 @@ impl Project {
             }
             max_id = max_id.max(m.id.0);
         }
+        let valid_media: HashSet<_> = self.media.iter().map(|m| m.id).collect();
+        self.media_notes.retain(|media, notes| { *notes = notes.clone().sanitized(); valid_media.contains(media) && *notes != crate::MediaNotes::default() });
+        let photo_ids: HashSet<_> = self.media.iter().filter(|m| matches!(m.source, MediaSource::Image {..})).map(|m|m.id).collect();
+        self.photo_edits.retain(|media, _| photo_ids.contains(media));
+        for edit in self.photo_edits.values_mut() { *edit = edit.clone().sanitized(); }
         if self.timelines.len() >= MAX_TIMELINES {
             return bad("too many timelines");
         }
@@ -1858,11 +2286,11 @@ impl Project {
         }
         // A compound clip's media names a timeline kept for it.
         for m in &self.media {
-            if let MediaSource::Compound { timeline } = m.source {
+            if let MediaSource::Compound { timeline, audio_only } = m.source {
                 if !self
                     .timelines
                     .iter()
-                    .any(|t| t.id == timeline && t.compound)
+                    .any(|t| t.id == timeline && t.compound && (!audio_only || t.tracks.iter().all(|track|track.kind!=TrackKind::Video || track.clips.is_empty())))
                 {
                     return bad("a compound clip has no timeline");
                 }

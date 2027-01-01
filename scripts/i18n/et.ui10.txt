@@ -1,0 +1,19 @@
+Optimised Media|Optimeeritud meedia
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Meediakogu videofailide väikesed koopiad dekodeeritakse kiiresti, et ajajoon ja eelvaade oleksid sujuvad. Neid hoitakse andmekaustas ning jagatakse kõigi projektide vahel; eksport kasutab originaale, kui tarnelehel pole määratud teisiti.
+Use optimised media|Kasuta optimeeritud meediat
+The viewer plays the copies when there are any|Eelvaade esitab koopiad, kui need on olemas
+The media pool has no video files.|Meediakogus pole videofaile.
+Optimising... {}%|Optimeerimine... {}%
+Waiting|Ootel
+Optimised|Optimeeritud
+Read as it is|Loe originaali
+Not optimised|Optimeerimata
+Optimise All|Optimeeri kõik
+Makes a copy of every video in the media pool|Loob igast meediakogu videost koopia
+Cancel|Tühista
+Stops making copies; the ones already made are kept|Peatab koopiate loomise; tehtud koopiad säilivad
+Delete Copies|Kustuta koopiad
+Deletes the copies of this project's video files|Kustutab selle projekti videofailide koopiad
+Delete All|Kustuta kõik
+Deletes every optimised copy, for every project|Kustutab kõikide projektide optimeeritud koopiad
+Kept in {}|Salvestatud kausta {}

@@ -1,0 +1,19 @@
+Optimised Media|Оптимиз. медиа
+Use optimised media|Использовать оптимиз. медиа
+Optimised|Оптимизировано
+Waiting|Ожидание
+Not optimised|Не оптимизировано
+Read as it is|Читать оригинал
+Optimise All|Оптимизировать всё
+Cancel|Отмена
+Delete Copies|Удалить копии
+Delete All|Удалить всё
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Небольшие копии видеофайлов медиатеки быстро декодируются, обеспечивая плавную работу таймлайна и просмотра. Они хранятся в папке данных и доступны всем проектам; при экспорте используются оригиналы, если на странице вывода не указано иное.
+The viewer plays the copies when there are any|При наличии копий окно просмотра воспроизводит их
+The media pool has no video files.|В медиатеке нет видеофайлов.
+Optimising... {}%|Оптимизация... {}%
+Makes a copy of every video in the media pool|Создаёт копию каждого видео в медиатеке
+Stops making copies; the ones already made are kept|Останавливает создание копий; готовые копии сохраняются
+Deletes the copies of this project's video files|Удаляет копии видеофайлов этого проекта
+Deletes every optimised copy, for every project|Удаляет все оптимизированные копии всех проектов
+Kept in {}|Сохранены в {}

@@ -1,0 +1,19 @@
+Optimised Media|Fínstillt miðlaefni
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Lítil afrit af myndskeiðum miðlasafnsins afkóðast hratt svo tímalínan og forskoðunin haldist hnökralausar. Þau eru vistuð í gagnamöppunni og samnýtt í öllum verkefnum; við útflutning eru frumskrár notaðar nema afhendingarsíðan kveði á um annað.
+Use optimised media|Nota fínstillt miðlaefni
+The viewer plays the copies when there are any|Forskoðunin spilar afritin ef þau eru til
+The media pool has no video files.|Engin myndskeið eru í miðlasafninu.
+Optimising... {}%|Fínstilli... {}%
+Waiting|Bíður
+Optimised|Fínstillt
+Read as it is|Lesa frumskrá
+Not optimised|Ófínstillt
+Optimise All|Fínstilla allt
+Makes a copy of every video in the media pool|Afritar hvert myndskeið í miðlasafninu
+Cancel|Hætta við
+Stops making copies; the ones already made are kept|Stöðvar afritun; afrit sem þegar eru gerð haldast
+Delete Copies|Eyða afritum
+Deletes the copies of this project's video files|Eyðir afritum myndskeiða þessa verkefnis
+Delete All|Eyða öllu
+Deletes every optimised copy, for every project|Eyðir öllum fínstilltum afritum í öllum verkefnum
+Kept in {}|Vistað í {}

@@ -1,0 +1,10 @@
+Shortcut preset|Zestaw skrótów
+Custom shortcuts|Własne skróty
+Picasso default|Domyślny Picasso
+Resolve-style essentials|Podstawy stylu Resolve
+Beginner-safe|Bezpieczny dla początkujących
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete pozostawia przerwę; Shift+Delete ją zamyka.
+Apply preset and replace current shortcuts?|Zastosować zestaw i zastąpić bieżące skróty?
+Apply preset|Zastosuj zestaw
+Current page|Bieżąca strona
+Open workspace|Otwórz obszar roboczy

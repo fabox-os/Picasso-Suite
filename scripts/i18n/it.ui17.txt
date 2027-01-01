@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Montaggio IA / MCP
+Connect an MCP-compatible AI client|Collega un client IA compatibile MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Il montaggio in cloud usa la chiave API e il modello del tuo client MCP. Il bridge Picasso non richiede credenziali né porte di rete.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|I sottotitoli in cloud usano un servizio separato e facoltativo in Crea sottotitoli dall'audio. I modelli locali sono facoltativi e non inclusi.
+1. Dedicated project workspace|1. Cartella di lavoro del progetto
+Choose workspace…|Scegli cartella…
+Not selected|Non scelto
+Copy your saved project and media into this folder to scope the client's access.|Copia il progetto salvato e i file in questa cartella per limitare l'accesso del client.
+2. Picasso bridge executable|2. Programma bridge Picasso
+Choose executable…|Scegli programma…
+Select an installed bridge|Scegli un bridge installato
+3. Client connection|3. Connessione del client
+Copy MCP configuration|Copia configurazione MCP
+Show configuration|Mostra configurazione
+4. Open an AI-edited snapshot|4. Apri una copia montata dall'IA
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Il client modifica un progetto separato. Apri tu la copia salvata; il tuo progetto non cambia mai da solo.
+Save the current project first.|Salva prima il progetto.
+Open saved snapshot…|Apri copia salvata…
+5. Review and apply to this project|5. Controlla e applica a questo progetto
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Esporta una copia base. Chiedi al client una richiesta di modifica (.picasso-edit.json), controllala e applicala come un unico passo di Annulla.
+Export review base…|Esporta copia base…
+Review edit request…|Controlla richiesta…
+Color Keyframes|Keyframe colore
+Parameter|Parametro
+Value|Valore
+Exposure (stops)|Esposizione (stop)
+Linear|Lineare
+Smooth|Morbida
+◆ Update key|◆ Aggiorna chiave
+◇ Add key|◇ Aggiungi chiave
+← Previous|← Precedente
+Next →|Successivo →
+Frame {} / {}|Fotogramma {} / {}
+{} key(s) · click graph to scrub|{} chiave/i · clicca il grafico per scorrere
+Audio output buses|Bus di uscita audio
+Stereo submixes → Main|Submix stereo → Principale
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Ogni traccia ha un'uscita. Guadagno, bilanciamento, muto e insert del bus valgono in riproduzione ed esportazione. L'uscita fisica resta il dispositivo stereo scelto.
+Buses|Bus
++ Add bus|+ Aggiungi bus
+Name|Nome
+Output|Uscita
+Main|Principale
+Balance|Bilanciamento
+Mute bus|Muto bus
+Bus equalizer|Equalizzatore del bus
+Bus dynamics|Dinamica del bus
+Bus inserts ({})|Insert del bus ({})
+Add sound effect|Aggiungi effetto
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Gli insert elaborano tutto il bus prima di guadagno e bilanciamento. Applica per ascoltare e salvare. Le clip composte a velocità 1× mantengono gli insert interni. Per composte accelerate o invertite, fai prima il bounce.
+Apply|Applica
+Remove bus|Rimuovi bus
+Track outputs|Uscite delle tracce
+{} track(s) → {}|{} traccia/e → {}
+Ring out after last clip (extend timeline)|Lascia la coda dopo l'ultima clip
+Up|Su
+Down|Giù
+Drive|Drive
+Ceiling|Tetto
+Search for a menu command|Cerca un comando del menu
+Matching menu commands|Comandi trovati
+No commands match your search|Nessun comando trovato
+Source Tape|Nastro sorgente
+Pool order · picture and audio|Ordine dei media · video e audio
+Play tape|Riproduci
+Previous clip|Clip precedente
+Next clip|Clip successiva
+In|Ini.
+Out|Fine
+Clear|Cancella
+Full source|Clip intera
+Shot Match - Reference Still|Abbina inquadratura - Fermo di riferimento
+Match a shot to a gallery reference|Abbina un'inquadratura a un fermo della galleria
+Robust dark/light and median channel matching, applied in a new editable node.|Abbina ombre, luci e mediane per canale in un nuovo nodo modificabile.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Scegli un fermo con luce e inquadratura simili; non è una calibrazione con cartella colore.
+Reference still|Fermo di riferimento
+Grab current frame as reference|Usa fotogramma attuale
+Match strength|Intensità
+Add match node|Aggiungi nodo
+Color Warper - Hue / Saturation|Deformazione - Tinta / Saturazione
+HUE / SATURATION MESH|GRIGLIA TINTA / SATURAZIONE
+Move a point to change nearby colours; the centre stays neutral.|Sposta un punto per cambiare i colori vicini; il centro resta neutro.
+Preserve luminance|Mantieni luminanza
+Hue (degrees)|Tinta (gradi)
+Saturation|Saturazione
+Reset selected|Ripristina punto
+Double-click any point to restore its original colour.|Doppio clic su un punto per ripristinarne il colore.
+BRANCHED COMPOSITION|COMPOSIZIONE A RAMI
+SERIAL COMPOSITION|COMPOSIZIONE IN SERIE
++ Add tool…|+ Strumento…
+Edit merge…|Modifica unione…
++ Split / Merge|+ Dividi / Unisci
+{} effect(s) · select a node to edit|{} effetto/i · scegli un nodo da modificare
+Clip Blur Effects|Sfocature della clip
+Clip-level native effects. Order and composition routing are available in Spectra.|Effetti nativi della clip. Ordine e percorsi si cambiano in Spectra.
+Add effect|Aggiungi
+Open Spectra|Apri Spectra
+Enable effect|Attiva effetto
+Remove this effect|Rimuovi effetto
+Optional local speech recognition|Voce locale (facoltativa)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Chiavi a {} s · ◇ aggiunge / ◆ toglie al cursore; tra le chiavi la variazione è lineare.
+Selected: {}° / {}%|Punto: {}° / {}%
+Primaries|Primarie

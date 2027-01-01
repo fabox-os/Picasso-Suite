@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Edició amb IA / MCP
+Connect an MCP-compatible AI client|Connecta un client d'IA compatible amb MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|L'edició al núvol fa servir la clau API i el model del teu client MCP. El pont Picasso no necessita credencials ni port de xarxa.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Els subtítols al núvol fan servir un servei a part i opcional a Crea subtítols de l'àudio. Els models locals són opcionals i no s'inclouen.
+1. Dedicated project workspace|1. Carpeta de treball del projecte
+Choose workspace…|Tria carpeta…
+Not selected|Sense triar
+Copy your saved project and media into this folder to scope the client's access.|Copia el projecte desat i els fitxers a aquesta carpeta per limitar l'accés del client.
+2. Picasso bridge executable|2. Executable del pont Picasso
+Choose executable…|Tria programa…
+Select an installed bridge|Tria un pont instal·lat
+3. Client connection|3. Connexió del client
+Copy MCP configuration|Copia la configuració MCP
+Show configuration|Mostra la configuració
+4. Open an AI-edited snapshot|4. Obre una còpia editada per la IA
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|El client edita un projecte a part. Obre tu la còpia desada; el teu projecte mai no canvia sol.
+Save the current project first.|Desa primer el projecte.
+Open saved snapshot…|Obre la còpia desada…
+5. Review and apply to this project|5. Revisa i aplica a aquest projecte
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Exporta una còpia base. Demana al client una sol·licitud d'edició (.picasso-edit.json), revisa-la i aplica-la com un sol pas de Desfés.
+Export review base…|Exporta la base…
+Review edit request…|Revisa la sol·licitud…
+Color Keyframes|Fotogrames clau de color
+Parameter|Paràmetre
+Value|Valor
+Exposure (stops)|Exposició (passos)
+Linear|Lineal
+Smooth|Suau
+◆ Update key|◆ Actualitza clau
+◇ Add key|◇ Afegeix clau
+← Previous|← Anterior
+Next →|Següent →
+Frame {} / {}|Fotograma {} / {}
+{} key(s) · click graph to scrub|{} clau(s) · clica la corba per recórrer-la
+Audio output buses|Busos de sortida d'àudio
+Stereo submixes → Main|Submescles estèreo → Principal
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Cada pista té una sortida. El guany, el balanç, el silenci i els inserts del bus afecten la reproducció i l'exportació. La sortida física continua al dispositiu estèreo triat.
+Buses|Busos
++ Add bus|+ Afegeix bus
+Name|Nom
+Output|Sortida
+Main|Principal
+Balance|Balanç
+Mute bus|Silencia el bus
+Bus equalizer|Equalitzador del bus
+Bus dynamics|Dinàmica del bus
+Bus inserts ({})|Inserts del bus ({})
+Add sound effect|Afegeix un efecte
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Els inserts processen tot el bus abans del guany i el balanç. Aplica per escoltar i desar. Els clips compostos a 1× conserven els inserts interns. Per als accelerats o invertits, fes abans un bounce.
+Apply|Aplica
+Remove bus|Treu el bus
+Track outputs|Sortides de pistes
+{} track(s) → {}|{} pista(es) → {}
+Ring out after last clip (extend timeline)|Deixa sonar la cua després de l'últim clip
+Up|Puja
+Down|Baixa
+Drive|Drive
+Ceiling|Sostre
+Search for a menu command|Cerca una ordre del menú
+Matching menu commands|Ordres trobades
+No commands match your search|Cap ordre coincideix
+Source Tape|Cinta font
+Pool order · picture and audio|Ordre dels mitjans · imatge i so
+Play tape|Reprodueix
+Previous clip|Clip anterior
+Next clip|Clip següent
+In|Ent.
+Out|Sort.
+Clear|Neteja
+Full source|Clip sencer
+Shot Match - Reference Still|Iguala el pla - Foto de referència
+Match a shot to a gallery reference|Iguala un pla amb una foto de la galeria
+Robust dark/light and median channel matching, applied in a new editable node.|Iguala ombres, llums i medianes per canal en un node editable nou.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Tria una foto amb llum i enquadrament semblants; no és un calibratge amb carta de color.
+Reference still|Foto de referència
+Grab current frame as reference|Fes servir el fotograma
+Match strength|Intensitat
+Add match node|Afegeix node
+Color Warper - Hue / Saturation|Deformador - To / Saturació
+HUE / SATURATION MESH|MALLA DE TO / SATURACIÓ
+Move a point to change nearby colours; the centre stays neutral.|Mou un punt per canviar els colors propers; el centre queda neutre.
+Preserve luminance|Conserva la luminància
+Hue (degrees)|To (graus)
+Saturation|Saturació
+Reset selected|Restableix el punt
+Double-click any point to restore its original colour.|Doble clic en un punt per recuperar-ne el color.
+BRANCHED COMPOSITION|COMPOSICIÓ EN BRANQUES
+SERIAL COMPOSITION|COMPOSICIÓ EN SÈRIE
++ Add tool…|+ Eina…
+Edit merge…|Edita la fusió…
++ Split / Merge|+ Divideix / Fusiona
+{} effect(s) · select a node to edit|{} efecte(s) · tria un node per editar
+Clip Blur Effects|Desenfocaments del clip
+Clip-level native effects. Order and composition routing are available in Spectra.|Efectes natius del clip. L'ordre i les rutes es canvien a Spectra.
+Add effect|Afegeix
+Open Spectra|Obre Spectra
+Enable effect|Activa l'efecte
+Remove this effect|Treu l'efecte
+Optional local speech recognition|Veu local (opcional)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Claus a {} s · ◇ afegeix / ◆ treu al cursor; entre claus el canvi és lineal.
+Selected: {}° / {}%|Punt: {}° / {}%
+Primaries|Primàries

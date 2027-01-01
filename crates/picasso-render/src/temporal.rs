@@ -18,6 +18,7 @@ pub(crate) fn offsets(kind: EffectKind, a: f32, local: u64) -> Vec<i64> {
     match kind {
         EffectKind::Echo => (1..=3).map(|i| -2 * i).collect(),
         EffectKind::Strobe => vec![-((local % strobe_hold(a)) as i64)],
+        EffectKind::StopMotion=>vec![-((local % (1+(a.clamp(0.0,1.0)*23.0).round() as u64)) as i64)],
         EffectKind::MotionTrails => (1..=4).map(|i| -i).collect(),
         EffectKind::Smear => vec![-2, -1, 1, 2],
         EffectKind::MotionBlur => vec![-1, 1],
@@ -188,17 +189,17 @@ pub(crate) fn apply(
     layer: &mut [u8],
     (w, h): (usize, usize),
     local: u64,
-    frames: &[Vec<u8>],
+    frames: &[impl AsRef<[u8]>],
 ) {
     let want = offsets(kind, a, local).len();
     if a <= 0.0 || frames.len() != want || w == 0 || h == 0 || layer.len() < w * h * 4 {
         return;
     }
     let len = w * h * 4;
-    if frames.iter().any(|f| f.len() < len) {
+    if frames.iter().any(|f| f.as_ref().len() < len) {
         return;
     }
-    let refs: Vec<&[u8]> = frames.iter().map(|f| &f[..len]).collect();
+    let refs: Vec<&[u8]> = frames.iter().map(|f| &f.as_ref()[..len]).collect();
     let strength = (a * 2.0).clamp(0.0, 1.0);
     let layer = &mut layer[..len];
     match kind {
@@ -214,7 +215,7 @@ pub(crate) fn apply(
                 out
             });
         }
-        EffectKind::Strobe => {
+        EffectKind::Strobe | EffectKind::StopMotion => {
             if let Some(held) = refs.first() {
                 layer.copy_from_slice(held);
             }

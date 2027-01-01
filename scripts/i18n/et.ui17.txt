@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI-montaaž / MCP
+Connect an MCP-compatible AI client|Ühenda MCP-toega AI-klient
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Pilvemontaaž kasutab sinu MCP-kliendi API-võtit ja mudelit. Picasso sild ei vaja sisselogimist ega võrguporti.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Pilvesubtiitrid kasutavad eraldi valikulist teenust jaotises Loo helist subtiitrid. Kohalikud mudelid on valikulised ja neid pole kaasas.
+1. Dedicated project workspace|1. Projekti töökaust
+Choose workspace…|Vali kaust…
+Not selected|Valimata
+Copy your saved project and media into this folder to scope the client's access.|Kopeeri salvestatud projekt ja meedia sellesse kausta, et piirata kliendi ligipääsu.
+2. Picasso bridge executable|2. Picasso silla programm
+Choose executable…|Vali programm…
+Select an installed bridge|Vali paigaldatud sild
+3. Client connection|3. Kliendi ühendus
+Copy MCP configuration|Kopeeri MCP seadistus
+Show configuration|Näita seadistust
+4. Open an AI-edited snapshot|4. Ava AI muudetud koopia
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Klient muudab eraldi projekti. Ava salvestatud koopia ise; sinu projekt ei muutu kunagi iseenesest.
+Save the current project first.|Salvesta enne projekt.
+Open saved snapshot…|Ava salvestatud koopia…
+5. Review and apply to this project|5. Vaata üle ja rakenda sellele projektile
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Ekspordi alguskoopia. Küsi kliendilt muudatustaotlus (.picasso-edit.json), vaata see üle ja rakenda ühe tagasivõetava sammuna.
+Export review base…|Ekspordi alus…
+Review edit request…|Vaata taotlust…
+Color Keyframes|Värvi võtmekaadrid
+Parameter|Parameeter
+Value|Väärtus
+Exposure (stops)|Säri (astmed)
+Linear|Lineaarne
+Smooth|Sujuv
+◆ Update key|◆ Uuenda võtit
+◇ Add key|◇ Lisa võti
+← Previous|← Eelmine
+Next →|Järgmine →
+Frame {} / {}|Kaader {} / {}
+{} key(s) · click graph to scrub|{} võtit · kerimiseks klõpsa graafikul
+Audio output buses|Heli väljundsiinid
+Stereo submixes → Main|Stereo-alammiksid → Pea
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Igal rajal on üks väljund. Siini tase, tasakaal, vaigistus ja insertid mõjutavad taasesitust ja eksporti. Füüsiline väljund on endiselt valitud stereoseade.
+Buses|Siinid
++ Add bus|+ Lisa siin
+Name|Nimi
+Output|Väljund
+Main|Pea
+Balance|Tasakaal
+Mute bus|Vaigista siin
+Bus equalizer|Siini ekvalaiser
+Bus dynamics|Siini dünaamika
+Bus inserts ({})|Siini insertid ({})
+Add sound effect|Lisa efekt
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Insertid töötlevad kogu siini enne taset ja tasakaalu. Kuulamiseks ja salvestamiseks rakenda. 1× liitklipid säilitavad oma insertid. Kiirendatud või tagurpidi klipid miksi enne kokku.
+Apply|Rakenda
+Remove bus|Eemalda siin
+Track outputs|Radade väljundid
+{} track(s) → {}|{} rada → {}
+Ring out after last clip (extend timeline)|Lase sabal pärast viimast klippi kõlada
+Up|Üles
+Down|Alla
+Drive|Drive
+Ceiling|Lagi
+Search for a menu command|Otsi menüükäsku
+Matching menu commands|Leitud käsud
+No commands match your search|Sobivaid käske pole
+Source Tape|Allikalint
+Pool order · picture and audio|Meedia järjekord · pilt ja heli
+Play tape|Esita
+Previous clip|Eelmine klipp
+Next clip|Järgmine klipp
+In|Algus
+Out|Lõpp
+Clear|Tühjenda
+Full source|Kogu klipp
+Shot Match - Reference Still|Võtte sobitamine - Võrdluspilt
+Match a shot to a gallery reference|Sobita võte galerii pildiga
+Robust dark/light and median channel matching, applied in a new editable node.|Sobitab varjud, heledad ja kanalite mediaanid uues muudetavas sõlmes.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Vali sarnase valguse ja kadreeringuga pilt; see pole värvikaardiga kalibreerimine.
+Reference still|Võrdluspilt
+Grab current frame as reference|Võta praegune kaader
+Match strength|Tugevus
+Add match node|Lisa sõlm
+Color Warper - Hue / Saturation|Värvimoonutaja - Toon / Küllastus
+HUE / SATURATION MESH|TOONI- / KÜLLASTUSVÕRK
+Move a point to change nearby colours; the centre stays neutral.|Lähedaste värvide muutmiseks liiguta punkti; keskkoht jääb neutraalseks.
+Preserve luminance|Säilita heledus
+Hue (degrees)|Toon (kraadid)
+Saturation|Küllastus
+Reset selected|Lähtesta punkt
+Double-click any point to restore its original colour.|Algse värvi taastamiseks topeltklõpsa punktil.
+BRANCHED COMPOSITION|HARGNEV KOMPOSITSIOON
+SERIAL COMPOSITION|JADAKOMPOSITSIOON
++ Add tool…|+ Tööriist…
+Edit merge…|Muuda liitmist…
++ Split / Merge|+ Jaga / Liida
+{} effect(s) · select a node to edit|{} efekti · vali muudetav sõlm
+Clip Blur Effects|Klipi hägustused
+Clip-level native effects. Order and composition routing are available in Spectra.|Klipi sisseehitatud efektid. Järjekorda ja suunamist muudetakse Spectras.
+Add effect|Lisa
+Open Spectra|Ava Spectra
+Enable effect|Efekt sees
+Remove this effect|Eemalda efekt
+Optional local speech recognition|Kohalik kõne (valikuline)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Võtmed ajal {} s · ◇ lisab / ◆ eemaldab taasesituspeas; vahepeal lineaarne.
+Selected: {}° / {}%|Punkt: {}° / {}%
+Primaries|Põhivärvid

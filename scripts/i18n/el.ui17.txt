@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Μοντάζ με AI / MCP
+Connect an MCP-compatible AI client|Σύνδεση προγράμματος AI με MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Το μοντάζ στο cloud χρησιμοποιεί το κλειδί API και το μοντέλο του MCP σας. Η γέφυρα Picasso δεν χρειάζεται διαπιστευτήρια ή θύρα δικτύου.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Οι υπότιτλοι στο cloud χρησιμοποιούν ξεχωριστή προαιρετική υπηρεσία στη Δημιουργία υποτίτλων από ήχο. Τα τοπικά μοντέλα είναι προαιρετικά και δεν περιλαμβάνονται.
+1. Dedicated project workspace|1. Φάκελος εργασίας του έργου
+Choose workspace…|Επιλογή φακέλου…
+Not selected|Χωρίς επιλογή
+Copy your saved project and media into this folder to scope the client's access.|Αντιγράψτε το αποθηκευμένο έργο και τα αρχεία σε αυτόν τον φάκελο για να περιορίσετε την πρόσβαση.
+2. Picasso bridge executable|2. Πρόγραμμα γέφυρας Picasso
+Choose executable…|Επιλογή αρχείου…
+Select an installed bridge|Επιλέξτε εγκατεστημένη γέφυρα
+3. Client connection|3. Σύνδεση προγράμματος
+Copy MCP configuration|Αντιγραφή ρυθμίσεων MCP
+Show configuration|Εμφάνιση ρυθμίσεων
+4. Open an AI-edited snapshot|4. Άνοιγμα αντιγράφου από το AI
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Το πρόγραμμα επεξεργάζεται ξεχωριστό έργο. Ανοίξτε εσείς το αντίγραφο· το έργο σας δεν αλλάζει μόνο του.
+Save the current project first.|Αποθηκεύστε πρώτα το έργο.
+Open saved snapshot…|Άνοιγμα αντιγράφου…
+5. Review and apply to this project|5. Έλεγχος και εφαρμογή σε αυτό το έργο
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Εξαγάγετε ένα αρχικό αντίγραφο. Ζητήστε αίτημα αλλαγών (.picasso-edit.json), ελέγξτε το και εφαρμόστε το ως ένα βήμα αναίρεσης.
+Export review base…|Εξαγωγή βάσης…
+Review edit request…|Έλεγχος αιτήματος…
+Color Keyframes|Καρέ-κλειδιά χρώματος
+Parameter|Παράμετρος
+Value|Τιμή
+Exposure (stops)|Έκθεση (στοπ)
+Linear|Γραμμική
+Smooth|Ομαλή
+◆ Update key|◆ Ενημέρωση
+◇ Add key|◇ Νέο κλειδί
+← Previous|← Προηγ.
+Next →|Επόμ. →
+Frame {} / {}|Καρέ {} / {}
+{} key(s) · click graph to scrub|{} κλειδιά · κλικ στο γράφημα για κύλιση
+Audio output buses|Δίαυλοι εξόδου ήχου
+Stereo submixes → Main|Στερεοφωνικές υπομίξεις → Κύριος
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Κάθε κομμάτι έχει μία έξοδο. Στάθμη, ισορροπία, σίγαση και inserts του διαύλου ισχύουν στην αναπαραγωγή και την εξαγωγή. Η φυσική έξοδος μένει η επιλεγμένη συσκευή.
+Buses|Δίαυλοι
++ Add bus|+ Νέος δίαυλος
+Name|Όνομα
+Output|Έξοδος
+Main|Κύριος
+Balance|Ισορροπία
+Mute bus|Σίγαση διαύλου
+Bus equalizer|Ισοσταθμιστής διαύλου
+Bus dynamics|Δυναμική διαύλου
+Bus inserts ({})|Inserts διαύλου ({})
+Add sound effect|Προσθήκη εφέ
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Τα inserts επεξεργάζονται όλο τον δίαυλο πριν από στάθμη και ισορροπία. Εφαρμόστε για ακρόαση και αποθήκευση. Τα σύνθετα κλιπ στο 1× κρατούν τα inserts τους. Τα γρήγορα ή ανάστροφα κάντε τα πρώτα bounce.
+Apply|Εφαρμογή
+Remove bus|Αφαίρεση διαύλου
+Track outputs|Έξοδοι κομματιών
+{} track(s) → {}|{} κομμάτια → {}
+Ring out after last clip (extend timeline)|Διατήρηση ουράς μετά το τελευταίο κλιπ
+Up|Πάνω
+Down|Κάτω
+Drive|Drive
+Ceiling|Οροφή
+Search for a menu command|Αναζήτηση εντολής μενού
+Matching menu commands|Εντολές που βρέθηκαν
+No commands match your search|Καμία εντολή δεν ταιριάζει
+Source Tape|Ταινία πηγής
+Pool order · picture and audio|Σειρά μέσων · εικόνα και ήχος
+Play tape|Αναπαραγωγή
+Previous clip|Προηγ. κλιπ
+Next clip|Επόμ. κλιπ
+In|Αρχή
+Out|Τέλος
+Clear|Καθαρισμός
+Full source|Όλο το κλιπ
+Shot Match - Reference Still|Ταίριασμα πλάνου - Εικόνα αναφοράς
+Match a shot to a gallery reference|Ταίριασμα πλάνου με εικόνα της συλλογής
+Robust dark/light and median channel matching, applied in a new editable node.|Ταιριάζει σκιές, φώτα και διάμεσους ανά κανάλι σε νέο κόμβο.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Διαλέξτε εικόνα με παρόμοιο φως και κάδρο· δεν είναι βαθμονόμηση με χρωματικό χάρτη.
+Reference still|Εικόνα αναφοράς
+Grab current frame as reference|Χρήση τρέχοντος καρέ
+Match strength|Ένταση
+Add match node|Νέος κόμβος
+Color Warper - Hue / Saturation|Παραμόρφωση χρώματος - Απόχρωση / Κορεσμός
+HUE / SATURATION MESH|ΠΛΕΓΜΑ ΑΠΟΧΡΩΣΗΣ / ΚΟΡΕΣΜΟΥ
+Move a point to change nearby colours; the centre stays neutral.|Μετακινήστε ένα σημείο για αλλαγή των κοντινών χρωμάτων· το κέντρο μένει ουδέτερο.
+Preserve luminance|Διατήρηση φωτεινότητας
+Hue (degrees)|Απόχρωση (μοίρες)
+Saturation|Κορεσμός
+Reset selected|Επαναφορά σημείου
+Double-click any point to restore its original colour.|Διπλό κλικ σε σημείο για το αρχικό χρώμα.
+BRANCHED COMPOSITION|ΔΙΑΚΛΑΔΙΣΜΕΝΗ ΣΥΝΘΕΣΗ
+SERIAL COMPOSITION|ΣΕΙΡΙΑΚΗ ΣΥΝΘΕΣΗ
++ Add tool…|+ Εργαλείο…
+Edit merge…|Αλλαγή ένωσης…
++ Split / Merge|+ Διαχωρ. / Ένωση
+{} effect(s) · select a node to edit|{} εφέ · επιλέξτε κόμβο για αλλαγή
+Clip Blur Effects|Θολώματα του κλιπ
+Clip-level native effects. Order and composition routing are available in Spectra.|Ενσωματωμένα εφέ του κλιπ. Σειρά και διαδρομές αλλάζουν στο Spectra.
+Add effect|Προσθήκη
+Open Spectra|Άνοιγμα Spectra
+Enable effect|Ενεργό εφέ
+Remove this effect|Αφαίρεση εφέ
+Optional local speech recognition|Τοπική ομιλία (προαιρ.)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Κλειδιά στα {} δ · ◇ προσθήκη / ◆ αφαίρεση στην κεφαλή· ενδιάμεσα γραμμικά.
+Selected: {}° / {}%|Σημείο: {}° / {}%
+Primaries|Βασικά

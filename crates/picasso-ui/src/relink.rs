@@ -87,7 +87,13 @@ impl StudioApp {
                     | MediaSource::Image { path } => path,
                     _ => return None,
                 };
-                if path.trim().is_empty() || Path::new(path).exists() {
+                #[cfg(not(target_arch = "wasm32"))]
+                let exists = !path.trim().is_empty()
+                    && picasso_decode::refuse_path(path).is_none()
+                    && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
+                #[cfg(target_arch = "wasm32")]
+                let exists = false;
+                if exists {
                     return None;
                 }
                 Some(Missing {
@@ -101,6 +107,7 @@ impl StudioApp {
     }
 
     /// A folder was chosen: looks through it in the background.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn search_for_media(&mut self, folder: String) {
         let missing = self.missing_media();
         if missing.is_empty() {
@@ -129,6 +136,7 @@ impl StudioApp {
     }
 
     /// The search came back: points the media at what was found, as one undo step.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_relink(
         &mut self,
         found: Vec<FoundFile>,
@@ -193,12 +201,12 @@ pub(crate) fn find(missing: &[Missing], folder: &Path) -> Search {
     // stand for both takes, so neither is relinked.
     let mut shared: HashMap<String, usize> = HashMap::new();
     for item in missing {
-        if let Some(key) = name_key(&item.path) {
+        if let Some(key) = missing_key(item) {
             *shared.entry(key).or_default() += 1;
         }
     }
     for item in missing {
-        let Some(key) = name_key(&item.path) else {
+        let Some(key) = missing_key(item) else {
             search.absent.push(item.name.clone());
             continue;
         };
@@ -230,6 +238,21 @@ pub(crate) fn find(missing: &[Missing], folder: &Path) -> Search {
     search
 }
 
+/// Empty locators are deliberately offline. The display name may contain a safe basename
+/// from an imported exchange file; it is only a comparison key inside the chosen folder.
+fn missing_key(item: &Missing) -> Option<String> {
+    if !item.path.is_empty() {
+        return name_key(&item.path);
+    }
+    if item.name.is_empty()
+        || item.name.contains(['/', '\\', ':'])
+        || item.name.chars().any(char::is_control)
+        || matches!(item.name.as_str(), "." | "..")
+    {
+        return None;
+    }
+    name_key(&item.name)
+}
 /// The lowercase file name of a path, which is what a relink matches on.
 fn name_key(path: &str) -> Option<String> {
     Path::new(path)
@@ -240,6 +263,13 @@ fn name_key(path: &str) -> Option<String> {
 /// Every file under `folder`, by lowercase file name.
 fn index(folder: &Path) -> HashMap<String, Vec<PathBuf>> {
     let mut by_name: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
+        return by_name;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if picasso_decode::refuse_path(&folder.to_string_lossy()).is_some() {
+        return by_name;
+    }
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
@@ -253,11 +283,13 @@ fn index(folder: &Path) -> HashMap<String, Vec<PathBuf>> {
             if seen >= MAX_FILES {
                 break;
             }
-            let Ok(kind) = entry.file_type() else { continue };
+            seen += 1; // Bound all entries, including directories and rejected links.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 stack.push((entry.path(), depth + 1));
             } else if kind.is_file() {
-                seen += 1;
                 if let Some(name) = entry.file_name().to_str() {
                     by_name
                         .entry(name.to_lowercase())
@@ -352,7 +384,10 @@ mod tests {
             &[missing(1, "/card1/A001.mov"), missing(2, "/card2/A001.mov")],
             &dir,
         );
-        assert!(search.found.is_empty(), "one file cannot stand for two takes");
+        assert!(
+            search.found.is_empty(),
+            "one file cannot stand for two takes"
+        );
         assert_eq!(search.ambiguous.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -544,5 +579,51 @@ mod tests {
             app.status.text,
             "Every media file is where the project says it is"
         );
+    }
+}
+
+#[cfg(test)]
+mod offline_security_tests {
+    use super::*;
+    #[test]
+    fn offline_basename_relinks_only_under_explicit_folder_and_symlink_is_not_followed() {
+        let root = std::env::temp_dir().join(format!("picasso-safe-relink-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let chosen = root.join("chosen");
+        std::fs::create_dir(&chosen).unwrap();
+        let external = root.join("outside.mov");
+        std::fs::write(&external, b"local synthetic").unwrap();
+        let known = chosen.join("inside.mov");
+        std::fs::write(&known, b"local synthetic").unwrap();
+        let items = [
+            Missing {
+                media: picasso_core::MediaId(1),
+                name: "inside.mov".into(),
+                path: String::new(),
+                audio: false,
+            },
+            Missing {
+                media: picasso_core::MediaId(2),
+                name: "../outside.mov".into(),
+                path: String::new(),
+                audio: false,
+            },
+        ];
+        let result = find(&items, &chosen);
+        assert_eq!(result.found.len(), 1);
+        assert_eq!(result.found[0].path, known.to_string_lossy());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&external, chosen.join("outside.mov")).unwrap();
+            let item = Missing {
+                media: picasso_core::MediaId(3),
+                name: "outside.mov".into(),
+                path: String::new(),
+                audio: false,
+            };
+            assert!(find(&[item], &chosen).found.is_empty());
+        }
+        assert_eq!(std::fs::read(&external).unwrap(), b"local synthetic");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

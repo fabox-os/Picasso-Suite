@@ -1,4 +1,4 @@
-//! OpenFX discovery, binary inventory and isolated single-frame CPU Filter hosting.
+//! OpenFX discovery, binary inventory and isolated single-frame CPU Filter and restricted General hosting.
 pub mod cpu;
 mod discovery;
 mod process;
@@ -7,7 +7,7 @@ mod process;
 mod worker;
 
 pub use discovery::{discover, standard_roots, Discovery};
-pub use process::{inspect, worker_entry};
+pub use process::{inspect, inspect_pinned, worker_entry, BinaryStamp};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Plugin {

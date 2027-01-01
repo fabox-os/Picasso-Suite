@@ -113,8 +113,16 @@ impl Curves {
         for points in self.points.iter_mut().chain(self.hue_points.iter_mut()) {
             sanitize_points(points);
         }
-        for v in self.intensity.iter_mut().chain(self.hue_intensity.iter_mut()) {
-            *v = if v.is_finite() { v.clamp(0.0, 100.0) } else { 100.0 };
+        for v in self
+            .intensity
+            .iter_mut()
+            .chain(self.hue_intensity.iter_mut())
+        {
+            *v = if v.is_finite() {
+                v.clamp(0.0, 100.0)
+            } else {
+                100.0
+            };
         }
         for (v, d) in self.soft_clip.iter_mut().zip(SOFT_CLIP_NONE) {
             *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
@@ -234,12 +242,26 @@ impl Curves {
 
     /// The point of curve `curve` nearest `[x, y]`, if one is within `radius` (in the same 0..1
     /// units, measured separately along each axis with `aspect` = width / height of the graph).
-    pub fn point_near(&self, curve: usize, x: f32, y: f32, radius: f32, aspect: f32) -> Option<usize> {
+    pub fn point_near(
+        &self,
+        curve: usize,
+        x: f32,
+        y: f32,
+        radius: f32,
+        aspect: f32,
+    ) -> Option<usize> {
         near_in(self.points.get(curve)?, x, y, radius, aspect)
     }
 
     /// The point of hue/sat/lum curve `mode` nearest `[x, y]`, like [`Curves::point_near`].
-    pub fn hue_point_near(&self, mode: usize, x: f32, y: f32, radius: f32, aspect: f32) -> Option<usize> {
+    pub fn hue_point_near(
+        &self,
+        mode: usize,
+        x: f32,
+        y: f32,
+        radius: f32,
+        aspect: f32,
+    ) -> Option<usize> {
         near_in(self.hue_points.get(mode)?, x, y, radius, aspect)
     }
 }
@@ -287,7 +309,10 @@ fn move_in(points: &mut [[f32; 2]], index: usize, x: f32, y: f32) {
     } else if index == n - 1 {
         1.0
     } else {
-        x.clamp(points[index - 1][0] + MIN_GAP, points[index + 1][0] - MIN_GAP)
+        x.clamp(
+            points[index - 1][0] + MIN_GAP,
+            points[index + 1][0] - MIN_GAP,
+        )
     };
     points[index] = [x, y.clamp(0.0, 1.0)];
 }
@@ -360,6 +385,26 @@ impl CurveTables {
         table.get(i).copied().unwrap_or(v)
     }
 
+    /// Float interpolation through the existing high-resolution table. The legacy nearest
+    /// step lookup remains unchanged; a high-precision serial chain avoids an additional
+    /// quantization of its intermediate RGB components.
+    pub(crate) fn apply_interpolated(&self, channel: usize, v: f32) -> f32 {
+        self.steps
+            .get(channel)
+            .map_or(v, |table| interpolate_table(table, v, v))
+    }
+
+    pub(crate) fn apply_hue_modes_interpolated(&self, rgb: [f32; 3]) -> [f32; 3] {
+        if !self.hue_active {
+            return rgb;
+        }
+        hue_modes(rgb, |mode, x| {
+            self.hue_deltas
+                .get(mode)
+                .map_or(0., |table| interpolate_table(table, x, 0.))
+        })
+    }
+
     /// A pixel through the hue/sat/lum curves, like [`Curves::apply_hue_modes`].
     #[inline]
     pub fn apply_hue_modes(&self, rgb: [f32; 3]) -> [f32; 3] {
@@ -377,6 +422,16 @@ impl CurveTables {
     }
 }
 
+fn interpolate_table(table: &[f32], x: f32, fallback: f32) -> f32 {
+    if table.len() < 2 || !x.is_finite() {
+        return fallback;
+    }
+    let t = x.clamp(0., 1.) * (table.len() - 1) as f32;
+    let a = (t.floor() as usize).min(table.len() - 1);
+    let b = (a + 1).min(table.len() - 1);
+    table[a] + (table[b] - table[a]) * (t - a as f32)
+}
+
 /// A pixel through the hue/sat/lum curves, given how far each curve is from straight at a place
 /// on its graph: the hue turns, and the saturation and luminance scale.
 #[inline]
@@ -387,8 +442,9 @@ fn hue_modes(rgb: [f32; 3], delta: impl Fn(usize, f32) -> f32) -> [f32; 3] {
     let hue_weight = (s / HUE_FULL_CHROMA).min(1.0);
     // Half a turn each way over the height of the graph.
     let turn = delta(HUE_VS_HUE, h) * hue_weight * std::f32::consts::PI;
-    let sat = (1.0 + delta(HUE_VS_SAT, h) * hue_weight + delta(LUM_VS_SAT, l) + delta(SAT_VS_SAT, s))
-        .max(0.0);
+    let sat =
+        (1.0 + delta(HUE_VS_SAT, h) * hue_weight + delta(LUM_VS_SAT, l) + delta(SAT_VS_SAT, s))
+            .max(0.0);
     let lum = (1.0 + delta(HUE_VS_LUM, h) * hue_weight + delta(SAT_VS_LUM, s)).max(0.0);
     let mut out = rgb;
     if (sat - 1.0).abs() > 1e-6 {
@@ -586,7 +642,13 @@ mod tests {
     #[test]
     fn hostile_curves_are_made_safe() {
         let mut c = Curves::default();
-        c.points[Y] = vec![[f32::NAN, 0.5], [0.4, 9.0], [0.4, 0.1], [-3.0, 0.2], [2.0, 0.9]];
+        c.points[Y] = vec![
+            [f32::NAN, 0.5],
+            [0.4, 9.0],
+            [0.4, 0.1],
+            [-3.0, 0.2],
+            [2.0, 0.9],
+        ];
         c.intensity[RED] = f32::INFINITY;
         c.soft_clip[2] = -5.0;
         let s = c.sanitized();
@@ -815,6 +877,9 @@ mod bench {
         for _ in 0..20 {
             std::hint::black_box(curved.curves.tables());
         }
-        println!("BENCH building the tables: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        println!(
+            "BENCH building the tables: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1000.0 / 20.0
+        );
     }
 }

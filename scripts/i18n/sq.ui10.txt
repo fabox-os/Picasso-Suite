@@ -1,0 +1,19 @@
+Optimised Media|Media të optimizuara
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Kopje të vogla të skedarëve video në grupin e mediave dekodohen shpejt për ta mbajtur të rrjedhshme vijën kohore dhe pamjen paraprake. Ruhen në dosjen e të dhënave dhe ndahen mes të gjitha projekteve; eksporti përdor origjinalet, përveçse kur faqja e dorëzimit përcakton ndryshe.
+Use optimised media|Përdor media të optimizuara
+The viewer plays the copies when there are any|Pamja paraprake luan kopjet kur ka të tilla
+The media pool has no video files.|Grupi i mediave nuk ka skedarë video.
+Optimising... {}%|Duke optimizuar... {}%
+Waiting|Në pritje
+Optimised|Optimizuar
+Read as it is|Lexo origjinalin
+Not optimised|Pa optimizuar
+Optimise All|Optimizo të gjitha
+Makes a copy of every video in the media pool|Krijon një kopje të çdo videoje në grupin e mediave
+Cancel|Anulo
+Stops making copies; the ones already made are kept|Ndalon kopjimin; kopjet e krijuara ruhen
+Delete Copies|Fshi kopjet
+Deletes the copies of this project's video files|Fshin kopjet e skedarëve video të këtij projekti
+Delete All|Fshi të gjitha
+Deletes every optimised copy, for every project|Fshin të gjitha kopjet e optimizuara të çdo projekti
+Kept in {}|Ruajtur në {}

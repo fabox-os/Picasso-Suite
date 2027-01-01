@@ -1,0 +1,25 @@
+Edit Media Metadata...|Upraviť metadáta médií...
+Cut at Nearest Beat|Strih na najbližšiu dobu
+Cut Selected Clips on Beats|Strih klipov podľa dôb
+Beat and Custom Looks...|Doby a vlastné vzhľady...
+Corner Pin (Free)|Voľné rohy
+Warper (3×3)|Deformácia (3×3)
+Production Effects|Produkčné efekty
+Drop Shadow|Vrhnutý tieň
+Stop Motion|Fázová animácia
+Night Vision|Nočné videnie
+Camera Overlays|Prekrytia kamery
+Night Vision Overlay|Prekrytie nočného videnia
+Binoculars Overlay|Prekrytie ďalekohľadu
+CCTV Overlay|Prekrytie CCTV
+DSLR Overlay|Prekrytie DSLR
+Video Camera Overlay|Prekrytie videokamery
+Video Call Overlay|Prekrytie videohovoru
+Drone Overlay|Prekrytie dronu
+Motion Smoothing|Vyhladenie pohybu
+Audio Spectrum Bars|Stĺpce zvukového spektra
+Audio Waveform Line|Čiara zvukovej vlny
+Particles|Častice
+Bus Format...|Formát zbernice...
+AI Editing / MCP Setup...|AI strih / Nastavenie MCP...
+IMF Package (HD SDR)...|Balík IMF (HD SDR)...

@@ -35,8 +35,14 @@ pub(crate) fn clip_sound(path: &str, from_seconds: f64, seconds: f64) -> Result<
         let stereo = decoder
             .read_at(first + done as u64, count)
             .map_err(|e| format!("{path}: {e}"))?;
-        let mono: Vec<f32> = stereo.chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5).collect();
-        out.extend(mono.chunks(every).map(|c| c.iter().sum::<f32>() / c.len() as f32));
+        let mono: Vec<f32> = stereo
+            .chunks_exact(2)
+            .map(|s| (s[0] + s[1]) * 0.5)
+            .collect();
+        out.extend(
+            mono.chunks(every)
+                .map(|c| c.iter().sum::<f32>() / c.len() as f32),
+        );
         done += count;
     }
     Ok(out)
@@ -60,6 +66,30 @@ pub(crate) fn sound_path(project: &Project, id: ClipId) -> Option<String> {
     match &project.media(clip.media)?.source {
         MediaSource::Video { path } | MediaSource::Audio { path } => Some(path.clone()),
         _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SyncSound {
+    id: ClipId,
+    name: String,
+    start: u64,
+    /// Original-source audio coordinate of the clip's first visible frame, relative to this
+    /// recording's decoded comparison window, in samples.
+    first: i64,
+    speed: f64,
+    freeze: bool,
+    samples: Vec<f32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SyncSound {
+    fn timeline_offset(&self, source_sample: i64, spf: f64) -> f64 {
+        if self.freeze {
+            0.0
+        } else {
+            (source_sample - self.first) as f64 / f64::from(SYNC_RATE) / spf / self.speed
+        }
     }
 }
 
@@ -105,42 +135,96 @@ impl StudioApp {
         // The earliest clip anchors, so the others move to it; on a tie, the first made.
         let anchor = *ids
             .iter()
-            .min_by_key(|id| project.clip(**id).map_or((u64::MAX, u64::MAX), |(_, c)| (c.start, id.0)))
+            .min_by_key(|id| {
+                project
+                    .clip(**id)
+                    .map_or((u64::MAX, u64::MAX), |(_, c)| (c.start, id.0))
+            })
             .ok_or("select two clips or more to align")?;
-        let mut sounds: Vec<(ClipId, String, u64, Vec<f32>)> = Vec::new();
+        let mut sounds: Vec<SyncSound> = Vec::new();
         for id in ids {
             let (_, clip) = project.clip(*id).ok_or("a clip is gone")?;
             let path = sound_path(project, *id)
                 .ok_or_else(|| format!("{} has no file to take the sound from", clip.name))?;
-            if clip.reverse || clip.freeze || (clip.speed - 1.0).abs() > 1e-3 {
-                return Err(format!(
-                    "{} is reversed, frozen or at another speed: align clips at normal speed",
-                    clip.name
-                ));
-            }
-            let from = clip.source_in as f64 * seconds_per_frame;
-            let span = (clip.duration as f64 * seconds_per_frame).min(WINDOW_SECONDS);
+            let first = clip.source_frame_at(clip.start) as f64 * seconds_per_frame;
+            let source_start = clip.source_in as f64 * seconds_per_frame;
+            let source_span = clip.source_span() as f64 * seconds_per_frame;
+            // Compare original-speed audio, not the retimed output (which may preserve pitch
+            // or be reversed). The matched source event is mapped back to timeline time below.
+            // A frozen clip is silent, so use the source recording around its held frame.
+            let (from, span) = if clip.freeze {
+                let from = (first - 5.0).max(0.0);
+                let length = project
+                    .media(clip.media)
+                    .and_then(|m| m.length)
+                    .ok_or("the frozen clip has no known source duration")?
+                    as f64
+                    * seconds_per_frame;
+                (from, (length - from).min(10.0))
+            } else if clip.reverse {
+                let span = source_span.min(WINDOW_SECONDS);
+                (source_start + source_span - span, span)
+            } else {
+                (source_start, source_span.min(WINDOW_SECONDS))
+            };
             let samples = clip_sound(&path, from, span)?;
-            sounds.push((*id, clip.name.clone(), clip.start, samples));
+            let first_relative = ((first - from) * f64::from(SYNC_RATE)).round() as i64;
+            sounds.push(SyncSound {
+                id: *id,
+                name: clip.name.clone(),
+                start: clip.start,
+                first: first_relative,
+                speed: f64::from(clip.speed) * if clip.reverse { -1.0 } else { 1.0 },
+                freeze: clip.freeze,
+                samples,
+            });
         }
-        let Some(base) = sounds.iter().position(|(id, ..)| *id == anchor) else {
-            return Err("select two clips or more to align".into());
-        };
-        let (anchor_start, anchor_name) = (sounds[base].2, sounds[base].1.clone());
+        let base = sounds
+            .iter()
+            .find(|sound| sound.id == anchor)
+            .ok_or("select two clips or more to align")?;
+        let anchor_start = base.start;
+        let anchor_name = &base.name;
         let mut placed: Vec<(ClipId, i64)> = Vec::with_capacity(sounds.len());
-        for (id, name, _, samples) in &sounds {
-            if *id == anchor {
-                placed.push((*id, anchor_start as i64));
+        for sound in &sounds {
+            if sound.id == anchor {
+                placed.push((sound.id, anchor_start as i64));
                 continue;
             }
-            let Some(lag) = best_lag(&sounds[base].3, samples) else {
-                return Err(format!(
-                    "could not find the sound of {anchor_name} in {name}: they share no sound that is clear enough (nothing was moved)"
-                ));
+            let lag = best_lag(&base.samples,&sound.samples).ok_or_else(||format!("could not find the sound of {anchor_name} in {}: they share no sound that is clear enough (nothing was moved)",sound.name))?;
+            let overlap_start = lag.samples.max(0);
+            let overlap_end =
+                (base.samples.len() as i64).min(lag.samples + sound.samples.len() as i64);
+            if overlap_end - overlap_start < 256 {
+                return Err(
+                    "The recordings share too little audio for a reliable alignment".into(),
+                );
+            }
+            // For normal or retimed movement choose the shared event nearest the anchor's
+            // first displayed frame. A frozen shot instead anchors to its exact held frame.
+            let event = if base.freeze {
+                base.first
+            } else if sound.freeze {
+                lag.samples + sound.first
+            } else {
+                base.first.clamp(overlap_start, overlap_end - 1)
             };
-            // `name` sounds like the anchor `lag` samples later: it starts that long after it.
-            let frames = (lag.samples as f64 / f64::from(SYNC_RATE) / seconds_per_frame).round() as i64;
-            placed.push((*id, anchor_start as i64 + frames));
+            if event < overlap_start
+                || event >= overlap_end
+                || (base.freeze
+                    && sound.freeze
+                    && (event - lag.samples - sound.first).abs() as f64
+                        > seconds_per_frame * f64::from(SYNC_RATE))
+            {
+                return Err(
+                    "The held frame is outside the matched recording overlap; nothing was moved"
+                        .into(),
+                );
+            }
+            let anchor_offset = base.timeline_offset(event, seconds_per_frame);
+            let follower_offset = sound.timeline_offset(event - lag.samples, seconds_per_frame);
+            let delta = (anchor_offset - follower_offset).round() as i64;
+            placed.push((sound.id, anchor_start as i64 + delta));
         }
         // None may go before the start of the timeline: all move together by what is needed.
         let lowest = placed.iter().map(|(_, s)| *s).min().unwrap_or(0);
@@ -221,7 +305,12 @@ mod tests {
         let noise = |seed: &str| format!("anoisesrc=d=20:c=pink:r=48000:seed={seed}");
         let (Some(a), Some(b), Some(other)) = (
             wav(&dir, "a.wav", &["-f", "lavfi", "-i", &noise("5")], &[]),
-            wav(&dir, "b.wav", &["-i", dir.join("a.wav").to_str().unwrap()], &["-ss", "1.5", "-t", "12", "-af", "volume=0.3"]),
+            wav(
+                &dir,
+                "b.wav",
+                &["-i", dir.join("a.wav").to_str().unwrap()],
+                &["-ss", "1.5", "-t", "12", "-af", "volume=0.3"],
+            ),
             wav(&dir, "other.wav", &["-f", "lavfi", "-i", &noise("77")], &[]),
         ) else {
             return; // no ffmpeg here
@@ -229,11 +318,14 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = StudioApp::new(&ctx);
         let fps = app.project().fps;
-        let frames = |seconds: f64| (seconds * f64::from(fps.num) / f64::from(fps.den)).round() as u64;
+        let frames =
+            |seconds: f64| (seconds * f64::from(fps.num) / f64::from(fps.den)).round() as u64;
         let add = |app: &mut StudioApp, path: &str, start: u64, seconds: f64, shown: f64| {
             let track = match app
                 .session
-                .dispatch(Command::AddTrack { kind: picasso_core::TrackKind::Audio })
+                .dispatch(Command::AddTrack {
+                    kind: picasso_core::TrackKind::Audio,
+                })
                 .unwrap()
             {
                 picasso_core::Outcome::Track(t) => t,
@@ -269,10 +361,16 @@ mod tests {
         };
         let first = add(&mut app, &a, 200, 20.0, 20.0);
         let second = add(&mut app, &b, 900, 12.0, 10.0);
-        let starts = app.waveform_starts(&[first, second]).expect("the sound is found");
+        let starts = app
+            .waveform_starts(&[first, second])
+            .expect("the sound is found");
         assert_eq!(starts.len(), 2);
         let (_, s1) = starts.iter().find(|(id, _)| *id == first).copied().unwrap();
-        let (_, s2) = starts.iter().find(|(id, _)| *id == second).copied().unwrap();
+        let (_, s2) = starts
+            .iter()
+            .find(|(id, _)| *id == second)
+            .copied()
+            .unwrap();
         assert_eq!(s1, 200, "the earliest clip stays");
         assert!(
             s2.abs_diff(200 + frames(1.5)) <= 1,
@@ -282,15 +380,57 @@ mod tests {
         // A clip that shows its file from a second in is lined up by what it shows: from 2.5 s of
         // the first recording on.
         app.session
-            .dispatch(Command::SlipClip { clip: second, source_in: frames(1.0) })
+            .dispatch(Command::SlipClip {
+                clip: second,
+                source_in: frames(1.0),
+            })
             .unwrap();
-        let starts = app.waveform_starts(&[first, second]).expect("found when slipped");
-        let (_, slipped) = starts.iter().find(|(id, _)| *id == second).copied().unwrap();
+        let starts = app
+            .waveform_starts(&[first, second])
+            .expect("found when slipped");
+        let (_, slipped) = starts
+            .iter()
+            .find(|(id, _)| *id == second)
+            .copied()
+            .unwrap();
         assert!(
             slipped.abs_diff(200 + frames(2.5)) <= 1,
             "{slipped} against {}",
             200 + frames(2.5)
         );
+        // A 2x clip lines up the same first matching source moment, without changing speed.
+        app.session
+            .dispatch(Command::SetClipSpeed {
+                clip: second,
+                speed: 2.0,
+            })
+            .unwrap();
+        let target = |app: &StudioApp| {
+            app.waveform_starts(&[first, second])
+                .expect("found retimed source")
+                .iter()
+                .find(|(id, _)| *id == second)
+                .unwrap()
+                .1
+        };
+        assert!(target(&app).abs_diff(200 + frames(2.5)) <= 1);
+        app.session
+            .dispatch(Command::SetReverse {
+                clip: second,
+                reverse: true,
+            })
+            .unwrap();
+        // The shared event is now at the end of the reversed footage rather than the beginning.
+        let reversed_span = app.project().clip(second).unwrap().1.duration;
+        assert!(target(&app).abs_diff(200 + frames(2.5) - reversed_span) <= 1);
+        // A freeze has no playable sound; its held picture is matched to the original recording.
+        app.session
+            .dispatch(Command::SetFreeze {
+                clip: second,
+                frame: Some(frames(1.0)),
+            })
+            .unwrap();
+        assert!(target(&app).abs_diff(200 + frames(2.5)) <= 1);
         // A recording with nothing in common is not guessed at.
         let stranger = add(&mut app, &other, 1500, 20.0, 20.0);
         let refused = app.waveform_starts(&[first, stranger]);

@@ -47,6 +47,8 @@ struct State {
     workers: HashSet<MediaId>,
     /// Files without sound, or that could not be read: silence, and nothing is missing.
     silent: HashSet<MediaId>,
+    /// A successful probe confirmed no audio stream (distinct from a decode failure).
+    no_audio: HashSet<MediaId>,
     peaks: HashMap<MediaId, Peaks>,
     closed: bool,
 }
@@ -167,11 +169,11 @@ impl AudioPool {
         source_sample: u64,
         gain: f32,
         out: &mut [f32],
-    ) {
+    ) -> bool {
         let n = (out.len() / 2) as u64;
         let mut state = self.shared.lock();
         if state.silent.contains(&media) {
-            return;
+            return false;
         }
         for chunk in source_sample / CHUNK..=(source_sample + n) / CHUNK {
             self.request(&mut state, media, path, chunk, true);
@@ -190,7 +192,25 @@ impl AudioPool {
                 .map(|(s, _)| s)
                 .unwrap_or_else(|e| e.into_inner().0);
         }
-        add_from_chunks(&mut state, media, source_sample, gain, out);
+        add_from_chunks(&mut state, media, source_sample, gain, out)
+    }
+    /// Visualization needs a truthful answer: a file with no stream is real silence, but
+    /// a failed or incomplete decode is not an exact analysis window.
+    pub fn read_visualizer(
+        &self,
+        media: MediaId,
+        path: &str,
+        source_sample: u64,
+        gain: f32,
+        out: &mut [f32],
+    ) -> bool {
+        self.read_exact(media, path, source_sample, gain, out)
+            || self.shared.lock().no_audio.contains(&media)
+    }
+
+    pub fn visualizer_failed(&self, media: MediaId) -> bool {
+        let state = self.shared.lock();
+        state.silent.contains(&media) && !state.no_audio.contains(&media)
     }
 }
 
@@ -306,16 +326,16 @@ fn run_worker(shared: &Shared, media: MediaId) {
         if decoder.is_none() {
             match AudioDecoder::open(Path::new(&path)) {
                 Ok(Some(d)) => decoder = Some(d),
-                Ok(None) => return mark_silent(shared, media),
+                Ok(None) => return mark_silent(shared, media, true),
                 Err(e) => {
                     tracing::warn!("cannot open the sound of {path}: {e}");
-                    return mark_silent(shared, media);
+                    return mark_silent(shared, media, false);
                 }
             }
         }
         let Some(d) = decoder.as_mut() else { return };
         let Ok(data) = d.read_at(chunk * CHUNK, CHUNK as usize) else {
-            return mark_silent(shared, media);
+            return mark_silent(shared, media, false);
         };
         let mut state = shared.lock();
         state.tick += 1;
@@ -342,22 +362,148 @@ fn run_worker(shared: &Shared, media: MediaId) {
         }
         drop(state);
         shared.changed.notify_all();
+        (shared.notify)();
     }
 }
 
-fn mark_silent(shared: &Shared, media: MediaId) {
+fn mark_silent(shared: &Shared, media: MediaId, absent: bool) {
     let mut state = shared.lock();
     state.silent.insert(media);
+    if absent {
+        state.no_audio.insert(media);
+    }
     state.wanted.remove(&media);
     drop(state);
     shared.changed.notify_all();
+    (shared.notify)();
+}
+
+/// A short timeline's effected tracks pre-rendered at 48 kHz. Dry tracks remain live; the
+/// original plan is retained so the output can reject a cache from another edit.
+pub struct AudioFxCache {
+    original: AudioPlan,
+    tracks: Vec<(usize, Vec<f32>)>,
+}
+
+/// The memory cap counts all effected tracks together, and no cache longer than two minutes is
+/// produced. The cache is transient and never modifies project media or exports.
+const FX_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const FX_CACHE_MAX_FRAMES: u64 = 120 * SAMPLE_RATE as u64;
+
+struct StrictOffline<'a>(&'a AudioPool);
+impl SampleSource for StrictOffline<'_> {
+    fn add_samples(
+        &self,
+        media: MediaId,
+        path: &str,
+        source_sample: u64,
+        gain: f32,
+        out: &mut [f32],
+    ) -> bool {
+        self.0.read_exact(media, path, source_sample, gain, out)
+    }
+}
+
+impl AudioFxCache {
+    /// A finite, complete offline render. Rejects decode failures instead of caching silence.
+    pub fn render(plan: &AudioPlan, frames: u64, cancelled: &AtomicBool) -> Result<Self, String> {
+        let pool = AudioPool::new(|| {});
+        Self::render_from(plan, frames, &StrictOffline(&pool), cancelled)
+    }
+
+    fn render_from(
+        plan: &AudioPlan,
+        frames: u64,
+        source: &impl SampleSource,
+        cancelled: &AtomicBool,
+    ) -> Result<Self, String> {
+        let affected: Vec<_> = plan
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(index, fx)| {
+                !fx.is_plain() && plan.clips.iter().any(|clip| clip.track == *index)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if affected.is_empty() {
+            return Err("no sounding tracks have active inserts to cache; bus effects are processed live".into());
+        }
+        if frames == 0
+            || frames > FX_CACHE_MAX_FRAMES
+            || frames
+                .saturating_mul(8)
+                .saturating_mul(affected.len() as u64)
+                > FX_CACHE_MAX_BYTES
+        {
+            return Err("Audio FX cache is limited to 120 seconds and 64 MiB total. Use a shorter timeline or fewer affected tracks.".into());
+        }
+        let mut tracks = Vec::new();
+        for track in affected {
+            let single = AudioPlan {
+                clips: plan
+                    .clips
+                    .iter()
+                    .filter(|c| c.track == track)
+                    .cloned()
+                    .collect(),
+                tracks: plan
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(n, fx)| {
+                        if n == track {
+                            fx.clone()
+                        } else {
+                            Default::default()
+                        }
+                    })
+                    .collect(),
+                // Pre-bus cached track samples: nonlinear bus DSP stays live.
+                buses: Vec::new(),
+                track_outputs: Vec::new(),
+            };
+            let mut mixer = Mixer::new();
+            let mut samples = vec![0.0; frames as usize * 2];
+            for (block, out) in samples.chunks_mut(4800 * 2).enumerate() {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("audio FX caching cancelled".into());
+                }
+                if !mixer.mix(&single, source, block as u64 * 4800, out) {
+                    return Err(
+                        "could not decode all source audio; no effect cache was kept".into(),
+                    );
+                }
+            }
+            tracks.push((track, samples));
+        }
+        Ok(Self {
+            original: plan.clone(),
+            tracks,
+        })
+    }
+
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    /// Add each cached track to the current dry mix and retain per-track metering.
+    fn mix(&self, mixer: &mut Mixer, source: &impl SampleSource, from: u64, out: &mut [f32]) {
+        mixer.mix_cached(&self.original, source, from, out, &self.tracks);
+    }
+}
+
+struct PlaybackPlan {
+    original: Arc<AudioPlan>,
+    cache: Option<Arc<AudioFxCache>>,
 }
 
 /// What the audio thread and the interface share.
 struct Playback {
     position: AtomicU64,
     playing: AtomicBool,
-    plan: Mutex<Arc<AudioPlan>>,
+    loop_range: Mutex<Option<(u64, u64)>>,
+    plan: Mutex<PlaybackPlan>,
     /// Loudest sample of each channel since the interface last asked, as `f32` bits.
     peak_left: AtomicU32,
     peak_right: AtomicU32,
@@ -391,7 +537,11 @@ impl AudioOutput {
         let playback = Arc::new(Playback {
             position: AtomicU64::new(0),
             playing: AtomicBool::new(false),
-            plan: Mutex::new(Arc::new(AudioPlan::default())),
+            loop_range: Mutex::new(None),
+            plan: Mutex::new(PlaybackPlan {
+                original: Arc::new(AudioPlan::default()),
+                cache: None,
+            }),
             peak_left: AtomicU32::new(0),
             peak_right: AtomicU32::new(0),
             track_peaks: (0..METERED_TRACKS * 2).map(|_| AtomicU32::new(0)).collect(),
@@ -417,18 +567,51 @@ impl AudioOutput {
     /// Replaces what is played (after an edit); takes effect at the next block.
     pub fn set_plan(&self, plan: AudioPlan) {
         if let Ok(mut slot) = self.playback.plan.lock() {
-            *slot = Arc::new(plan);
+            slot.original = Arc::new(plan);
+            slot.cache = None;
         }
+    }
+
+    /// Swaps a matching pre-rendered cache into playback. Every set_plan clears it atomically.
+    pub fn set_fx_cache(&self, cache: Option<Arc<AudioFxCache>>) -> bool {
+        let Ok(mut slot) = self.playback.plan.lock() else {
+            return false;
+        };
+        if cache.as_ref().is_some_and(|c| c.original != *slot.original) {
+            return false;
+        }
+        slot.cache = cache;
+        true
     }
 
     /// Starts playing from timeline sample `from`.
     pub fn play(&self, from: u64) {
+        if let Ok(mut range) = self.playback.loop_range.lock() {
+            *range = None;
+        }
         self.playback.position.store(from, Ordering::Relaxed);
         self.playback.playing.store(true, Ordering::Relaxed);
     }
 
+    /// Audition a precise sample interval continuously, wrapping inside the sound callback.
+    /// A valid range never plays samples outside its boundaries even for large device buffers.
+    pub fn play_loop(&self, start: u64, end: u64) {
+        if end <= start {
+            self.pause();
+            return;
+        }
+        if let Ok(mut range) = self.playback.loop_range.lock() {
+            *range = Some((start, end));
+        }
+        self.playback.position.store(start, Ordering::Release);
+        self.playback.playing.store(true, Ordering::Release);
+    }
+
     pub fn pause(&self) {
         self.playback.playing.store(false, Ordering::Relaxed);
+        if let Ok(mut range) = self.playback.loop_range.lock() {
+            *range = None;
+        }
     }
 
     /// Moves the play position (while playing, the sound jumps).
@@ -487,6 +670,34 @@ impl AudioOutput {
     }
 }
 
+/// Render `frames` timeline samples, splitting only at exact loop boundaries. Returns the next
+/// timeline sample. A short loop can repeat several times inside an audio device buffer.
+fn loop_segments(
+    mut from: u64,
+    frames: usize,
+    range: Option<(u64, u64)>,
+    mut render: impl FnMut(u64, std::ops::Range<usize>),
+) -> u64 {
+    let Some((start, end)) = range.filter(|(start, end)| end > start) else {
+        render(from, 0..frames);
+        return from.saturating_add(frames as u64);
+    };
+    if !(start..end).contains(&from) {
+        from = start;
+    }
+    let mut written = 0;
+    while written < frames {
+        let count = (end - from).min((frames - written) as u64) as usize;
+        render(from, written..written + count);
+        written += count;
+        from += count as u64;
+        if from == end {
+            from = start;
+        }
+    }
+    from
+}
+
 fn build<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -503,6 +714,8 @@ where
     let mut mixed: Vec<f32> = Vec::with_capacity(8192);
     let mut mixer = Mixer::new();
     let mut plan = Arc::new(AudioPlan::default());
+    let mut fx_cache: Option<Arc<AudioFxCache>> = None;
+    let mut loop_range = None;
     let mut weighting = crate::KWeighting::new();
     let mut true_peak = crate::TruePeak::default();
     device
@@ -510,29 +723,45 @@ where
             config,
             move |data: &mut [T], _| {
                 let frames = data.len() / channels;
-                if !playback.playing.load(Ordering::Relaxed) {
+                if frames == 0 || !playback.playing.load(Ordering::Acquire) {
                     data.fill(T::EQUILIBRIUM);
                     return;
                 }
                 if let Ok(slot) = playback.plan.try_lock() {
-                    if !Arc::ptr_eq(&slot, &plan) {
-                        plan = slot.clone();
+                    if !Arc::ptr_eq(&slot.original, &plan) {
+                        plan = slot.original.clone();
                     }
+                    fx_cache = slot.cache.clone();
                 }
                 // How many samples of the 48 kHz mix these device frames use.
                 let need =
                     (frames as u64 * u64::from(SAMPLE_RATE)).div_ceil(u64::from(rate)) as usize;
                 mixed.resize(need * 2, 0.0);
-                let from = playback.position.load(Ordering::Relaxed);
-                mixer.mix(&plan, &*pool, from, &mut mixed);
-                // Non-negative floats order like their bits, so the loudest is a plain maximum.
-                for (i, peak) in mixer.track_peaks.iter().enumerate() {
-                    playback.track_peaks[i * 2].fetch_max(peak[0].to_bits(), Ordering::Relaxed);
-                    playback.track_peaks[i * 2 + 1].fetch_max(peak[1].to_bits(), Ordering::Relaxed);
+                if let Ok(range) = playback.loop_range.try_lock() {
+                    loop_range = *range;
                 }
-                playback
-                    .position
-                    .store(from + need as u64, Ordering::Relaxed);
+                let from = playback.position.load(Ordering::Acquire);
+                let next = loop_segments(from, need, loop_range, |at, samples| {
+                    let out = &mut mixed[samples.start * 2..samples.end * 2];
+                    if let Some(cache) = &fx_cache {
+                        cache.mix(&mut mixer, &*pool, at, out);
+                    } else {
+                        mixer.mix(&plan, &*pool, at, out);
+                    }
+                    // Non-negative floats order like their bits, so the loudest is a plain maximum.
+                    for (i, peak) in mixer.track_peaks.iter().enumerate() {
+                        playback.track_peaks[i * 2].fetch_max(peak[0].to_bits(), Ordering::Relaxed);
+                        playback.track_peaks[i * 2 + 1]
+                            .fetch_max(peak[1].to_bits(), Ordering::Relaxed);
+                    }
+                });
+                // A seek from the UI during this callback must not be overwritten by old progress.
+                let _ = playback.position.compare_exchange(
+                    from,
+                    next,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                );
                 // Loudness and true peak, measured on the 48 kHz mix as it is played.
                 true_peak.peak = 0.0;
                 for frame in mixed.chunks_exact(2) {
@@ -604,6 +833,113 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success())
             .then(|| path.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn track_effect_cache_matches_live_mix_and_rejects_bad_sources_and_oversize() {
+        struct Tone(bool);
+        impl SampleSource for Tone {
+            fn add_samples(
+                &self,
+                media: MediaId,
+                _: &str,
+                from: u64,
+                gain: f32,
+                out: &mut [f32],
+            ) -> bool {
+                if !self.0 {
+                    return false;
+                }
+                for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+                    let v = ((from + i as u64) as f32 * 0.02 * media.0 as f32).sin() * 0.2 * gain;
+                    frame[0] += v;
+                    frame[1] += v;
+                }
+                true
+            }
+        }
+        let mut fx = picasso_core::TrackFx::default();
+        fx.eq.enabled = true;
+        fx.eq.mid_gain = 8.0;
+        let mut dry = ClipSound::plain(MediaId(2), "dry", 0, 9600, 0);
+        dry.track = 1;
+        let plan = AudioPlan {
+            clips: vec![ClipSound::plain(MediaId(1), "fx", 0, 9600, 0), dry],
+            tracks: vec![fx, Default::default()],
+            ..Default::default()
+        };
+        let cancelled = AtomicBool::new(false);
+        let cache = AudioFxCache::render_from(&plan, 9600, &Tone(true), &cancelled).unwrap();
+        assert_eq!(cache.track_count(), 1);
+        assert_eq!(cache.original.clips.len(), 2);
+        let mut live_mixer = Mixer::new();
+        let mut cached_mixer = Mixer::new();
+        let mut live = vec![0.0; 9600];
+        let mut baked = vec![0.0; 9600];
+        for start in [0, 4800] {
+            live_mixer.mix(&plan, &Tone(true), start, &mut live);
+            cache.mix(&mut cached_mixer, &Tone(true), start, &mut baked);
+            assert!(live.iter().zip(&baked).all(|(a, b)| (a - b).abs() < 1e-5));
+            assert!(cached_mixer.track_peaks[0][0] > 0.01);
+        }
+        let mut routed = plan.clone();
+        routed.buses = vec![
+            crate::BusPlan {
+                id: 1,
+                parent: Some(1),
+                gain: [0.8, 0.6],
+                fx: Default::default(),
+                ..Default::default()
+            },
+            crate::BusPlan {
+                id: 2,
+                parent: None,
+                gain: [0.5, 0.9],
+                fx: Default::default(),
+                ..Default::default()
+            },
+        ];
+        routed.track_outputs = vec![Some(0), Some(1)];
+        let mut limiter=picasso_core::AudioEffect::new(picasso_core::AudioEffectKind::Limiter);
+        limiter.params[0]=12.0; limiter.params[1]=-6.0;
+        routed.buses[1].fx.chain.push(limiter);
+
+        let routed_cache =
+            AudioFxCache::render_from(&routed, 9600, &Tone(true), &cancelled).unwrap();
+        let mut cached = Mixer::new();
+        let mut direct = Mixer::new();
+        for start in [0, 4800] {
+            direct.mix(&routed, &Tone(true), start, &mut live);
+            routed_cache.mix(&mut cached, &Tone(true), start, &mut baked);
+            assert!(
+                live.iter().zip(&baked).all(|(a, b)| (a - b).abs() < 1e-6),
+                "cache lost or doubled a submix route"
+            );
+        }
+        assert!(AudioFxCache::render_from(&plan, 9600, &Tone(false), &cancelled).is_err());
+        assert!(
+            AudioFxCache::render_from(&plan, FX_CACHE_MAX_FRAMES + 1, &Tone(true), &cancelled)
+                .is_err()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(AudioFxCache::render_from(&plan, 9600, &Tone(true), &cancelled).is_err());
+    }
+
+    #[test]
+    fn jog_wraps_at_exact_samples_even_inside_a_large_device_buffer() {
+        let mut output = vec![0; 11];
+        let after = loop_segments(12, output.len(), Some((10, 14)), |at, segment| {
+            for (i, n) in output[segment].iter_mut().enumerate() {
+                *n = at + i as u64;
+            }
+        });
+        assert_eq!(output, [12, 13, 10, 11, 12, 13, 10, 11, 12, 13, 10]);
+        assert_eq!(after, 11);
+        assert_eq!(
+            loop_segments(99, 3, Some((10, 14)), |at, _| assert_eq!(at, 10)),
+            13
+        );
+        assert_eq!(loop_segments(50, 3, None, |at, _| assert_eq!(at, 50)), 53);
     }
 
     #[test]

@@ -439,10 +439,195 @@ fn timecode(frames: u64, fps: u64) -> String {
     )
 }
 
+/// Original camera-display graphics. Alpha leaves source footage visible when composited.
+fn overlay_pixel(
+    kind: GeneratorKind,
+    colors: &[[u8; 3]; 4],
+    (u, v): (f32, f32),
+    (wf, hf): (f32, f32),
+    (thickness, scale): (f32, f32),
+    frame: u64,
+    seconds: f32,
+) -> [u8; 4] {
+    use GeneratorKind as G;
+    let (u, v) = ((u - 0.5) / scale + 0.5, (v - 0.5) / scale + 0.5);
+    let line = (2.0 / hf * thickness / scale).max(0.001);
+    let ax = wf / hf;
+    let (x, y) = ((u - 0.5) * ax, v - 0.5);
+    let ink = |opacity: u8| [colors[0][0], colors[0][1], colors[0][2], opacity];
+    let matte = |opacity: u8| [colors[1][0], colors[1][1], colors[1][2], opacity];
+    let near = |value: f32, edge: f32| (value - edge).abs() < line;
+    let segment = |edge_x: f32, edge_y: f32, length: f32| {
+        (near(x, edge_x) && (y - edge_y).abs() < length)
+            || (near(y, edge_y) && (x - edge_x).abs() < length)
+    };
+    let corner = |margin: f32, len: f32| {
+        let bx = ax * 0.5 - margin;
+        let by = 0.5 - margin;
+        (near(x.abs(), bx) && (y.abs() - by).abs() < len)
+            || (near(y.abs(), by) && (x.abs() - bx).abs() < len)
+    };
+    let focus = || {
+        segment(-0.15, -0.09, 0.025)
+            || segment(0.15, -0.09, 0.025)
+            || segment(-0.15, 0.09, 0.025)
+            || segment(0.15, 0.09, 0.025)
+    };
+    match kind {
+        G::BinocularsOverlay => {
+            // Two overlapping circular fields of view; the black mask is outside both lenses.
+            let r = 0.43;
+            let d = (x - 0.24).hypot(y).min((x + 0.24).hypot(y));
+            if d > r {
+                matte(255)
+            } else if d > r - line * 2.0 {
+                ink(140)
+            } else {
+                [0; 4]
+            }
+        }
+        G::NightVisionOverlay => {
+            let r = (x / (ax * 0.5).max(0.001)).hypot(y / 0.5);
+            if r > 0.96 {
+                return matte(220);
+            }
+            if focus() || (near(y, 0.0) && x.abs() < 0.055) || (near(x, 0.0) && y.abs() < 0.055) {
+                return ink(210);
+            }
+            let n = hash((u * wf) as u32, (v * hf) as u32, frame as u32);
+            let grit = unit(n);
+            if ((v * hf / 3.0).floor() as i32).rem_euclid(2) == 0 {
+                matte((35.0 + grit * 30.0) as u8)
+            } else {
+                ink((24.0 + grit * 30.0) as u8)
+            }
+        }
+        G::CctvOverlay => {
+            if corner(0.04, 0.055)
+                || (near(y, 0.0) && x.abs() < 0.02)
+                || (near(x, 0.0) && y.abs() < 0.02)
+            {
+                ink(190)
+            } else if ((v * hf / 3.0).floor() as i32).rem_euclid(2) == 0 {
+                matte(40)
+            } else {
+                [0; 4]
+            }
+        }
+        G::DslrOverlay => {
+            if focus() || corner(0.06, 0.07) {
+                ink(215)
+            } else if ((near(u, 1.0 / 3.0) || near(u, 2.0 / 3.0)) && v > 0.08 && v < 0.92)
+                || ((near(v, 1.0 / 3.0) || near(v, 2.0 / 3.0)) && u > 0.08 && u < 0.92)
+            {
+                ink(70)
+            } else {
+                [0; 4]
+            }
+        }
+        G::VideoCameraOverlay => {
+            if (x + ax * 0.5 - 0.08).hypot(y + 0.42) < 0.012 && seconds.fract() < 0.65 {
+                return [colors[2][0], colors[2][1], colors[2][2], 255];
+            }
+            if corner(0.045, 0.065) || focus() {
+                ink(190)
+            } else {
+                [0; 4]
+            }
+        }
+        G::VideoCallOverlay => {
+            if (x.abs() < 0.065 && near(y, 0.41)) || (x.abs() < 0.03 && near(y, 0.38)) {
+                return ink(220);
+            }
+            if v > 0.84 {
+                return matte(180);
+            }
+            if (u > 0.78 && u < 0.96 && v > 0.06 && v < 0.24)
+                && (near(u, 0.78) || near(u, 0.96) || near(v, 0.06) || near(v, 0.24))
+            {
+                return ink(205);
+            }
+            [0; 4]
+        }
+        G::DroneOverlay => {
+            let tick = ((y * 20.0).round() / 20.0 - y).abs() < line;
+            if corner(0.06, 0.05)
+                || focus()
+                || (near(y, 0.0) && x.abs() < 0.2)
+                || (near(x, 0.0) && y.abs() < 0.07)
+                || ((x.abs() - ax * 0.38).abs() < 0.028 && tick && y.abs() < 0.25)
+            {
+                ink(190)
+            } else {
+                [0; 4]
+            }
+        }
+        _ => [0; 4],
+    }
+}
+
+/// Stateless, seeded particles. Preview, seeking and export all evaluate the same continuous
+/// path for a clip-local time; no simulation history or per-frame randomness is required.
+fn particles(
+    colors: &[[u8; 3]; 4],
+    settings: picasso_core::GeneratorSettings,
+    w: usize,
+    h: usize,
+    time_us: i64,
+    out: &mut [u8],
+) {
+    out[..w * h * 4].fill(0);
+    let hash = |mut v: u32| {
+        v ^= v >> 16;
+        v = v.wrapping_mul(0x7feb352d);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x846ca68b);
+        v ^= v >> 16;
+        v as f64 / u32::MAX as f64
+    };
+    let (sin, cos) = (f64::from(settings.angle) - 90.0).to_radians().sin_cos();
+    let seconds = time_us.max(0) as f64 / 1_000_000.0;
+    let (wf, hf) = (w as f64, h as f64);
+    let short = wf.min(hf);
+    let speed = f64::from(settings.line_width) / 100.0 * short * 0.09;
+    for i in 0..u32::from(settings.height) {
+        let seed = i.wrapping_mul(17).wrapping_add(1);
+        let radius = (short * 0.004 * f64::from(settings.scale) / 100.0
+            * (0.6 + hash(seed + 2) * 1.3))
+            .max(0.7);
+        let speed = speed * (0.5 + hash(seed + 3));
+        let dx = cos * speed * seconds;
+        let dy = sin * speed * seconds;
+        // Wrap beyond the particle radius, so no frame snaps half a dot across the edge.
+        let x = (hash(seed) * (wf + 2.0 * radius) + dx).rem_euclid(wf + 2.0 * radius) - radius;
+        let y = (hash(seed + 1) * (hf + 2.0 * radius) + dy).rem_euclid(hf + 2.0 * radius) - radius;
+        let opacity = 0.35 + hash(seed + 4) * 0.65;
+        let x0 = (x - radius - 1.0).floor().clamp(0.0, wf) as usize;
+        let x1 = (x + radius + 1.0).ceil().clamp(0.0, wf) as usize;
+        let y0 = (y - radius - 1.0).floor().clamp(0.0, hf) as usize;
+        let y1 = (y + radius + 1.0).ceil().clamp(0.0, hf) as usize;
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                let d = (xx as f64 + 0.5 - x).hypot(yy as f64 + 0.5 - y);
+                let coverage = (1.0 - d / (radius + 0.5)).clamp(0.0, 1.0);
+                let a = opacity * coverage.powf(0.45);
+                if a > 0.0 {
+                    let px = &mut out[(yy * w + xx) * 4..][..4];
+                    let previous = f64::from(px[3]) / 255.0;
+                    let alpha = a + previous * (1.0 - a);
+                    px[..3].copy_from_slice(&colors[0]);
+                    px[3] = (alpha * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+}
+
 /// Fills `out` (`w * h * 4` bytes, straight alpha) with the picture of a generator.
 pub(crate) fn draw(
     pattern: GeneratorKind,
     colors: &[[u8; 3]; 4],
+    settings: picasso_core::GeneratorSettings,
     (w, h): (usize, usize),
     at: Moment,
     out: &mut [u8],
@@ -450,6 +635,14 @@ pub(crate) fn draw(
     if w == 0 || h == 0 || out.len() < w * h * 4 {
         return;
     }
+    let settings = settings.sanitized();
+    if pattern == GeneratorKind::Particles {
+        particles(colors, settings, w, h, at.time_us, out);
+        return;
+    }
+    let scale = f32::from(settings.scale) / 100.0;
+    let height = f32::from(settings.height) / 100.0;
+    let thickness = f32::from(settings.line_width) / 100.0;
     let frame = frame_of(at.time_us, at.fps);
     let seconds = at.time_us.max(0) as f32 / 1_000_000.0;
     let (wf, hf) = (w as f32, h as f32);
@@ -468,14 +661,19 @@ pub(crate) fn draw(
                     v,
                 )
             }
-            GeneratorKind::VerticalGradient => mix(colors[0], colors[1], v),
-            GeneratorKind::DiagonalGradient => {
-                let t = (cx + cy) / (wf + hf) + 0.5;
-                mix(colors[0], colors[1], t)
+            GeneratorKind::VerticalGradient | GeneratorKind::DiagonalGradient => {
+                let base = if pattern == GeneratorKind::VerticalGradient {
+                    90.0
+                } else {
+                    45.0
+                };
+                let (sin, cos) = (base + f32::from(settings.angle)).to_radians().sin_cos();
+                let extent = wf * cos.abs() + hf * sin.abs();
+                mix(colors[0], colors[1], (cx * cos + cy * sin) / extent + 0.5)
             }
             GeneratorKind::RadialGradient => {
                 let radius = (wf * wf + hf * hf).sqrt() / 2.0;
-                mix(colors[0], colors[1], cx.hypot(cy) / radius)
+                mix(colors[0], colors[1], cx.hypot(cy) / (radius * scale))
             }
             GeneratorKind::FullColorBars => bar_of(&FULL_BARS, u),
             GeneratorKind::EbuBars => bar_of(&EBU_BARS, u),
@@ -489,8 +687,8 @@ pub(crate) fn draw(
             | GeneratorKind::Bt2111PqNarrow
             | GeneratorKind::Bt2111PqFull => bt2111(pattern, u, v),
             GeneratorKind::Noise | GeneratorKind::ColorNoise => {
-                let cell = (x as f32 / unit_px.max(1.0)).floor() as u32;
-                let row = (y as f32 / unit_px.max(1.0)).floor() as u32;
+                let cell = (x as f32 / (unit_px * scale).max(1.0)).floor() as u32;
+                let row = (y as f32 / (unit_px * scale).max(1.0)).floor() as u32;
                 let channel = |salt: u32| {
                     0.5 + (unit(hash(
                         cell,
@@ -505,28 +703,35 @@ pub(crate) fn draw(
                 }
             }
             GeneratorKind::NoiseGradient => {
-                let n = fractal(px / unit_px, py / unit_px, 400.0, 4, seconds * 0.5, 1);
+                let n = fractal(
+                    px / unit_px,
+                    py / unit_px,
+                    400.0 * scale,
+                    4,
+                    seconds * 0.5,
+                    1,
+                );
                 mix(colors[0], colors[1], (n - 0.5) * 2.0 + 0.5)
             }
             GeneratorKind::Grid => {
-                let (cell_w, cell_h) = (wf / 16.0, hf / 9.0);
+                let (cell_w, cell_h) = (wf / 16.0 * scale, hf / 9.0 * scale);
                 let axis = |p: f32, cell: f32| {
                     let line = (p / cell + 0.5).floor();
                     let d = (p - line * cell).abs();
                     let major = (line as i64).rem_euclid(4) == 0;
-                    let width = (if major { 4.0 } else { 2.0 }) * unit_px;
+                    let width = (if major { 4.0 } else { 2.0 }) * unit_px * thickness;
                     (width * 0.5 - d + 0.5).clamp(0.0, 1.0)
                 };
                 mix(colors[0], colors[1], axis(px, cell_w).max(axis(py, cell_h)))
             }
             GeneratorKind::WindowRectangle | GeneratorKind::WindowEllipse => {
-                let (hw, hh) = (wf * 0.25, hf * 0.25);
+                let (hw, hh) = (wf * 0.25 * scale, hf * 0.25 * height);
                 let d = if pattern == GeneratorKind::WindowEllipse {
                     ((cx / hw).hypot(cy / hh) - 1.0) * hw.min(hh)
                 } else {
                     (cx.abs() - hw).max(cy.abs() - hh)
                 };
-                let soft = 8.0 * unit_px;
+                let soft = 8.0 * unit_px * thickness;
                 let cover = (0.5 - d / soft).clamp(0.0, 1.0);
                 let c = mix(colors[0], colors[1], cover);
                 [c[0], c[1], c[2], 255]
@@ -554,6 +759,16 @@ pub(crate) fn draw(
                 rgb(colors[0])
             }
             GeneratorKind::TimecodeBurnIn => [0, 0, 0, 0],
+            other if other.camera_overlay() => overlay_pixel(
+                other,
+                colors,
+                (u, v),
+                (wf, hf),
+                (thickness, scale),
+                frame,
+                seconds,
+            ),
+            _ => [0; 4],
         }
     };
     let row_len = w * 4;
@@ -565,8 +780,40 @@ pub(crate) fn draw(
         }
     });
     match pattern {
+        GeneratorKind::CctvOverlay
+        | GeneratorKind::VideoCameraOverlay
+        | GeneratorKind::VideoCallOverlay
+        | GeneratorKind::DroneOverlay
+        | GeneratorKind::NightVisionOverlay => {
+            let text = match pattern {
+                GeneratorKind::CctvOverlay => format!("CCTV  {}", timecode(frame, at.fps)),
+                GeneratorKind::VideoCameraOverlay => format!("REC  {}", timecode(frame, at.fps)),
+                GeneratorKind::VideoCallOverlay => "VIDEO CALL".into(),
+                GeneratorKind::DroneOverlay => "AERIAL VIEW".into(),
+                _ => "NIGHT VISION".into(),
+            };
+            let title = TitleText {
+                text,
+                size: 32,
+                color: colors[0],
+                x: if pattern == GeneratorKind::VideoCameraOverlay {
+                    220
+                } else {
+                    180
+                },
+                y: if pattern == GeneratorKind::VideoCallOverlay {
+                    910
+                } else {
+                    80
+                },
+                bold: true,
+                ..TitleText::default()
+            };
+            crate::text::draw_title(out, w, h, &title);
+        }
         GeneratorKind::Countdown => {
-            let left = 10 - (at.time_us.max(0) / 1_000_000) % 10;
+            let start = i64::from(settings.countdown_start);
+            let left = start - (at.time_us.max(0) / 1_000_000) % start;
             let title = TitleText {
                 text: left.to_string(),
                 size: 420,
@@ -601,12 +848,136 @@ pub(crate) fn draw(
 mod tests {
     use super::*;
 
+    #[test]
+    fn particles_are_transparent_seeded_and_move_with_real_controls() {
+        use picasso_core::GeneratorSettings as S;
+        let render = |time, settings, colors| {
+            let mut out = vec![0; 640 * 360 * 4];
+            draw(
+                GeneratorKind::Particles,
+                &colors,
+                settings,
+                (640, 360),
+                Moment {
+                    time_us: time,
+                    fps: 25,
+                },
+                &mut out,
+            );
+            out
+        };
+        let colors = GeneratorKind::Particles.default_colors();
+        let base = render(0, S::default(), colors);
+        assert_eq!(base, render(0, S::default(), colors));
+        assert_ne!(base, render(1_000_000, S::default(), colors));
+        let coverage = |p: &[u8]| p.chunks_exact(4).filter(|px| px[3] > 0).count();
+        assert!(coverage(&base) > 50 && coverage(&base) < 640 * 360 / 2);
+        let more = render(
+            0,
+            S {
+                height: 400,
+                ..Default::default()
+            },
+            colors,
+        );
+        assert!(coverage(&more) > coverage(&base));
+        let big = render(
+            0,
+            S {
+                scale: 400,
+                ..Default::default()
+            },
+            colors,
+        );
+        assert!(coverage(&big) > coverage(&base));
+        let fast = render(
+            1_000_000,
+            S {
+                line_width: 400,
+                ..Default::default()
+            },
+            colors,
+        );
+        assert_ne!(fast, render(1_000_000, S::default(), colors));
+        let mut changed = colors;
+        changed[0] = [255, 0, 0];
+        let red = render(0, S::default(), changed);
+        assert!(red
+            .chunks_exact(4)
+            .all(|p| p[3] == 0 || p[..3] == [255, 0, 0]));
+    }
+
+    #[test]
+    fn edited_generator_controls_change_actual_pixels() {
+        let render = |kind: GeneratorKind, settings| {
+            let mut out = vec![0; 128 * 72 * 4];
+            draw(
+                kind,
+                &kind.default_colors(),
+                settings,
+                (128, 72),
+                Moment {
+                    time_us: 0,
+                    fps: 25,
+                },
+                &mut out,
+            );
+            out
+        };
+        use picasso_core::GeneratorSettings as S;
+        for (kind, settings) in [
+            (
+                GeneratorKind::VerticalGradient,
+                S {
+                    angle: 90,
+                    ..S::default()
+                },
+            ),
+            (
+                GeneratorKind::Grid,
+                S {
+                    scale: 200,
+                    line_width: 200,
+                    ..S::default()
+                },
+            ),
+            (
+                GeneratorKind::NoiseGradient,
+                S {
+                    scale: 50,
+                    ..S::default()
+                },
+            ),
+            (
+                GeneratorKind::WindowEllipse,
+                S {
+                    height: 200,
+                    ..S::default()
+                },
+            ),
+            (
+                GeneratorKind::Countdown,
+                S {
+                    countdown_start: 3,
+                    ..S::default()
+                },
+            ),
+        ] {
+            assert_ne!(
+                render(kind, S::default()),
+                render(kind, settings),
+                "{kind:?}"
+            );
+        }
+    }
+
     fn render(pattern: GeneratorKind, size: (usize, usize), time_us: i64) -> Vec<u8> {
         let mut out = vec![9u8; size.0 * size.1 * 4];
         let colors = pattern.default_colors();
         draw(
             pattern,
             &colors,
+            Default::default(),
             size,
             Moment { time_us, fps: 25 },
             &mut out,
@@ -617,6 +988,34 @@ mod tests {
     fn px(out: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
         let i = (y * w + x) * 4;
         [out[i], out[i + 1], out[i + 2], out[i + 3]]
+    }
+
+    #[test]
+    fn camera_overlays_have_real_alpha_and_different_geometry() {
+        let mut frames = Vec::new();
+        for kind in GeneratorKind::ALL
+            .into_iter()
+            .filter(|k| k.camera_overlay())
+        {
+            let frame = render(kind, (320, 180), 500_000);
+            assert!(
+                frame.chunks_exact(4).any(|p| p[3] < 100),
+                "{kind:?}: overlay obscures all footage"
+            );
+            assert!(
+                frame.chunks_exact(4).any(|p| p[3] > 140),
+                "{kind:?}: draws no graphic"
+            );
+            assert!(
+                !frames.contains(&frame),
+                "{kind:?}: duplicates another overlay"
+            );
+            frames.push(frame);
+        }
+        assert_eq!(frames.len(), 7);
+        let a = render(GeneratorKind::CctvOverlay, (320, 180), 0);
+        let b = render(GeneratorKind::CctvOverlay, (320, 180), 1_000_000);
+        assert_ne!(a, b, "elapsed timecode must advance");
     }
 
     #[test]

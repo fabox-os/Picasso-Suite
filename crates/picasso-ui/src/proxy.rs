@@ -90,7 +90,10 @@ impl Store {
             entries: HashMap::new(),
             revision: 0,
         };
-        let Some(text) = store.index_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        let Some(text) = store
+            .index_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+        else {
             return store;
         };
         for line in text.lines() {
@@ -152,7 +155,11 @@ impl Store {
         // share a name: the next free one is taken.
         let mut name = format!("{stem}-{:016x}.mp4", hash(source));
         let mut n = 2;
-        while self.entries.iter().any(|(other, e)| e.file == name && other != source) {
+        while self
+            .entries
+            .iter()
+            .any(|(other, e)| e.file == name && other != source)
+        {
             name = format!("{stem}-{:016x}-{n}.mp4", hash(source));
             n += 1;
         }
@@ -319,10 +326,14 @@ pub(crate) fn make(
     dest: &Path,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<(), String> {
+    if picasso_decode::is_imf_cpl(source) { return Err("IMF proxy generation needs package-aware asset fingerprints. Render a standalone file first.".into()); }
     let info = picasso_decode::probe(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let (num, den) = info.fps;
     if num == 0 || den == 0 {
-        return Err(format!("{}: the file does not say its frame rate", source.display()));
+        return Err(format!(
+            "{}: the file does not say its frame rate",
+            source.display()
+        ));
     }
     if info.variable_frame_rate {
         return Err(VARIABLE_RATE.to_string());
@@ -425,7 +436,8 @@ pub(crate) fn copy_size((width, height): (u32, u32)) -> (u32, u32) {
 /// What a copy that was stopped reports, so it is not shown as a failure.
 pub(crate) const STOPPED: &str = "stopped";
 /// Why a file keeps no copy: its pictures are not a fixed time apart.
-pub(crate) const VARIABLE_RATE: &str = "its frame rate is not fixed, so a copy would not have its pictures at the same times";
+pub(crate) const VARIABLE_RATE: &str =
+    "its frame rate is not fixed, so a copy would not have its pictures at the same times";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Jobs {
@@ -462,7 +474,8 @@ impl Jobs {
             return None;
         }
         let source = self.queue.pop_front()?;
-        self.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.cancel
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.running = Some((source.clone(), 0, 0));
         Some(source)
     }
@@ -500,7 +513,8 @@ impl Jobs {
     /// Stops the copy being made and forgets the ones waiting. The copies already made stay.
     pub(crate) fn cancel_all(&mut self) {
         self.queue.clear();
-        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The flag the thread making a copy looks at.
@@ -565,13 +579,7 @@ pub(crate) fn start(
                 Err(e)
             }
         };
-        inbox.push(
-            &ctx,
-            crate::platform::Incoming::ProxyDone {
-                source,
-                made,
-            },
-        );
+        inbox.push(&ctx, crate::platform::Incoming::ProxyDone { source, made });
     });
 }
 
@@ -584,11 +592,7 @@ pub(crate) fn name_of(source: &str) -> String {
 
 /// A number that changes when the copies the viewer reads would change: the switch, the copies
 /// that were made, and the video files the project uses.
-fn signature<'a>(
-    use_optimised: bool,
-    revision: u64,
-    paths: impl Iterator<Item = &'a str>,
-) -> u64 {
+fn signature<'a>(use_optimised: bool, revision: u64, paths: impl Iterator<Item = &'a str>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut add = |bytes: &[u8]| {
         for b in bytes {
@@ -758,13 +762,20 @@ impl StudioApp {
             }
             Err(e) if e == VARIABLE_RATE => {
                 self.proxy_jobs.mark_unsuitable(&source);
-                self.info(format!("{} is read as it is: {VARIABLE_RATE}", name_of(&source)));
+                self.info(format!(
+                    "{} is read as it is: {VARIABLE_RATE}",
+                    name_of(&source)
+                ));
             }
             Err(e) => self.fail(format!("could not optimise {}: {e}", name_of(&source))),
         }
         self.refresh_proxies();
         self.start_next_proxy();
-        if !stopped && !self.proxy_jobs.busy() && !self.status.error && !self.proxy_jobs.is_unsuitable(&source) {
+        if !stopped
+            && !self.proxy_jobs.busy()
+            && !self.status.error
+            && !self.proxy_jobs.is_unsuitable(&source)
+        {
             self.info("The optimised copies are ready");
         }
     }
@@ -816,7 +827,6 @@ impl StudioApp {
     /// The cache an export reads: the originals, unless the Deliver page's "Use proxy media"
     /// checkbox (the "draft at proxy resolution" switch) is ticked. A copy is smaller than its
     /// file, so an export must not read one unless it was told to.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn export_cache(&self) -> picasso_render::MediaCache {
         if self.deliver_ui.proxy_media {
             self.cache.clone()
@@ -879,7 +889,11 @@ mod tests {
         )
         .unwrap();
         let mut store = Store::load_from(Some(store_dir));
-        assert!(store.copies().is_empty(), "a path is not a file name: {:?}", store.copies());
+        assert!(
+            store.copies().is_empty(),
+            "a path is not a file name: {:?}",
+            store.copies()
+        );
         store.clear();
         assert!(outside.exists(), "nothing outside the folder was deleted");
         let _ = std::fs::remove_dir_all(&dir);
@@ -935,7 +949,10 @@ mod tests {
             .set_modified(old)
             .unwrap();
         assert_eq!(store.sweep(), 1);
-        assert!(!partial.exists() && place.exists(), "the unfinished one went, the copy stayed");
+        assert!(
+            !partial.exists() && place.exists(),
+            "the unfinished one went, the copy stayed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -983,7 +1000,11 @@ mod tests {
         std::fs::write(&place, b"the copy").unwrap();
         store.record(&source, &place);
         std::fs::remove_file(&place).unwrap();
-        assert_eq!(store.path_for(&source), None, "a copy that is not there is not used");
+        assert_eq!(
+            store.path_for(&source),
+            None,
+            "a copy that is not there is not used"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1017,7 +1038,11 @@ mod tests {
         assert_eq!(copy_size((3840, 2160)), (1280, 720));
         assert_eq!(copy_size((1920, 1080)), (1280, 720));
         assert_eq!(copy_size((1080, 1920)), (720, 1280));
-        assert_eq!(copy_size((1280, 720)), (1280, 720), "no bigger than the file");
+        assert_eq!(
+            copy_size((1280, 720)),
+            (1280, 720),
+            "no bigger than the file"
+        );
         assert_eq!(copy_size((640, 360)), (640, 360));
         // An odd size stays even, which the encoders want.
         assert_eq!(copy_size((1919, 1079)), (1280, 720));
@@ -1057,7 +1082,11 @@ mod tests {
 
         assert!(dest.is_file(), "the copy was written");
         let info = picasso_decode::probe(&dest).unwrap();
-        assert_eq!((info.width, info.height), (1280, 720), "1280 on the long side");
+        assert_eq!(
+            (info.width, info.height),
+            (1280, 720),
+            "1280 on the long side"
+        );
         // The frame rate is the file's own. The container's average reads a hair over, because
         // the last picture is written without a length (an MP4 the export writes is one picture
         // short); the pictures themselves are where the original's are, which is what matters.
@@ -1182,9 +1211,7 @@ mod tests {
         let media = app
             .run(picasso_core::Command::AddMedia {
                 name: "A002".into(),
-                source: picasso_core::MediaSource::Video {
-                    path: two.clone(),
-                },
+                source: picasso_core::MediaSource::Video { path: two.clone() },
                 length: Some(50),
                 default_duration: 50,
             })
@@ -1222,15 +1249,26 @@ mod tests {
             })
             .expect("the file was added");
         }
-        assert_eq!(app.pool_videos(), vec![used.clone(), unused.clone()], "each file once");
+        assert_eq!(
+            app.pool_videos(),
+            vec![used.clone(), unused.clone()],
+            "each file once"
+        );
         assert_eq!(app.optimise_wanted(), vec![used.clone(), unused.clone()]);
 
         // A copy of the unused one is read by the viewer, listed, and deleted by Delete Copies.
         let place = with_copy(&mut app, &dir, &unused);
-        assert_eq!(app.optimise_wanted(), vec![used.clone()], "only the other one is wanted");
+        assert_eq!(
+            app.optimise_wanted(),
+            vec![used.clone()],
+            "only the other one is wanted"
+        );
         assert!(app.cache.copy_for(&unused).is_some());
         app.forget_proxies();
-        assert!(!place.is_file(), "the copy of a video on no timeline goes too");
+        assert!(
+            !place.is_file(),
+            "the copy of a video on no timeline goes too"
+        );
         assert_eq!(app.cache.copy_for(&unused), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1270,15 +1308,26 @@ mod tests {
         let flag = jobs.cancel_flag();
         assert!(!flag.load(std::sync::atomic::Ordering::Relaxed));
         jobs.cancel_all();
-        assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "the thread is told to stop");
-        assert!(!jobs.holds("b.mov") && !jobs.holds("c.mov"), "the ones waiting are forgotten");
-        assert!(jobs.holds("a.mov"), "the one being made stays until it reports back");
+        assert!(
+            flag.load(std::sync::atomic::Ordering::Relaxed),
+            "the thread is told to stop"
+        );
+        assert!(
+            !jobs.holds("b.mov") && !jobs.holds("c.mov"),
+            "the ones waiting are forgotten"
+        );
+        assert!(
+            jobs.holds("a.mov"),
+            "the one being made stays until it reports back"
+        );
         jobs.done("a.mov");
         assert!(!jobs.busy());
         // The next job starts with the flag down again.
         jobs.enqueue("d.mov");
         assert_eq!(jobs.take().as_deref(), Some("d.mov"));
-        assert!(!jobs.cancel_flag().load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!jobs
+            .cancel_flag()
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]
@@ -1298,7 +1347,10 @@ mod tests {
         let dest = dir.join("copy.mp4");
         // Stops at the third picture.
         let result = make(&file, &dest, &mut |done, _| done < 3);
-        assert!(result.is_err(), "a copy that was stopped is an error, not a copy");
+        assert!(
+            result.is_err(),
+            "a copy that was stopped is an error, not a copy"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1308,7 +1360,15 @@ mod tests {
         let path = dir.join("vfr.mp4");
         // Pictures dropped here and there: the rate the file runs at and its average differ.
         let made = std::process::Command::new("ffmpeg")
-            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x180:rate=60"])
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=4:size=320x180:rate=60",
+            ])
             .args(["-vf", "select='lt(mod(n,10),3)+gt(n,150)'", "-vsync", "vfr"])
             .args(["-pix_fmt", "yuv420p"])
             .arg(&path)
@@ -1361,7 +1421,10 @@ mod tests {
         std::fs::write(&place, b"the copy").unwrap();
 
         app.finish_proxy(source.clone(), Ok(place.to_string_lossy().into_owned()));
-        assert_eq!(app.cache.copy_for(&source), Some(place.to_string_lossy().as_ref()));
+        assert_eq!(
+            app.cache.copy_for(&source),
+            Some(place.to_string_lossy().as_ref())
+        );
         // The next start finds it, without being told again.
         let again = Store::load_from(Some(store_dir));
         assert_eq!(again.path_for(&source), Some(place));
@@ -1385,7 +1448,10 @@ mod tests {
         let store_dir = dir.join("store");
         std::fs::create_dir_all(&store_dir).unwrap();
         app.proxies = Store::load_from(Some(store_dir.clone()));
-        assert!(app.optimise_wanted().contains(&source), "it has no copy yet");
+        assert!(
+            app.optimise_wanted().contains(&source),
+            "it has no copy yet"
+        );
         app.optimise_media();
 
         // The worker runs; drain the inbox until the copy is reported made.
@@ -1398,7 +1464,11 @@ mod tests {
             }
         }
         let copy = app.cache.copy_for(&source);
-        assert!(copy.is_some(), "the viewer now reads a copy: {}", app.status.text);
+        assert!(
+            copy.is_some(),
+            "the viewer now reads a copy: {}",
+            app.status.text
+        );
         let copy = std::path::PathBuf::from(copy.unwrap());
         assert!(copy.is_file());
         // ...and so does the next start.

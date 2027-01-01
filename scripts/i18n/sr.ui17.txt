@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI монтажа / MCP
+Connect an MCP-compatible AI client|Повежи AI клијента са MCP подршком
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Монтажа у облаку користи API кључ и модел вашег MCP клијента. Picasso мосту не требају подаци за пријаву ни мрежни порт.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Титлови у облаку користе посебну необавезну услугу у Направи титлове из звука. Локални модели нису обавезни ни укључени.
+1. Dedicated project workspace|1. Радна фасцикла пројекта
+Choose workspace…|Изабери фасциклу…
+Not selected|Није изабрано
+Copy your saved project and media into this folder to scope the client's access.|Копирајте сачувани пројекат и медије у ову фасциклу да ограничите приступ клијента.
+2. Picasso bridge executable|2. Програм Picasso моста
+Choose executable…|Изабери програм…
+Select an installed bridge|Изаберите инсталиран мост
+3. Client connection|3. Веза с клијентом
+Copy MCP configuration|Копирај MCP поставке
+Show configuration|Прикажи поставке
+4. Open an AI-edited snapshot|4. Отвори копију коју је уредио AI
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Клијент уређује посебан пројекат. Сачувану копију отворите сами; ваш пројекат се никад не мења сам.
+Save the current project first.|Прво сачувајте пројекат.
+Open saved snapshot…|Отвори сачувану копију…
+5. Review and apply to this project|5. Прегледај и примени на овај пројекат
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Извезите основну копију. Затражите од клијента захтев за измену (.picasso-edit.json), прегледајте га и примените као један корак за опозив.
+Export review base…|Извези основу…
+Review edit request…|Прегледај захтев…
+Color Keyframes|Кључне сличице боје
+Parameter|Параметар
+Value|Вредност
+Exposure (stops)|Експозиција (бленде)
+Linear|Линеарно
+Smooth|Глатко
+◆ Update key|◆ Ажурирај кључ
+◇ Add key|◇ Додај кључ
+← Previous|← Претходни
+Next →|Следећи →
+Frame {} / {}|Сличица {} / {}
+{} key(s) · click graph to scrub|{} кључева · кликните график за померање
+Audio output buses|Излазне аудио сабирнице
+Stereo submixes → Main|Стерео подмиксеви → Главна
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Свака трака има један излаз. Ниво, баланс, утишавање и инсерти сабирнице утичу на репродукцију и извоз. Физички излаз остаје изабрани стерео уређај.
+Buses|Сабирнице
++ Add bus|+ Додај
+Name|Назив
+Output|Излаз
+Main|Главна
+Balance|Баланс
+Mute bus|Утишај
+Bus equalizer|Еквилајзер сабирнице
+Bus dynamics|Динамика сабирнице
+Bus inserts ({})|Инсерти сабирнице ({})
+Add sound effect|Додај ефекат
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Инсерти обрађују целу сабирницу пре нивоа и баланса. Примените да чујете и сачувате. Сложени клипови на 1× задржавају своје инсерте. Убрзане или обрнуте прво смиксајте.
+Apply|Примени
+Remove bus|Уклони
+Track outputs|Излази трака
+{} track(s) → {}|{} трака → {}
+Ring out after last clip (extend timeline)|Пусти реп после последњег клипа
+Up|Горе
+Down|Доле
+Drive|Drive
+Ceiling|Плафон
+Search for a menu command|Тражи наредбу менија
+Matching menu commands|Пронађене наредбе
+No commands match your search|Нема одговарајућих наредби
+Source Tape|Изворна трака
+Pool order · picture and audio|Редослед медија · слика и звук
+Play tape|Пусти
+Previous clip|Претходни клип
+Next clip|Следећи клип
+In|Улаз
+Out|Излаз
+Clear|Очисти
+Full source|Цео клип
+Shot Match - Reference Still|Усклађивање кадра - Референтна слика
+Match a shot to a gallery reference|Ускладите кадар са сликом из галерије
+Robust dark/light and median channel matching, applied in a new editable node.|Усклађује сенке, светла и медијане канала у новом уредивом чвору.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Изаберите слику сличног светла и кадра; ово није калибрација таблицом боја.
+Reference still|Референтна слика
+Grab current frame as reference|Узми тренутну сличицу
+Match strength|Јачина
+Add match node|Додај чвор
+Color Warper - Hue / Saturation|Изобличење боје - Тон / Засићеност
+HUE / SATURATION MESH|МРЕЖА ТОНА / ЗАСИЋЕНОСТИ
+Move a point to change nearby colours; the centre stays neutral.|Померите тачку да промените блиске боје; средина остаје неутрална.
+Preserve luminance|Задржи осветљеност
+Hue (degrees)|Тон (степени)
+Saturation|Засићеност
+Reset selected|Врати тачку
+Double-click any point to restore its original colour.|Двапут кликните тачку за изворну боју.
+BRANCHED COMPOSITION|РАЗГРАНАТА КОМПОЗИЦИЈА
+SERIAL COMPOSITION|СЕРИЈСКА КОМПОЗИЦИЈА
++ Add tool…|+ Алатка…
+Edit merge…|Уреди спајање…
++ Split / Merge|+ Подели / Споји
+{} effect(s) · select a node to edit|{} ефеката · изаберите чвор за уређивање
+Clip Blur Effects|Замућења клипа
+Clip-level native effects. Order and composition routing are available in Spectra.|Уграђени ефекти клипа. Редослед и руте мењају се у Spectra.
+Add effect|Додај
+Open Spectra|Отвори Spectra
+Enable effect|Укључи ефекат
+Remove this effect|Уклони ефекат
+Optional local speech recognition|Локални говор (опционо)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Кључеви на {} s · ◇ додаје / ◆ уклања на глави; између линеарно.
+Selected: {}° / {}%|Тачка: {}° / {}%
+Primaries|Примарне

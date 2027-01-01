@@ -62,6 +62,9 @@ pub(crate) struct Viewer {
     /// Whether the current video is being decoded on the processor instead of the graphics card
     /// (a hardware read error, or the speed trial choosing the processor), for the CPU badge.
     fell_back: bool,
+    /// An enabled native filter on the displayed timeline is unavailable or failed.
+    openfx_problem: bool,
+    render_error: Option<String>,
 }
 
 impl Viewer {
@@ -79,6 +82,7 @@ impl Viewer {
         self.receive(ctx, frames);
         self.optimised = cache.uses_copies();
         self.fell_back = media_shown(project, key.frame).is_some_and(|m| cache.fell_back(m));
+        self.openfx_problem = openfx_problem(project, &project.tracks, cache, key.frame, 0);
         if self.key.as_ref() == Some(&key) {
             return;
         }
@@ -118,25 +122,59 @@ impl Viewer {
     /// Shows the picture the compositing thread finished, if there is one, and keeps it in the
     /// render cache when it is final.
     fn receive(&mut self, ctx: &Context, frames: &mut RenderCache) {
-        if let Some(done) = self.composer.take_done() {
-            if done.exact {
-                frames.put(done.key, done.frame.clone(), done.slow);
-            }
-            // Kept either way, but shown only if nothing newer was shown since it was asked for.
-            if self.composer.is_current(&done) {
-                self.show(ctx, done.frame, done.image, done.viewer);
-            }
+        if let Some(done)=self.composer.take_done() {
+            self.accept_done(ctx,frames,done);
         }
     }
 
+    fn accept_done(&mut self,ctx:&Context,frames:&mut RenderCache,done:crate::composer::Done) {
+        let current=self.composer.is_current(&done);
+        match done.result {
+            Ok(picture)=>{
+                if picture.exact {frames.put(done.key,picture.frame.clone(),picture.slow);}
+                if current {self.show(ctx,picture.frame,picture.image,done.viewer);}
+            }
+            Err(error)=>{
+                if current {
+                    self.texture=None;
+                    self.frame=None;
+                    self.key=Some(done.viewer);
+                    self.render_error=Some(error);
+                    self.generation+=1;
+                }
+            }
+        }
+    }
     fn show(&mut self, ctx: &Context, frame: Arc<Frame>, image: ColorImage, key: ViewerKey) {
         match &mut self.texture {
             Some(texture) => texture.set(image, TextureOptions::LINEAR),
             None => self.texture = Some(ctx.load_texture("viewer", image, TextureOptions::LINEAR)),
         }
         self.frame = Some(frame);
+        self.render_error = None;
         self.generation += 1;
         self.key = Some(key);
+    }
+
+    fn paint_render_error(&self, painter:&egui::Painter, area:Rect)->bool {
+        let Some(error)=self.render_error.as_deref() else {return false;};
+        painter.rect_filled(area,0.0,Color32::BLACK);
+        let width=(area.width()-24.0).clamp(20.0,520.0);
+        let galley=painter.layout(format!("Preview unavailable\n{error}"),egui::FontId::proportional(14.0),Color32::from_rgb(240,185,158),width);
+        let top=area.center()-galley.size()*0.5;
+        painter.galley(top,galley,Color32::from_rgb(240,185,158));
+        true
+    }
+
+    /// Clean program pixels, no inspector guide, status badge or alpha checkerboard.
+    pub(crate) fn paint_clean(&self, ui: &mut Ui, area: Rect, aspect: f32) {
+        let painter=ui.painter_at(area);
+        painter.rect_filled(area,0.0,Color32::BLACK);
+        if self.paint_render_error(&painter,area) {return;}
+        if area.width()<=0.0 || area.height()<=0.0 || aspect<=0.0 {return;}
+        let size=if area.width()/area.height()>aspect {vec2(area.height()*aspect,area.height())} else {vec2(area.width(),area.width()/aspect)};
+        let rect=Rect::from_center_size(area.center(),size);
+        if let Some(texture)=&self.texture { painter.image(texture.id(),rect,Rect::from_min_max(pos2(0.0,0.0),pos2(1.0,1.0)),Color32::WHITE); }
     }
 
     /// Draws the picture as large as fits in `area`, and returns where it is.
@@ -151,6 +189,7 @@ impl Viewer {
     ) -> Rect {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, background);
+        if picture && self.paint_render_error(&painter,area) {return area;}
         let inner = area.shrink(8.0);
         if inner.width() < 4.0 || inner.height() < 4.0 {
             return inner;
@@ -178,7 +217,10 @@ impl Viewer {
             );
         }
         draw_overlays(&painter, rect, overlays);
-        let labels = badge_labels(self.optimised, self.fell_back);
+        let mut labels = badge_labels(self.optimised, self.fell_back);
+        if self.openfx_problem {
+            labels.push("OPENFX BYPASSED");
+        }
         if !labels.is_empty() {
             let at = rect.left_top() + vec2(10.0, 10.0);
             let mut x = at.x;
@@ -211,6 +253,63 @@ fn badge_labels(optimised: bool, fell_back: bool) -> Vec<&'static str> {
         labels.push("CPU");
     }
     labels
+}
+
+/// The preview can bypass unavailable native plugins so editing remains possible, but the
+/// viewer warns whenever such a filter contributes to this frame (also within compounds).
+fn openfx_problem(
+    project: &Project,
+    tracks: &[picasso_core::Track],
+    cache: &MediaCache,
+    frame: u64,
+    depth: u32,
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let unavailable = |clip: &picasso_core::Clip| {
+        if !clip.enabled || clip.opacity_at(frame) <= 0.0 {
+            return false;
+        }
+        if clip.ofx_effects.iter().filter(|e| e.enabled).any(|e| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                cache.openfx().problem(e).is_some() || e.auxiliary.as_ref().is_some_and(|a|cache.get(a.media).is_none())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = e;
+                true
+            }
+        }) {
+            return true;
+        }
+        let Some(media) = project.media(clip.media) else {
+            return false;
+        };
+        let picasso_core::MediaSource::Compound { timeline, .. } = media.source else {
+            return false;
+        };
+        project.timeline_tracks(timeline).is_some_and(|inner| {
+            openfx_problem(
+                project,
+                inner,
+                cache,
+                clip.source_frame_at(frame),
+                depth + 1,
+            )
+        })
+    };
+    tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Video && !t.muted && t.picture)
+        .any(|t| {
+            if let Some((a, b, _, _)) = picasso_core::transition_at(t, frame) {
+                unavailable(a) || unavailable(b)
+            } else {
+                Project::clip_at(t, frame).is_some_and(unavailable)
+            }
+        })
 }
 
 /// The media of the topmost picture clip at `frame`: the file the viewer shows.
@@ -278,6 +377,28 @@ fn draw_overlays(painter: &egui::Painter, rect: Rect, overlays: Overlays) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_openfx_badge_checks_enabled_visible_filters() {
+        let mut project = Project::demo();
+        let cache = MediaCache::new();
+        let clip = &mut project.tracks[0].clips[0];
+        let start = clip.start;
+        clip.ofx_effects.push(picasso_core::project::OpenFxEffect {
+            identifier: "org.picasso.unapproved".into(),
+            version_major: 1,
+            enabled: true,
+            parameters: Default::default(),
+            animation: Default::default(),
+            auxiliary: None,
+        });
+        assert!(openfx_problem(&project, &project.tracks, &cache, start, 0));
+        project.tracks[0].clips[0].ofx_effects[0].enabled = false;
+        assert!(!openfx_problem(&project, &project.tracks, &cache, start, 0));
+        project.tracks[0].clips[0].ofx_effects[0].enabled = true;
+        project.tracks[0].picture = false;
+        assert!(!openfx_problem(&project, &project.tracks, &cache, start, 0));
+    }
 
     /// Plays a portrait 1080x1920 clip at 60 fps (a key frame every 2 seconds) through the viewer
     /// in real time, twice (the second time the render cache has some pictures), as the app does
@@ -478,6 +599,38 @@ mod tests {
         );
         // It was still kept for later.
         assert!(frames.get(&frame_key(5)).is_some());
+    }
+
+    #[test]
+    #[cfg(not(target_arch="wasm32"))]
+    fn failed_composite_clears_stale_pixels_and_recovers() {
+        let project=Project::new("Preview error");
+        let ctx=Context::default();
+        let mut viewer=Viewer::default();
+        let mut frames=RenderCache::new();
+        let media=MediaCache::new();
+        let content=frames.content((0,0,0),&project);
+        let key=|frame,width|ViewerKey{epoch:0,revision:0,media_generation:0,video:0,frame,width,height:4,alpha:false,highlight:0};
+        let fk=|frame,width|FrameKey{content,frame,width,height:4,reduce:1,alpha:false};
+        viewer.ensure(&ctx,&project,&media,key(0,4),&mut frames,fk(0,4));
+        let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while viewer.frame.is_none() && std::time::Instant::now()<end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            viewer.receive(&ctx,&mut frames);
+        }
+        assert!(viewer.frame.is_some());
+        // A genuine failed render request, not a manually injected UI state.
+        viewer.ensure(&ctx,&project,&media,key(1,0),&mut frames,fk(1,0));
+        let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while viewer.render_error.is_none() && std::time::Instant::now()<end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            viewer.receive(&ctx,&mut frames);
+        }
+        assert!(viewer.render_error.as_deref().is_some_and(|e|e.contains("size")));
+        assert!(viewer.frame.is_none() && viewer.texture.is_none());
+        assert!(frames.get(&fk(1,0)).is_none());
+        viewer.ensure(&ctx,&project,&media,key(0,4),&mut frames,fk(0,4));
+        assert!(viewer.frame.is_some() && viewer.render_error.is_none());
     }
 
     #[test]

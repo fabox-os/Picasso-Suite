@@ -10,6 +10,10 @@ use crate::app::{Page, StudioApp};
 /// The state of those windows and settings.
 #[derive(Default)]
 pub(crate) struct Extra {
+    pub trim_editor: Option<crate::trim_editor::TrimEditor>,
+    pub detached_timeline: Option<crate::timeline::TimelineView>,
+    pub dynamic_preview: bool,
+    pub workspace_tools: crate::workspace_tools::WorkspaceTools,
     /// Change Clip Speed: the clip and the speed being typed, in percent.
     pub speed: Option<(ClipId, f32)>,
     /// Change Clip Duration: the clip and the duration being typed, in frames.
@@ -18,6 +22,8 @@ pub(crate) struct Extra {
     pub label: Option<(ClipId, usize, String)>,
     pub timecode_window: bool,
     pub edit_index: bool,
+    pub edit_index_query: String,
+    pub edit_index_focus: bool,
     pub manual: bool,
     /// Clips cannot be moved or trimmed in the timeline.
     pub position_lock: bool,
@@ -29,8 +35,12 @@ pub(crate) struct Extra {
     pub preferences: bool,
     /// The Media Management window is open.
     pub media_management: bool,
+    pub media_notes: Option<(picasso_core::MediaId, picasso_core::MediaNotes)>,
+    pub looks_panel: Option<crate::beat_looks::LooksPanel>,
     /// Trim mode: dragging a clip slips it, dragging an edge ripples the track.
     pub trim_mode: bool,
+    /// Blade mode cuts the clicked frame, rather than selecting/moving the clip.
+    pub blade_mode: bool,
     /// Dynamic trim: the chosen edit follows the playhead when playback stops or a scrub ends.
     pub dynamic_trim: bool,
     /// The edit (left clip, right clip) dynamic trim moves.
@@ -45,12 +55,18 @@ pub(crate) struct Extra {
     pub ramp: Option<RampDialog>,
     /// The Create Subtitles from Audio window, while it is open.
     pub auto_subtitles: Option<crate::auto_subtitles::AutoSubtitles>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub beat_analysis: Option<crate::beat_markers::BeatAnalysis>,
     /// The Choose Video Layout window, while it is open.
     pub video_layout: Option<crate::video_layout::VideoLayoutChooser>,
     /// The project's video layout has been asked about (or the project is past the question).
     pub video_layout_decided: bool,
     /// The Audio FX window: the track and whether it shows the EQ or the dynamics.
     pub track_fx: Option<(picasso_core::TrackId, crate::track_fx::FxTab)>,
+    pub audio_fx_presets: crate::track_fx::AudioPresetPanel,
+    pub adr: Option<crate::recording::AdrCue>,
+    pub audio_link: Option<crate::decibel::AudioLinkPanel>,
+    pub audio_buses: Option<crate::decibel::AudioBusPanel>,
     /// Clip Attributes: the clip and the name being typed.
     pub attributes: Option<(ClipId, String)>,
     /// Rename Bin: the bin and the name being typed.
@@ -552,7 +568,9 @@ impl StudioApp {
     /// Writes the timeline as an OpenTimelineIO file, for Resolve, Premiere, Avid and the like.
     pub(crate) fn export_otio(&mut self, ctx: &Context) {
         let title = self.project().timeline_name.clone();
-        let text = picasso_core::otio::to_otio(self.project());
+        let written = picasso_core::otio::to_otio_report(self.project());
+        if written.skipped_nested > 0 { self.info(format!("OTIO: {} unsupported nested placement(s) exported as gaps", written.skipped_nested)); }
+        let text = written.text;
         let stem: String = title
             .chars()
             .map(|c| if c.is_alphanumeric() { c } else { '_' })
@@ -840,6 +858,8 @@ impl StudioApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .vscroll(true)
+            .max_height(680.0)
             .show(ctx, |ui| {
                 ui.heading("Editing");
                 ui.checkbox(&mut snap, "Snap to clips, markers and the playhead");
@@ -857,6 +877,25 @@ impl StudioApp {
                 });
                 ui.add(egui::Slider::new(&mut volume, 0.0..=1.0).text("Monitor volume"));
                 ui.checkbox(&mut scrubbing, "Audio scrubbing (sound while the playhead is dragged)");
+                ui.separator();
+                ui.heading("Recording and Voice Dip");
+                self.recording_input_controls(ui);
+                self.recording_track_input_controls(ui);
+                let mut voice = self.extra.prefs.voice_dip;
+                ui.collapsing("Dip Music Under Voice settings", |ui| {
+                    ui.add(egui::Slider::new(&mut voice.reduction_db, 0..=60).text("Reduction").suffix(" dB"));
+                    ui.add(egui::Slider::new(&mut voice.attack_ms, 0..=10000).text("Attack").suffix(" ms").logarithmic(true));
+                    ui.add(egui::Slider::new(&mut voice.release_ms, 0..=10000).text("Release").suffix(" ms").logarithmic(true));
+                    ui.add(egui::Slider::new(&mut voice.hold_ms, 0..=10000).text("Hold").suffix(" ms").logarithmic(true));
+                    ui.add(egui::Slider::new(&mut voice.sensitivity_percent, 0..=100).text("Sensitivity").suffix(" %"));
+                    ui.weak("Uses local WebRTC speech-activity detection. Singing or speech-like instruments may trigger it. Applies to subsequent Dip Music Under Voice actions.");
+                    if ui.button("Reset voice dip defaults").clicked() { voice = Default::default(); }
+                });
+                if voice != self.extra.prefs.voice_dip {
+                    self.extra.prefs.voice_dip = voice;
+                    #[cfg(not(test))]
+                    self.extra.prefs.save();
+                }
                 ui.separator();
                 ui.heading("Interface");
                 ui.horizontal(|ui| {
@@ -894,6 +933,22 @@ impl StudioApp {
                     .small()
                     .weak(),
                 );
+                #[cfg(not(target_arch="wasm32"))]
+                {
+                    ui.separator();
+                    ui.heading("Camera RAW stills");
+                    ui.weak("Optional local LibRaw dcraw_emu. Only select a trusted executable; it is run on selected camera RAW files. Imports are persistent 16-bit SDR PNG derivatives, not editable sensor data. Original RAW files are never changed.");
+                    ui.label(self.extra.prefs.raw_converter.as_deref().unwrap_or("No local converter selected"));
+                    ui.horizontal(|ui|{
+                        if ui.button("Choose LibRaw converter...").clicked(){crate::platform::pick_raw_converter(self.inbox.clone(),ctx.clone());}
+                        if ui.add_enabled(self.extra.prefs.raw_converter.is_some(),egui::Button::new("Clear converter")).clicked(){self.extra.prefs.raw_converter=None;#[cfg(not(test))]self.extra.prefs.save();}
+                    });
+                    let mut settings=self.extra.prefs.raw_development;
+                    crate::capture::raw_development_controls(ui,&mut settings);
+                    if settings!=self.extra.prefs.raw_development{self.extra.prefs.raw_development=settings;#[cfg(not(test))]self.extra.prefs.save();}
+                    ui.weak("These settings apply to future RAW imports only.");
+
+                }
                 ui.separator();
                 ui.label(format!("Picasso Suite {}", env!("CARGO_PKG_VERSION")));
             });
@@ -1056,7 +1111,11 @@ impl StudioApp {
         if !self.extra.load_layout {
             return;
         }
-        let layouts = self.extra.layouts.get_or_insert_with(crate::layouts::list).clone();
+        let layouts = self
+            .extra
+            .layouts
+            .get_or_insert_with(crate::layouts::list)
+            .clone();
         let mut open = true;
         let mut chosen: Option<crate::layouts::Layout> = None;
         egui::Window::new("Load Layout")
@@ -1379,9 +1438,18 @@ impl StudioApp {
 
     /// The windows of this module.
     pub(crate) fn extra_windows(&mut self, ctx: &Context) {
+        self.trim_editor_window(ctx);
+        self.detached_timeline_window(ctx);
+        self.workspace_tools_windows(ctx);
         self.track_fx_window(ctx);
+        self.adr_window(ctx);
+        self.audio_link_window(ctx);
+        self.audio_bus_window(ctx);
         self.video_layout_window(ctx);
         self.auto_subtitles_window(ctx);
+        self.media_notes_window(ctx);
+        self.looks_window(ctx);
+        self.poll_beat_analysis(ctx);
         self.multicam_windows(ctx);
         self.attributes_window(ctx);
         self.ramp_window(ctx);
@@ -1579,6 +1647,13 @@ impl StudioApp {
             .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| {
+                let search=ui.add(egui::TextEdit::singleline(&mut self.extra.edit_index_query).hint_text("Find clip, track or timecode").desired_width(f32::INFINITY));
+                if std::mem::take(&mut self.extra.edit_index_focus) { search.request_focus(); }
+                let query=self.extra.edit_index_query.trim().to_lowercase();
+                if !query.is_empty() {
+                    rows.retain(|(_,track,name,start,end,_)|track.to_lowercase().contains(&query)||name.to_lowercase().contains(&query)||self.tc(*start as i64).contains(&query)||self.tc(*end as i64).contains(&query));
+                }
+                ui.label(format!("{} clip(s)",rows.len()));
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {

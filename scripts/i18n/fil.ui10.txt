@@ -1,0 +1,19 @@
+Optimised Media|Inoptimisang media
+Use optimised media|Gamitin ang inoptimisang media
+Optimised|Inoptimisa
+Waiting|Naghihintay
+Not optimised|Hindi inoptimisa
+Read as it is|Gamitin ang orihinal
+Optimise All|Ioptimisa lahat
+Cancel|Kanselahin
+Delete Copies|Burahin ang mga kopya
+Delete All|Burahin lahat
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Maliliit na kopya ng mga video sa media pool na mabilis i-decode upang manatiling maayos ang timeline at viewer. Nasa folder ng data ang mga ito at magagamit sa lahat ng proyekto; ginagamit sa pag-export ang mga orihinal maliban kung iba ang itinakda sa Deliver page.
+The viewer plays the copies when there are any|Pinapatugtog ng viewer ang mga kopya kung mayroon
+The media pool has no video files.|Walang video file sa media pool.
+Optimising... {}%|Inooptimisa... {}%
+Makes a copy of every video in the media pool|Gumagawa ng kopya ng bawat video sa media pool
+Stops making copies; the ones already made are kept|Itinitigil ang pagkopya; nananatili ang mga natapos na kopya
+Deletes the copies of this project's video files|Binubura ang mga kopya ng mga video ng proyektong ito
+Deletes every optimised copy, for every project|Binubura ang lahat ng inoptimisang kopya ng lahat ng proyekto
+Kept in {}|Nasa {}

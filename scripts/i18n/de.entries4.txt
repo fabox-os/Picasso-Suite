@@ -1,0 +1,23 @@
+Edit Media Metadata...|Medienmetadaten ändern...
+Cut at Nearest Beat|Am nächsten Beat schneiden
+Cut Selected Clips on Beats|Clips auf Beats schneiden
+Beat and Custom Looks...|Beat und eigene Looks...
+Corner Pin (Free)|Freie Eckpunkte
+Warper (3×3)|Verformen (3×3)
+Production Effects|Produktionseffekte
+Drop Shadow|Schlagschatten
+Stop Motion|Stop-Motion
+Night Vision|Nachtsicht
+Camera Overlays|Kamera-Overlays
+Night Vision Overlay|Nachtsicht-Overlay
+Binoculars Overlay|Fernglas-Overlay
+CCTV Overlay|CCTV-Overlay
+DSLR Overlay|DSLR-Overlay
+Video Camera Overlay|Videokamera-Overlay
+Video Call Overlay|Videoanruf-Overlay
+Drone Overlay|Drohnen-Overlay
+Motion Smoothing|Bewegung glätten
+Audio Spectrum Bars|Spektrumbalken
+Audio Waveform Line|Wellenformlinie
+Particles|Partikel
+Bus Format...|Busformat...

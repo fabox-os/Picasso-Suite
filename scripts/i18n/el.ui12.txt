@@ -1,0 +1,10 @@
+Shortcut preset|Προρύθμιση συντομεύσεων
+Custom shortcuts|Δικές μου συντομεύσεις
+Picasso default|Προεπιλογή Picasso
+Resolve-style essentials|Βασικά τύπου Resolve
+Beginner-safe|Ασφαλές για αρχάριους
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete αφήνει κενό· Shift+Delete το κλείνει.
+Apply preset and replace current shortcuts?|Εφαρμογή προρύθμισης και αλλαγή συντομεύσεων;
+Apply preset|Εφαρμογή προρύθμισης
+Current page|Τρέχουσα σελίδα
+Open workspace|Άνοιγμα χώρου εργασίας

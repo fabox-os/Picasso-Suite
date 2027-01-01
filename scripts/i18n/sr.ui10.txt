@@ -1,0 +1,19 @@
+Optimised Media|Оптимизовани медији
+Use optimised media|Користи оптимизоване медије
+Optimised|Оптимизовано
+Waiting|На чекању
+Not optimised|Није оптимизовано
+Read as it is|Користи оригинал
+Optimise All|Оптимизуј све
+Cancel|Откажи
+Delete Copies|Обриши копије
+Delete All|Обриши све
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Мале копије видео-датотека из библиотеке медија брзо се декодирају како би временска линија и преглед радили несметано. Чувају се у фасцикли података и деле их сви пројекти; извоз користи оригинале ако на страници испоруке није друкчије подешено.
+The viewer plays the copies when there are any|Преглед репродукује копије када постоје
+The media pool has no video files.|Библиотека медија нема видео-датотека.
+Optimising... {}%|Оптимизација... {}%
+Makes a copy of every video in the media pool|Прави копију сваког видеа у библиотеци медија
+Stops making copies; the ones already made are kept|Зауставља прављење копија; готове копије се чувају
+Deletes the copies of this project's video files|Брише копије видео-датотека овог пројекта
+Deletes every optimised copy, for every project|Брише све оптимизоване копије свих пројеката
+Kept in {}|Чува се у {}

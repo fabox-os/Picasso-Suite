@@ -17,22 +17,25 @@ egui = { version = "0.36", default-features = false, features = ["default_fonts"
 # File dialogs: native on Windows and macOS, the desktop portal on Linux (no GTK needed), and the
 # browser's file picker and downloads on the web.
 rfd = "0.17"  # MIT
+serde_json.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }  # MIT
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 picasso-decode.workspace = true
+picasso-ofx = { path = "../picasso-ofx" }
+picasso-segment.workspace = true
 picasso-export.workspace = true
 picasso-asr.workspace = true
 picasso-media.workspace = true
 picasso-drp.workspace = true
 picasso-track.workspace = true
-tracing.workspace = true
+sha2 = "0.10"  # MIT OR Apache-2.0; release asset SHA-256 integrity
 # The session log (Help > Export Log File): the program's warnings and errors, and those of
 # eframe and wgpu (through `log`), written to a text file.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "tracing-log"] }  # MIT
 pollster = "0.4"  # MIT OR Apache-2.0
-# Help > Check for Updates reads GitHub's answer about the latest release.
-serde_json.workspace = true
-serde.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"  # MIT OR Apache-2.0
@@ -43,4 +46,4 @@ workspace = true
 [dev-dependencies]
 image.workspace = true
 # The tests of effect bundles build a ZIP the way a real `.picef` is packed.
-zip = { version = "8", default-features = false, features = ["deflate-flate2"] }  # MIT
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }  # MIT

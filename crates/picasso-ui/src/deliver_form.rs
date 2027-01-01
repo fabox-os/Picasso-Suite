@@ -22,13 +22,23 @@ impl StudioApp {
             crate::deliver::LEFT_RIGHT,
             bottom,
         );
-        crate::i18n::paint_text(&ui.painter(),
-            area.center(),
-            egui::Align2::CENTER_CENTER,
-            "Rendering needs the desktop app",
-            crate::theme::regular(22.0),
-            crate::theme::EMPTY_TITLE,
-        );
+        let p=self.project();
+        let length=p.duration();
+        let (start,end)=if self.range_is_whole(){(0,length)}else{(p.mark_in.unwrap_or(0).min(length),p.mark_out.unwrap_or(length).min(length))};
+        let frames=end.saturating_sub(start);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(12.0)), |ui| {
+            ui.set_width((area.width()-24.0).max(1.0));
+            ui.heading("PNG sequence · Web");
+            ui.add_space(8.0);
+            ui.label(format!("Timeline: {} frames",frames));
+            ui.label("Lossless PNG · up to 640 × 360");
+            ui.label("ZIP with frame numbers and frame-rate manifest");
+            ui.separator();
+            if frames==0||frames>24{ui.colored_label(crate::theme::ERROR,"Choose an In/Out range of 1–24 frames.");}
+            else{ui.label("Ready for sequence export in the Render Queue.");}
+            ui.add_space(12.0);
+            ui.weak("Generated media and embedded stills only. Export audio and movie files in the desktop app.");
+        });
     }
 }
 
@@ -853,6 +863,9 @@ mod native {
         fn form_video(&mut self, ui: &mut Ui, row: &mut dyn FnMut(&mut Ui, f32) -> Rect) {
             let p = ui.painter().clone();
             let preset = self.deliver.preset;
+            use picasso_export::HdrOutput;
+            if !matches!(preset,Preset::H265|Preset::Ffv1) {self.deliver.options.hdr_output=HdrOutput::Off;}
+            let native_hdr=self.deliver.options.hdr_output!=HdrOutput::Off;
             let is_video_preset = !preset.is_audio_only();
             let is_file = video_file(preset);
 
@@ -864,7 +877,7 @@ mod native {
                 14.0,
                 "Export Video",
                 self.deliver.options.video && is_video_preset,
-                is_video_preset && is_file,
+                is_video_preset && is_file && !native_hdr,
             ) {
                 self.deliver.options.video = v;
             }
@@ -944,7 +957,7 @@ mod native {
                 hardware.label(),
                 &list,
                 geo().wide,
-                is_file && choices.len() > 1,
+                is_file && choices.len() > 1 && !native_hdr,
             ) {
                 if let Some(h) = choices.get(i) {
                     self.deliver.options.hardware = *h;
@@ -984,7 +997,7 @@ mod native {
                 &names[mode].0,
                 &names,
                 geo().wide,
-                is_video_preset,
+                is_video_preset && !native_hdr,
             ) {
                 self.deliver_ui.res_mode = i;
                 if i == names.len() - 1 {
@@ -1055,7 +1068,7 @@ mod native {
                 &rates[fps_now].0,
                 &rates,
                 geo().wide,
-                is_video_preset,
+                is_video_preset && !native_hdr,
             ) {
                 self.deliver_ui.fps_choice = i;
             }
@@ -1123,6 +1136,7 @@ mod native {
                     ("Profile 0, 8-bit".into(), true),
                     ("Profile 2, 10-bit".into(), true),
                 ],
+                Preset::PngSequence => vec![("8-bit PNG".into(), true), ("16-bit PNG (native stills)".into(), true)],
                 Preset::Ffv1 => vec![("Level 3, 10-bit 4:4:4".into(), true)],
                 _ => vec![("Auto".into(), true)],
             };
@@ -1135,6 +1149,7 @@ mod native {
                     .position(|p| *p == self.deliver.options.profile)
                     .unwrap_or(0),
                 Preset::H265 | Preset::Av1 | Preset::Vp9 => usize::from(ten),
+                Preset::PngSequence => usize::from(self.deliver.options.png_16_bit),
                 _ => 0,
             }
             .min(profiles.len().saturating_sub(1));
@@ -1147,7 +1162,7 @@ mod native {
                 shown,
                 &profiles,
                 240.0,
-                is_file && profiles.len() > 1,
+                (is_file || preset == Preset::PngSequence) && profiles.len() > 1 && !native_hdr,
             ) {
                 let o = &mut self.deliver.options;
                 match preset {
@@ -1164,7 +1179,44 @@ mod native {
                         }
                     },
                     Preset::H265 | Preset::Av1 | Preset::Vp9 => o.ten_bit = i == 1,
+                    Preset::PngSequence => o.png_16_bit = i == 1,
                     _ => {}
+                }
+            }
+            // Native mastering is distinct from merely labeling an SDR render with HDR tags.
+            if matches!(preset,Preset::H265|Preset::Ffv1) {
+                let r=row(ui,44.0+stack());
+                let current=self.deliver.options.hdr_output;
+                let list:Vec<_>=HdrOutput::ALL.iter().map(|m|(m.label().to_string(),true)).collect();
+                if let Some(i)=combo(ui,r,"hdr_master","HDR output",current.label(),&list,geo().wide,true) {
+                    if let Some(mode)=HdrOutput::ALL.get(i).copied(){
+                        self.deliver.options.hdr_output=mode;
+                        if mode!=HdrOutput::Off {
+                            self.deliver.options.hardware=Hardware::Native;
+                            self.deliver.options.ten_bit=true;
+                            self.deliver.options.video=true;
+                            self.deliver.options.frame_reordering=false;
+                            self.deliver_ui.res_mode=0;
+                            self.deliver_ui.fps_choice=0;
+                            self.deliver_ui.levels=1;
+                            self.deliver_ui.cinemascope=false;
+                            self.deliver_ui.burn=1;
+                        }
+                    }
+                }
+                if self.deliver.options.hdr_output!=HdrOutput::Off {
+                    let r=row(ui,44.0+stack());label(&p,r,"HDR exposure",true);
+                    let mut exposure=f32::from(self.deliver.options.hdr_exposure)/100.0;
+                    let left=pos2(r.left()+geo().control_left,r.center().y-14.0);
+                    let rect=Rect::from_min_size(left,vec2(geo().wide.min(190.0),30.0));
+                    if ui.put(rect,egui::DragValue::new(&mut exposure).range(-4.0..=4.0).speed(0.05).fixed_decimals(2).suffix(" stops")).changed(){
+                        self.deliver.options.hdr_exposure=(exposure*100.0).round() as i16;
+                    }
+                    let r=row(ui,66.0);
+                    let text=if geo().stacked{"Original HDR footage only.\nNative clip HDR grade, cuts and trims.\nPreview stays SDR."}else{"Original HDR footage: native clip HDR grade, cuts and trims,\nnative resolution; no SDR grades/effects. Preview stays SDR."};
+                    crate::i18n::paint_text(&p,r.left_top()+vec2(14.0,6.0),Align2::LEFT_TOP,text,regular(15.0),DIM);
+                    let r=row(ui,36.0);let r=Rect::from_min_size(r.left_top()+vec2(14.0,2.0),vec2((r.width()-28.0).max(100.0),30.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(r),|ui|{if ui.add_enabled(self.native_hdr_target().is_some(),egui::Button::new(crate::i18n::tr_ui("Native HDR clip grade"))).on_disabled_hover_text("Select an original HDR video clip in the timeline first.").clicked(){self.open_native_hdr_grade();}});
                 }
             }
             // Key frames.
@@ -1216,8 +1268,8 @@ mod native {
                 "reorder",
                 geo().control_left - 8.0,
                 "Frame reordering",
-                self.deliver.options.frame_reordering,
-                encodes,
+                self.deliver.options.frame_reordering && self.deliver.options.hdr_output==HdrOutput::Off,
+                encodes && self.deliver.options.hdr_output==HdrOutput::Off,
             ) {
                 self.deliver.options.frame_reordering = v;
             }
@@ -1323,12 +1375,14 @@ mod native {
             let x = geo().control_left - 8.0;
             let video = !self.deliver.preset.is_audio_only();
             let is_file = video_file(self.deliver.preset);
-            let on = video && is_file;
+            let hdr=self.deliver.options.hdr_output;
+            let native_hdr=hdr!=picasso_export::HdrOutput::Off;
+            let on = video && is_file && !native_hdr;
             row(ui, 6.0);
             // The shape of a pixel.
             let r = row(ui, 38.0 + stack());
             label(&p, r, "Pixel aspect ratio", on);
-            let cine = self.deliver_ui.cinemascope;
+            let cine = self.deliver_ui.cinemascope && !native_hdr;
             if radio(ui, r, "pa_square", x, "Square", !cine, on) {
                 self.deliver_ui.cinemascope = false;
             }
@@ -1337,7 +1391,7 @@ mod native {
                 self.deliver_ui.cinemascope = true;
             }
             // The levels.
-            let levels = self.deliver_ui.levels;
+            let levels = if native_hdr {1}else{self.deliver_ui.levels};
             for (n, name) in ["Auto", "Video", "Full"].into_iter().enumerate() {
                 let r = row(ui, 38.0 + stack());
                 if n == 0 {
@@ -1365,7 +1419,7 @@ mod native {
                 .iter()
                 .map(|(n, _)| (n.to_string(), true))
                 .collect();
-            let tag = self.deliver_ui.color_tag.min(list.len() - 1);
+            let tag = if native_hdr{2}else{self.deliver_ui.color_tag.min(list.len()-1)};
             if let Some(i) = combo(
                 ui,
                 r,
@@ -1379,11 +1433,9 @@ mod native {
                 self.deliver_ui.color_tag = i;
             }
             let r = row(ui, 46.0 + stack());
-            let list: Vec<(String, bool)> = crate::deliver::GAMMA_TAGS
-                .iter()
-                .map(|(n, _)| (n.to_string(), true))
-                .collect();
-            let tag = self.deliver_ui.gamma_tag.min(list.len() - 1);
+            let list: Vec<(String, bool)> = crate::deliver::GAMMA_TAGS.iter().map(|(n,t)|(n.to_string(),!matches!(*t,Some("smpte2084"|"arib-std-b67")))).collect();
+            if !native_hdr && matches!(self.deliver_ui.gamma_tag,5|6){self.deliver_ui.gamma_tag=0;}
+            let tag=match hdr{picasso_export::HdrOutput::Pq=>5,picasso_export::HdrOutput::Hlg=>6,_=>self.deliver_ui.gamma_tag.min(list.len()-1)};
             if let Some(i) = combo(
                 ui,
                 r,

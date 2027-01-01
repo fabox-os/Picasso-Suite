@@ -1,0 +1,25 @@
+Edit Media Metadata...|แก้ไขข้อมูลกำกับสื่อ...
+Cut at Nearest Beat|ตัดที่จังหวะใกล้สุด
+Cut Selected Clips on Beats|ตัดคลิปที่เลือกตามจังหวะ
+Beat and Custom Looks...|จังหวะและลุคกำหนดเอง...
+Corner Pin (Free)|หมุดมุมอิสระ
+Warper (3×3)|บิดรูป (3×3)
+Production Effects|เอฟเฟกต์การผลิต
+Drop Shadow|เงาตกกระทบ
+Stop Motion|สต็อปโมชัน
+Night Vision|การมองกลางคืน
+Camera Overlays|โอเวอร์เลย์กล้อง
+Night Vision Overlay|โอเวอร์เลย์มองกลางคืน
+Binoculars Overlay|โอเวอร์เลย์กล้องสองตา
+CCTV Overlay|โอเวอร์เลย์ CCTV
+DSLR Overlay|โอเวอร์เลย์ DSLR
+Video Camera Overlay|โอเวอร์เลย์กล้องวิดีโอ
+Video Call Overlay|โอเวอร์เลย์วิดีโอคอล
+Drone Overlay|โอเวอร์เลย์โดรน
+Motion Smoothing|ปรับการเคลื่อนไหวให้ลื่น
+Audio Spectrum Bars|แท่งสเปกตรัมเสียง
+Audio Waveform Line|เส้นรูปคลื่นเสียง
+Particles|อนุภาค
+Bus Format...|รูปแบบบัส...
+AI Editing / MCP Setup...|ตัดต่อ AI / ตั้งค่า MCP...
+IMF Package (HD SDR)...|แพ็กเกจ IMF (HD SDR)...

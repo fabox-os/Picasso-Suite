@@ -6,67 +6,73 @@ use crate::app::StudioApp;
 use crate::pool::BinView;
 
 impl StudioApp {
-    /// Dynamic Trim Mode (W): picks the edit nearest the playhead; from then on, when playback
-    /// stops or a scrub ends, that edit rolls to the playhead.
+    /// Dynamic Trim Mode (J/K/L): choose the nearest editable cut. J/L shuttle away from the
+    /// cut, K (or stopping playback) rolls to the closest legal source handle.
     pub(crate) fn toggle_dynamic_trim(&mut self) {
         if self.extra.dynamic_trim {
             self.extra.dynamic_trim = false;
             self.extra.dynamic_edit = None;
+            self.extra.dynamic_preview = false;
             self.info("Dynamic Trim is off");
             return;
         }
-        let at = self.playhead;
-        let edit = self
-            .project()
-            .tracks
-            .iter()
-            .flat_map(|t| t.clips.windows(2))
-            .filter(|w| w[0].end() == w[1].start)
-            .min_by_key(|w| w[1].start.abs_diff(at))
-            .map(|w| (w[0].id, w[1].id));
-        match edit {
-            Some(edit) => {
+        match crate::trim_editor::dynamic_edit(self.project(), self.selection, self.playhead) {
+            Some((left, right, at)) => {
                 self.extra.dynamic_trim = true;
-                self.extra.dynamic_edit = Some(edit);
-                self.info("Dynamic Trim is on: play, then stop where the edit should be");
+                self.extra.dynamic_edit = Some((left, right));
+                self.extra.dynamic_preview = false;
+                self.extra.was_playing = false;
+                self.playing = false;
+                self.go_to(at);
+                self.info("Dynamic Trim: J/L shuttle, K stops at the edit");
             }
-            None => self.fail("there is no edit between two clips"),
+            None => self.fail("there is no unlocked edit between two adjoining clips"),
         }
     }
 
-    /// Rolls the dynamic trim edit to the playhead.
+    /// Rolls the dynamic trim edit to the closest legal position. The video/audio link rules,
+    /// handle limits and Undo are the same as the standard Roll Trim command.
     pub(crate) fn dynamic_trim_apply(&mut self) {
-        if !self.extra.dynamic_trim {
-            return;
-        }
-        let Some((left, right)) = self.extra.dynamic_edit else {
+        if !self.extra.dynamic_trim || self.extra.dynamic_preview { return; }
+        let Some((left, right)) = self.extra.dynamic_edit else { return; };
+        let Some(old) = self.project().clip(right).map(|(_, c)| c.start) else {
+            self.extra.dynamic_trim = false;
+            self.extra.dynamic_edit = None;
             return;
         };
-        let to = self.playhead;
-        let moves = self
-            .project()
-            .clip(right)
-            .is_some_and(|(_, c)| c.start != to);
-        if moves
-            && self.run(Command::RollTrim { left, right, to }).is_some()
-            && self.extra.loop_trim
-        {
-            self.loop_around(to);
+        if self.extra.position_lock {
+            self.go_to(old);
+            self.fail("Position Lock is on");
+            return;
         }
+        let wanted = self.playhead;
+        let Some(to) = crate::trim_editor::clamp_roll(self.project(), left, right, wanted) else {
+            self.go_to(old);
+            self.fail("the edit is no longer available for a roll trim");
+            return;
+        };
+        self.go_to(to);
+        if to != old && self.run(Command::RollTrim { left, right, to }).is_some() {
+            if self.extra.loop_trim { self.loop_around(to); }
+        }
+        if to != wanted { self.info("Dynamic trim reached the available source handle"); }
     }
 
-    /// Called every frame: playback that just stopped ends a dynamic trim.
+    /// Called every frame: playback that just stopped ends a dynamic trim, except for an
+    /// explicit preview around an edit, which must not accidentally change the project.
     pub(crate) fn dynamic_trim_tick(&mut self) {
         let stopped = self.extra.was_playing && !self.playing;
         self.extra.was_playing = self.playing;
         if stopped {
-            self.dynamic_trim_apply();
+            if self.extra.dynamic_preview { self.extra.dynamic_preview = false; }
+            else { self.dynamic_trim_apply(); }
         }
     }
 
-    /// Plays around frame `at` to judge a trim.
+    /// Plays around frame `at` to judge a trim without treating the return as another edit.
     pub(crate) fn loop_around(&mut self, at: u64) {
         self.go_to(at);
+        self.extra.dynamic_preview = true;
         self.play_around();
     }
 

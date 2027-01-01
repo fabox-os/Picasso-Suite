@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Pag-edit gamit ang AI / MCP
+Connect an MCP-compatible AI client|Ikonekta ang AI client na may MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Gamit ng cloud editing ang API key at modelo ng iyong MCP client. Hindi kailangan ng Picasso bridge ng credential o network port.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Gumagamit ang cloud subtitle ng hiwalay at opsyonal na serbisyo sa Gumawa ng Subtitle mula sa Audio. Opsyonal at hindi kasama ang mga lokal na modelo.
+1. Dedicated project workspace|1. Folder ng trabaho ng proyekto
+Choose workspace…|Pumili ng folder…
+Not selected|Walang pinili
+Copy your saved project and media into this folder to scope the client's access.|Kopyahin sa folder na ito ang naka-save na proyekto at media para limitahan ang access ng client.
+2. Picasso bridge executable|2. Programa ng Picasso bridge
+Choose executable…|Pumili ng programa…
+Select an installed bridge|Pumili ng naka-install na bridge
+3. Client connection|3. Koneksyon ng client
+Copy MCP configuration|Kopyahin ang MCP config
+Show configuration|Ipakita ang config
+4. Open an AI-edited snapshot|4. Buksan ang kopyang in-edit ng AI
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Hiwalay na proyekto ang ine-edit ng client. Ikaw ang magbukas ng kopya; hindi kusang nagbabago ang proyekto mo.
+Save the current project first.|I-save muna ang proyekto.
+Open saved snapshot…|Buksan ang kopya…
+5. Review and apply to this project|5. Suriin at ilapat sa proyektong ito
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Mag-export ng baseng kopya. Humingi sa client ng edit request (.picasso-edit.json), suriin, at ilapat bilang isang hakbang ng Undo.
+Export review base…|I-export ang base…
+Review edit request…|Suriin ang request…
+Color Keyframes|Mga color keyframe
+Parameter|Parameter
+Value|Halaga
+Exposure (stops)|Exposure (stop)
+Linear|Tuwid
+Smooth|Makinis
+◆ Update key|◆ I-update ang key
+◇ Add key|◇ Dagdagan ng key
+← Previous|← Nakaraan
+Next →|Susunod →
+Frame {} / {}|Frame {} / {}
+{} key(s) · click graph to scrub|{} key · i-click ang graph para mag-scrub
+Audio output buses|Mga audio output bus
+Stereo submixes → Main|Stereo submix → Pangunahin
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Isang output bawat track. Nakakaapekto sa playback at export ang level, balance, mute at insert ng bus. Ang napiling stereo device pa rin ang pisikal na output.
+Buses|Mga bus
++ Add bus|+ Magdagdag
+Name|Ngalan
+Output|Output
+Main|Pangunahin
+Balance|Balanse
+Mute bus|I-mute ang bus
+Bus equalizer|EQ ng bus
+Bus dynamics|Dynamics ng bus
+Bus inserts ({})|Mga insert ng bus ({})
+Add sound effect|Magdagdag ng effect
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Pinoproseso ng insert ang buong bus bago ang level at balance. I-apply para marinig at ma-save. Nananatili ang insert ng compound clip na 1×. I-bounce muna ang pinabilis o binaliktad.
+Apply|Ilapat
+Remove bus|Alisin ang bus
+Track outputs|Mga output ng track
+{} track(s) → {}|{} track → {}
+Ring out after last clip (extend timeline)|Patunugin ang buntot pagkatapos ng huling clip
+Up|Taas
+Down|Baba
+Drive|Drive
+Ceiling|Kisame
+Search for a menu command|Maghanap ng utos sa menu
+Matching menu commands|Mga nahanap na utos
+No commands match your search|Walang tumugmang utos
+Source Tape|Source tape
+Pool order · picture and audio|Ayos ng media · larawan at tunog
+Play tape|I-play
+Previous clip|Nakaraang clip
+Next clip|Susunod na clip
+In|Simula
+Out|Dulo
+Clear|Burahin
+Full source|Buong clip
+Shot Match - Reference Still|Pagtugma ng shot - Reference na larawan
+Match a shot to a gallery reference|Itugma ang shot sa larawan sa gallery
+Robust dark/light and median channel matching, applied in a new editable node.|Itinutugma ang anino, liwanag at median ng bawat channel sa bagong node.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Pumili ng larawang kahawig ang ilaw at kuha; hindi ito kalibrasyon gamit ang color chart.
+Reference still|Reference na larawan
+Grab current frame as reference|Gamitin ang frame ngayon
+Match strength|Lakas
+Add match node|Magdagdag ng node
+Color Warper - Hue / Saturation|Color Warper - Hue / Saturation
+HUE / SATURATION MESH|MESH NG HUE / SATURATION
+Move a point to change nearby colours; the centre stays neutral.|Igalaw ang punto para baguhin ang kalapit na kulay; neutral ang gitna.
+Preserve luminance|Panatilihin ang luminance
+Hue (degrees)|Hue (degree)
+Saturation|Saturation
+Reset selected|I-reset ang punto
+Double-click any point to restore its original colour.|I-double-click ang punto para ibalik ang kulay.
+BRANCHED COMPOSITION|SANGA-SANGANG KOMPOSISYON
+SERIAL COMPOSITION|SUNOD-SUNOD NA KOMPOSISYON
++ Add tool…|+ Kasangkapan…
+Edit merge…|I-edit ang pagsasama…
++ Split / Merge|+ Hatiin / Isama
+{} effect(s) · select a node to edit|{} effect · pumili ng node na ie-edit
+Clip Blur Effects|Mga blur ng clip
+Clip-level native effects. Order and composition routing are available in Spectra.|Mga sariling effect ng clip. Sa Spectra binabago ang ayos at ruta.
+Add effect|Idagdag
+Open Spectra|Buksan ang Spectra
+Enable effect|I-on ang effect
+Remove this effect|Alisin ang effect
+Optional local speech recognition|Lokal na boses (opsyonal)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Mga key sa {} s · ◇ dagdag / ◆ alis sa playhead; tuwid ang pagitan.
+Selected: {}° / {}%|Punto: {}° / {}%
+Primaries|Pangunahin

@@ -1,0 +1,25 @@
+Edit Media Metadata...|Ndrysho metadatat e medias...
+Cut at Nearest Beat|Prit te rrahja më e afërt
+Cut Selected Clips on Beats|Prit klipet e zgjedhura në ritëm
+Beat and Custom Looks...|Ritëm dhe pamje vetjake...
+Corner Pin (Free)|Kënde të lira
+Warper (3×3)|Deformim (3×3)
+Production Effects|Efekte prodhimi
+Drop Shadow|Hije e hedhur
+Stop Motion|Animim stop-motion
+Night Vision|Shikim natën
+Camera Overlays|Mbivendosje kamere
+Night Vision Overlay|Mbivendosje shikimi natën
+Binoculars Overlay|Mbivendosje dylbish
+CCTV Overlay|Mbivendosje CCTV
+DSLR Overlay|Mbivendosje DSLR
+Video Camera Overlay|Mbivendosje videokamere
+Video Call Overlay|Shtresë videothirrjeje
+Drone Overlay|Mbivendosje droni
+Motion Smoothing|Zbutje e lëvizjes
+Audio Spectrum Bars|Shufra të spektrit audio
+Audio Waveform Line|Vijë e valës audio
+Particles|Grimca
+Bus Format...|Formati i bus-it...
+AI Editing / MCP Setup...|Montazh AI / Konfigurim MCP...
+IMF Package (HD SDR)...|Paketa IMF (HD SDR)...

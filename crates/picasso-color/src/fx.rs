@@ -91,6 +91,8 @@ pub enum EffectKind {
     CornerPinRight,
     CornerPinTop,
     CornerPinBottom,
+    FreeCornerPin,
+    MeshWarper,
     FeatheredCrop,
     FeatheredCropLeft,
     FeatheredCropRight,
@@ -152,6 +154,10 @@ pub enum EffectKind {
     MotionTrails,
     Smear,
     MotionBlur,
+    /// Motion-compensated resampling of fractional source frames; handled before grade.
+    MotionSmoothing,
+    AudioSpectrumBars,
+    AudioWaveformLine,
     FrameReplacerPrevious,
     FrameReplacerNext,
     FrameReplacerMix,
@@ -184,10 +190,28 @@ pub enum EffectKind {
     StormFlash,
     /// The picture shakes on the beat and settles between beats.
     DownbeatJolt,
+    /// A frame's dominant colours, displayed as a strip of swatches.
+    ColorPalette,
+    /// Rebuild a small selected blemish from the edge of its repair region.
+    DustBuster,
+    /// Replace a selected area with a feathered copy of another part of the picture.
+    PatchReplacer,
+    /// A user-selected screen colour, with editable softness, spill and matte output.
+    CustomKeyColor,
+    /// A hue-range key around a picked colour, with adjustable saturation floor.
+    CustomHslKey,
+    /// A user-selected colour in chroma and luminance space.
+    Custom3dKey,
+    /// Offset and blur a clip's real alpha silhouette behind the original.
+    DropShadow,
+    /// Simulate stop-motion capture by holding groups of actual source frames.
+    StopMotion,
+    /// Green phosphor-style low-light look on the underlying footage (not a sensor simulation).
+    NightVision,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 158] = [
+    pub const ALL: [Self; 172] = [
         Self::GaussianBlur,
         Self::Sharpen,
         Self::Mosaic,
@@ -255,6 +279,8 @@ impl EffectKind {
         Self::CornerPinRight,
         Self::CornerPinTop,
         Self::CornerPinBottom,
+        Self::FreeCornerPin,
+        Self::MeshWarper,
         Self::FeatheredCrop,
         Self::FeatheredCropLeft,
         Self::FeatheredCropRight,
@@ -316,6 +342,9 @@ impl EffectKind {
         Self::MotionTrails,
         Self::Smear,
         Self::MotionBlur,
+        Self::MotionSmoothing,
+        Self::AudioSpectrumBars,
+        Self::AudioWaveformLine,
         Self::FrameReplacerPrevious,
         Self::FrameReplacerNext,
         Self::FrameReplacerMix,
@@ -346,6 +375,15 @@ impl EffectKind {
         Self::Saturation,
         Self::StormFlash,
         Self::DownbeatJolt,
+        Self::ColorPalette,
+        Self::DustBuster,
+        Self::PatchReplacer,
+        Self::CustomKeyColor,
+        Self::CustomHslKey,
+        Self::Custom3dKey,
+        Self::DropShadow,
+        Self::StopMotion,
+        Self::NightVision,
     ];
 
     /// Whether the effect reads other frames of the clip, so the compositor has to draw it (it
@@ -355,6 +393,7 @@ impl EffectKind {
             self,
             Self::Echo
                 | Self::Strobe
+                | Self::StopMotion
                 | Self::MotionTrails
                 | Self::Smear
                 | Self::MotionBlur
@@ -436,6 +475,8 @@ impl EffectKind {
             Self::CornerPinRight => "Corner Pin Right",
             Self::CornerPinTop => "Corner Pin Top",
             Self::CornerPinBottom => "Corner Pin Bottom",
+            Self::FreeCornerPin => "Corner Pin (Free)",
+            Self::MeshWarper => "Warper (3×3)",
             Self::FeatheredCrop => "Feathered Crop",
             Self::FeatheredCropLeft => "Feathered Crop Left",
             Self::FeatheredCropRight => "Feathered Crop Right",
@@ -497,6 +538,9 @@ impl EffectKind {
             Self::MotionTrails => "Motion Trails",
             Self::Smear => "Smear",
             Self::MotionBlur => "Motion Blur",
+            Self::MotionSmoothing => "Motion Smoothing",
+            Self::AudioSpectrumBars => "Audio Spectrum Bars",
+            Self::AudioWaveformLine => "Audio Waveform Line",
             Self::FrameReplacerPrevious => "Frame Replacer Previous",
             Self::FrameReplacerNext => "Frame Replacer Next",
             Self::FrameReplacerMix => "Frame Replacer Mix",
@@ -527,6 +571,15 @@ impl EffectKind {
             Self::Saturation => "Saturation",
             Self::StormFlash => "Storm Flash",
             Self::DownbeatJolt => "Downbeat Jolt",
+            Self::ColorPalette => "Color Palette",
+            Self::DustBuster => "Dust Buster",
+            Self::PatchReplacer => "Patch Replacer",
+            Self::CustomKeyColor => "Custom Key Color",
+            Self::CustomHslKey => "Custom HSL Key",
+            Self::Custom3dKey => "Custom 3D Key",
+            Self::DropShadow => "Drop Shadow",
+            Self::StopMotion => "Stop Motion",
+            Self::NightVision => "Night Vision",
         }
     }
 
@@ -597,6 +650,7 @@ impl EffectKind {
             Self::CornerPinRight => 50.0,
             Self::CornerPinTop => 50.0,
             Self::CornerPinBottom => 50.0,
+            Self::FreeCornerPin | Self::MeshWarper => 100.0,
             Self::FeatheredCrop => 50.0,
             Self::FeatheredCropLeft => 50.0,
             Self::FeatheredCropRight => 50.0,
@@ -658,6 +712,7 @@ impl EffectKind {
             Self::MotionTrails => 50.0,
             Self::Smear => 50.0,
             Self::MotionBlur => 50.0,
+            Self::MotionSmoothing | Self::AudioSpectrumBars | Self::AudioWaveformLine => 100.0,
             Self::FrameReplacerPrevious => 50.0,
             Self::FrameReplacerNext => 50.0,
             Self::FrameReplacerMix => 50.0,
@@ -688,6 +743,11 @@ impl EffectKind {
             Self::Saturation => 4e+01,
             Self::StormFlash => 6e+01,
             Self::DownbeatJolt => 5e+01,
+            Self::ColorPalette | Self::DustBuster | Self::PatchReplacer => 100.0,
+            Self::CustomKeyColor | Self::CustomHslKey | Self::Custom3dKey => 30.0,
+            Self::DropShadow=>65.0,
+            Self::StopMotion=>25.0,
+            Self::NightVision=>100.0,
         }
     }
 }
@@ -705,7 +765,13 @@ pub struct Effect {
     /// before this field existed load with all params at 0).
     #[serde(default)]
     pub params: [f32; 9],
+    /// Normalized offsets of four corner pins or nine mesh vertices from the regular grid.
+    /// All zero means identity; older project files do not need this field.
+    #[serde(default, skip_serializing_if = "warp_identity")]
+    pub warp_points: [f32; 18],
 }
+
+fn warp_identity(points: &[f32;18]) -> bool { points.iter().all(|x| *x == 0.0) }
 
 fn on() -> bool {
     true
@@ -718,11 +784,13 @@ impl Effect {
             amount: kind.default_amount(),
             enabled: true,
             params: Effect::default_params(kind),
+            warp_points: [0.0;18],
         }
     }
 
     /// Default `params` value for each effect kind. RGB Mixer defaults to the identity matrix
-    /// (1.0 on the diagonal, 0 elsewhere) so it starts as a no-op. All others start at zeros.
+    /// (1.0 on the diagonal, 0 elsewhere) so it starts as a no-op; configurable keys, palette
+    /// and region repairs have useful starting values.
     pub fn default_params(kind: EffectKind) -> [f32; 9] {
         match kind {
             EffectKind::RgbMixer => {
@@ -733,8 +801,61 @@ impl Effect {
                 // params[0] = temperature shift: 0 = neutral (6600K)
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
             }
+            // Palette: number of swatches, strip height (fraction of the picture), position
+            // (0 = bottom, 1 = top).
+            EffectKind::ColorPalette => [5.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            // Repairs: destination X/Y, radius X/Y, feather, source X/Y (patch only).
+            EffectKind::DustBuster | EffectKind::PatchReplacer => {
+                [0.5, 0.5, 0.04, 0.07, 0.35, 0.35, 0.5, 0.0, 0.0]
+            }
+            // Keys: RGB, softness, spill, output (0 = picture, 1 = matte, 2 = status),
+            // saturation floor (HSL only). New effects start with a typical green screen.
+            EffectKind::CustomKeyColor | EffectKind::CustomHslKey | EffectKind::Custom3dKey => {
+                [0.0, 177.0 / 255.0, 64.0 / 255.0, 0.2, 0.0, 0.0, 0.15, 0.0, 0.0]
+            }
+            EffectKind::DropShadow => [12.0,12.0,12.0,0.0,0.0,0.0,0.0,0.0,0.0],
             _ => [0.0; 9],
         }
+    }
+
+    /// Optional advanced controls for established effects. The last slot opts in; older
+    /// projects have zeros in previously unused slots, so their original appearance is retained.
+    /// The caller can edit a copy and set slot 8 to 1 only when a control changes.
+    pub fn expanded_params(&self) -> Option<[f32;9]> {
+        let specs=self.kind.parameter_specs();
+        if specs.is_empty(){return None;}
+        let mut p=[0.;9];
+        let edited=self.params[8].is_finite() && self.params[8]>=0.5;
+        for (i,&(_,lo,hi,default)) in specs.iter().enumerate(){
+            p[i]=if edited && self.params[i].is_finite(){self.params[i].clamp(lo,hi)}else{default};
+        }
+        if edited {
+            if self.kind==EffectKind::LumaKey {p[1]=p[1].round();}
+            p[8]=1.0;
+        }
+        Some(p)
+    }
+
+    /// Columns, rows, gap and corner radius (pixels at 1080p), and fit (0 stretch,
+    /// 1 contain, 2 cover). Existing projects retain the original layout and spacing.
+    pub fn collage_params(&self) -> Option<[f32; 9]> {
+        let grid = match self.kind {
+            EffectKind::Collage2x2 => 2.0,
+            EffectKind::Collage3x3 => 3.0,
+            EffectKind::Collage4x4 => 4.0,
+            _ => return None,
+        };
+        let defaults = [grid, grid, self.amount.clamp(0.0,100.0)*0.16, 0.0, 0.0, 0.0,0.0,0.0,0.0];
+        if !self.params[8].is_finite() || self.params[8]<0.5 {return Some(defaults);}
+        let mut p=self.params;
+        for (i,v) in p.iter_mut().enumerate() {if !v.is_finite(){*v=defaults[i];}}
+        p[0]=p[0].round().clamp(1.0,8.0);
+        p[1]=p[1].round().clamp(1.0,8.0);
+        p[2]=p[2].clamp(0.0,160.0);
+        p[3]=p[3].clamp(0.0,160.0);
+        p[4]=p[4].round().clamp(0.0,2.0);
+        p[8]=1.0;
+        Some(p)
     }
 
     pub fn sanitized(mut self) -> Self {
@@ -743,13 +864,23 @@ impl Effect {
         } else {
             self.kind.default_amount()
         };
+        if self.params[8]>=0.5 {
+            if let Some(params)=self.expanded_params(){self.params=params;}
+        }
         // Sanitize params: replace NaN/Inf with 0, clamp to safe ranges per effect kind.
         for p in &mut self.params {
             if !p.is_finite() {
                 *p = 0.0;
             }
         }
+        self.warp_points = crate::mesh_warp::sanitize(self.kind, self.warp_points);
         match self.kind {
+            EffectKind::DropShadow=>{
+                self.params[0]=self.params[0].clamp(-100.0,100.0);
+                self.params[1]=self.params[1].clamp(-100.0,100.0);
+                self.params[2]=self.params[2].clamp(0.0,100.0);
+                for p in &mut self.params[3..6]{*p=p.clamp(0.0,1.0);}
+            }
             EffectKind::RgbMixer => {
                 // RGB Mixer matrix values: 0..2 where 1.0 = passthrough.
                 for p in &mut self.params {
@@ -764,7 +895,29 @@ impl Effect {
                 // params[0] is the angle: wrap to 0..360.
                 self.params[0] = self.params[0].rem_euclid(360.0);
             }
+            EffectKind::ColorPalette => {
+                self.params[0] = self.params[0].round().clamp(2.0, 8.0);
+                self.params[1] = self.params[1].clamp(0.03, 0.4);
+                self.params[2] = self.params[2].round().clamp(0.0, 1.0);
+            }
+            EffectKind::DustBuster | EffectKind::PatchReplacer => {
+                for p in &mut self.params[..7] {
+                    *p = p.clamp(0.0, 1.0);
+                }
+                self.params[2] = self.params[2].clamp(0.005, 0.45);
+                self.params[3] = self.params[3].clamp(0.005, 0.45);
+            }
+            EffectKind::CustomKeyColor | EffectKind::CustomHslKey | EffectKind::Custom3dKey => {
+                for (i, p) in self.params[..7].iter_mut().enumerate() {
+                    *p = p.clamp(0.0, if i == 5 { 2.0 } else { 1.0 });
+                }
+                self.params[5] = self.params[5].round().clamp(0.0, 2.0);
+            }
             _ => {}
+        }
+        if self.params[8] >= 0.5 {
+            if let Some(params)=self.collage_params() { self.params=params; }
+            if let Some(params)=self.expanded_params() { self.params=params; }
         }
         self
     }
@@ -783,25 +936,64 @@ impl Effect {
         } else {
             DEFAULT_RATE
         };
-        let Some(len) = w.checked_mul(h) else {
+        let Some(len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
             return;
         };
-        if !self.enabled || self.amount <= 0.0 || len == 0 || rgba.len() < len * 4 {
+        if !self.enabled || self.amount <= 0.0 || len == 0 || rgba.len() < len {
             return;
         }
-        let rgba = &mut rgba[..len * 4];
+        let rgba = &mut rgba[..len];
         let a = self.amount / 100.0;
         let unit = h as f32 / 1000.0;
         match self.kind {
+            EffectKind::DropShadow=>{
+                let params=self.sanitized().params;
+                let dx=(params[0]*unit).round() as isize;
+                let dy=(params[1]*unit).round() as isize;
+                let radius=(params[2]*unit).round() as usize;
+                let mut shadow=vec![0u8;len];
+                for y in 0..h{
+                    for x in 0..w{
+                        let sx=x as isize-dx;
+                        let sy=y as isize-dy;
+                        if sx>=0&&sy>=0&&sx<w as isize&&sy<h as isize{
+                            shadow[(y*w+x)*4+3]=rgba[(sy as usize*w+sx as usize)*4+3];
+                        }
+                    }
+                }
+                if radius>0{gaussian(&mut shadow,w,h,radius);}
+                for (p,s) in rgba.chunks_exact_mut(4).zip(shadow.chunks_exact(4)){
+                    let top=f32::from(p[3])/255.0;
+                    let underneath=f32::from(s[3])/255.0*a*(1.0-top);
+                    let alpha=top+underneath;
+                    if alpha>0.0{
+                        for c in 0..3{p[c]=((f32::from(p[c])*top+params[c+3]*255.0*underneath)/alpha).round() as u8;}
+                        p[3]=(alpha*255.0).round() as u8;
+                    }
+                }
+            }
+            EffectKind::NightVision=>{
+                for (i,p) in rgba.chunks_exact_mut(4).enumerate(){
+                    let x=(i%w) as f32/w as f32-0.5;
+                    let y=(i/w) as f32/h as f32-0.5;
+                    let l=(0.2126*f32::from(p[0])+0.7152*f32::from(p[1])+0.0722*f32::from(p[2]))/255.0;
+                    let grain=noise(i as u64,frame)*0.035;
+                    let value=(l.sqrt()+grain).clamp(0.0,1.0)*(1.0-(x*x+y*y)*0.6).max(0.0);
+                    for (c,m) in [0.22,1.0,0.32].into_iter().enumerate(){
+                        p[c]=(f32::from(p[c])*(1.0-a)+value*m*255.0*a).round().clamp(0.0,255.0) as u8;
+                    }
+                }
+            }
             EffectKind::GaussianBlur => {
-                let radius = (a * 40.0 * unit).round() as usize;
+                let radius = (a * self.expanded_params().map_or(40.,|p|p[0]) * unit).round() as usize;
                 if radius > 0 {
                     gaussian(rgba, w, h, radius);
                 }
             }
             EffectKind::Sharpen => {
+                let p=self.expanded_params().unwrap_or([2.0;9]);
                 let mut soft = rgba.to_vec();
-                gaussian(&mut soft, w, h, (2.0 * unit).round().max(1.0) as usize);
+                gaussian(&mut soft, w, h, (p[0] * unit).round().max(1.0) as usize);
                 let k = a * 2.0;
                 for (px, s) in rgba.chunks_exact_mut(4).zip(soft.chunks_exact(4)) {
                     for c in 0..3 {
@@ -811,7 +1003,7 @@ impl Effect {
                 }
             }
             EffectKind::Mosaic => {
-                let size = ((a * 80.0 * unit).round() as usize).max(1);
+                let size = ((a * self.expanded_params().map_or(80.,|p|p[0]) * unit).round() as usize).max(1);
                 if size > 1 {
                     mosaic(rgba, w, h, size);
                 }
@@ -827,11 +1019,13 @@ impl Effect {
             }),
             EffectKind::Glow => {
                 // The bright parts, blurred, added back over the picture (screen).
+                let p=self.expanded_params().unwrap_or([0.6,20.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]);
                 let mut bright: Vec<u8> = rgba
                     .chunks_exact(4)
                     .flat_map(|px| {
                         let y = luma([0, 1, 2].map(|c| f32::from(px[c]) / 255.0));
-                        let keep = ((y - 0.6) / 0.4).clamp(0.0, 1.0);
+                        let slope=if p[8]==0.0 {0.4} else {(1.0-p[0]).max(0.001)};
+                        let keep = ((y - p[0]) / slope).clamp(0.0, 1.0);
                         [
                             (f32::from(px[0]) * keep) as u8,
                             (f32::from(px[1]) * keep) as u8,
@@ -840,7 +1034,7 @@ impl Effect {
                         ]
                     })
                     .collect();
-                gaussian(&mut bright, w, h, (20.0 * unit).round().max(1.0) as usize);
+                gaussian(&mut bright, w, h, (p[1] * unit).round().max(1.0) as usize);
                 for (px, g) in rgba.chunks_exact_mut(4).zip(bright.chunks_exact(4)) {
                     for c in 0..3 {
                         let (x, y) = (f32::from(px[c]) / 255.0, f32::from(g[c]) / 255.0 * a);
@@ -849,12 +1043,13 @@ impl Effect {
                 }
             }
             EffectKind::Vignette => {
-                let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-                let reach = (cx * cx + cy * cy).sqrt().max(1.0);
+                let p=self.expanded_params().unwrap_or([0.45,0.55,0.5,0.5,0.,0.,0.,0.,0.]);
+                let (cx,cy)=(w as f32*p[2],h as f32*p[3]);
+                let reach=((w as f32/2.).powi(2)+(h as f32/2.).powi(2)).sqrt().max(1.);
                 for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
                     let (x, y) = ((i % w) as f32 + 0.5 - cx, (i / w) as f32 + 0.5 - cy);
                     let d = (x * x + y * y).sqrt() / reach;
-                    let t = ((d - 0.45) / 0.55).clamp(0.0, 1.0);
+                    let t = ((d - p[0]) / p[1]).clamp(0.0, 1.0);
                     let dark = 1.0 - a * t * t * (3.0 - 2.0 * t);
                     for v in &mut px[..3] {
                         *v = (f32::from(*v) * dark).round() as u8;
@@ -865,7 +1060,6 @@ impl Effect {
             | EffectKind::Posterize
             | EffectKind::Vibrance
             | EffectKind::Duotone
-            | EffectKind::LumaKey
             | EffectKind::Flicker
             | EffectKind::Twirl
             | EffectKind::Bulge
@@ -881,10 +1075,14 @@ impl Effect {
             | EffectKind::PencilSketch
             | EffectKind::Abstraction
             | EffectKind::Prism => {
-                crate::look::apply(self.kind, a, rgba, w, h, frame, rate);
+                crate::look::apply(self.kind, a, rgba, w, h, (frame,rate), self.expanded_params().unwrap_or([0.;9]));
+            }
+            EffectKind::LumaKey => {
+                let p=self.expanded_params().unwrap_or([0.1,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]);
+                crate::look::luma_key_with(rgba,a,p[0],p[1]>=0.5);
             }
             EffectKind::BoxBlur | EffectKind::RadialBlur | EffectKind::ZoomBlur | EffectKind::TiltShift | EffectKind::LensBlur | EffectKind::NoiseReduction | EffectKind::UnsharpMask => {
-                crate::blur::apply(self.kind, a, rgba, w, h);
+                crate::blur::apply(self.kind, a, rgba, w, h, self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::FastNoise
             | EffectKind::TexturePop
@@ -892,7 +1090,7 @@ impl Effect {
             | EffectKind::AnalogDamage
             | EffectKind::FilmDamage
             | EffectKind::JpegDamage => {
-                crate::texture::apply(self.kind, a, rgba, w, h, frame);
+                crate::texture::apply(self.kind, a, rgba, w, h, frame, self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::LightRays
             | EffectKind::Bloom
@@ -900,7 +1098,10 @@ impl Effect {
             | EffectKind::LensFlare
             | EffectKind::ApertureDiffraction
             | EffectKind::LensReflections => {
-                crate::light::apply(self.kind, a, rgba, w, h);
+                crate::light::apply(self.kind, a, rgba, w, h, self.expanded_params().unwrap_or([0.;9]));
+            }
+            EffectKind::FreeCornerPin | EffectKind::MeshWarper => {
+                crate::mesh_warp::apply(&self.sanitized(), rgba, w, h);
             }
             EffectKind::LensBarrel
             | EffectKind::LensPincushion
@@ -915,20 +1116,22 @@ impl Effect {
             | EffectKind::CornerPinRight
             | EffectKind::CornerPinTop
             | EffectKind::CornerPinBottom => {
-                crate::warp::apply(self.kind, a, rgba, w, h, frame, rate);
+                crate::warp::apply(self.kind, a, rgba, w, h, (frame,rate), self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::FeatheredCrop
             | EffectKind::FeatheredCropLeft
             | EffectKind::FeatheredCropRight
             | EffectKind::FeatheredCropTop
-            | EffectKind::FeatheredCropBottom
-            | EffectKind::Collage2x2
-            | EffectKind::Collage3x3
-            | EffectKind::Collage4x4 => {
-                crate::transform::apply(self.kind, a, rgba, w, h);
+            | EffectKind::FeatheredCropBottom => {
+                crate::transform::apply(self.kind,a,rgba,w,h,self.expanded_params().unwrap_or([0.;9]));
+            }
+            EffectKind::Collage2x2 | EffectKind::Collage3x3 | EffectKind::Collage4x4 => {
+                if let Some(params) = self.collage_params() {
+                    crate::transform::collage_params(rgba, w, h, params);
+                }
             }
             EffectKind::SharpenEdges | EffectKind::SoftenAndSharpen => {
-                crate::sharpen::apply(self.kind, a, rgba, w, h);
+                crate::sharpen::apply(self.kind,a,rgba,w,h,self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::RedScreen
             | EffectKind::MagentaScreen
@@ -947,7 +1150,7 @@ impl Effect {
             | EffectKind::MatteShrink
             | EffectKind::MatteGrow
             | EffectKind::MatteSoften => {
-                crate::keys::apply(self.kind, a, rgba, w, h);
+                crate::keys::apply(self.kind, a, rgba, w, h, self.expanded_params());
             }
             EffectKind::DespillGreen
             | EffectKind::DespillBlue
@@ -966,7 +1169,7 @@ impl Effect {
             | EffectKind::DeadPixelFixer
             | EffectKind::Beauty
             | EffectKind::BeautySkin => {
-                crate::restore::apply(self.kind, a, rgba, w, h, frame);
+                crate::restore::apply(self.kind, a, rgba, w, h, frame, self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::ColoredBorder
             | EffectKind::ColoredBorderRounded
@@ -980,7 +1183,7 @@ impl Effect {
             | EffectKind::StylizeRelief
             | EffectKind::StylizeInk
             | EffectKind::StylizeCutout => {
-                crate::paint::apply(self.kind, a, rgba, w, h);
+                crate::paint::apply(self.kind,a,rgba,w,h,self.expanded_params().unwrap_or([0.;9]));
             }
             EffectKind::BlockGlitch
             | EffectKind::DigitalGlitch
@@ -1011,27 +1214,47 @@ impl Effect {
             // These read other frames of the clip; the compositor draws them (`picasso-render`).
             EffectKind::Echo
             | EffectKind::Strobe
+            | EffectKind::StopMotion
             | EffectKind::MotionTrails
             | EffectKind::Smear
             | EffectKind::MotionBlur
+            | EffectKind::MotionSmoothing
+            | EffectKind::AudioSpectrumBars
+            | EffectKind::AudioWaveformLine
             | EffectKind::FrameReplacerPrevious
             | EffectKind::FrameReplacerNext
             | EffectKind::FrameReplacerMix
             | EffectKind::Deflicker
             | EffectKind::ColorStabilizer
             | EffectKind::DirtRemoval => {}
+            EffectKind::ColorPalette
+            | EffectKind::DustBuster
+            | EffectKind::PatchReplacer
+            | EffectKind::CustomKeyColor
+            | EffectKind::CustomHslKey
+            | EffectKind::Custom3dKey => {
+                crate::advanced_fx::apply(self.sanitized(), rgba, w, h);
+            }
             EffectKind::GreenScreen => {
-                crate::key::apply_chroma_key(rgba, &crate::key::ChromaKey::green(a));
+                let mut key=crate::key::ChromaKey::green(a);
+                if let Some(p)=self.expanded_params(){key.softness=p[0];key.spill_amount=p[1];}
+                crate::key::apply_chroma_key(rgba, &key);
             }
             EffectKind::BlueScreen => {
-                crate::key::apply_chroma_key(rgba, &crate::key::ChromaKey::blue(a));
+                let mut key=crate::key::ChromaKey::blue(a);
+                if let Some(p)=self.expanded_params(){key.softness=p[0];key.spill_amount=p[1];}
+                crate::key::apply_chroma_key(rgba, &key);
             }
             EffectKind::FilmGrain => {
+                let p=self.expanded_params().unwrap_or([1.,0.,0.,0.,0.,0.,0.,0.,0.]);
                 let strength = a * 40.0;
+                let size=if p[0]<=1.0 {1}else{(p[0]*h as f32/1080.).round().max(1.) as usize};
                 for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
-                    let n = noise(i as u64, frame) * strength;
-                    for v in &mut px[..3] {
-                        *v = (f32::from(*v) + n).round().clamp(0.0, 255.0) as u8;
+                    let seed=if size==1{i as u64}else{((i/w/size)*w+(i%w/size)) as u64};
+                    let n = noise(seed, frame) * strength;
+                    for (c,v) in px[..3].iter_mut().enumerate() {
+                        let grain=if p[1]==0.0{n}else{n*(1.-p[1])+noise(seed.wrapping_add((c as u64+1)*1_000_003),frame)*strength*p[1]};
+                        *v = (f32::from(*v) + grain).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -1411,6 +1634,30 @@ mod tests {
     }
 
     #[test]
+    fn drop_shadow_casts_real_alpha_and_night_vision_grades_footage() {
+        let (w,h)=(64,64);
+        let mut p=vec![0;w*h*4];
+        for y in 10..20{for x in 10..20{p[(y*w+x)*4..][..4].copy_from_slice(&[200,30,20,255]);}}
+        let mut effect=Effect::new(EffectKind::DropShadow);
+        effect.params=[100.0,100.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0];
+        let before=p.clone();
+        effect.apply(&mut p,w,h,0);
+        assert_eq!(&p[(12*w+12)*4..][..4],&[200,30,20,255]);
+        assert!(p[(24*w+24)*4+2]>220&&p[(24*w+24)*4+3]>100);
+        assert_eq!(p[3],0);
+        effect.enabled=false;
+        let mut bypass=before.clone();
+        effect.apply(&mut bypass,w,h,0);
+        assert_eq!(bypass,before);
+        let mut footage=[180,50,100,128].repeat(16);
+        let original=footage.clone();
+        let vision=Effect::new(EffectKind::NightVision);
+        vision.apply(&mut footage,4,4,1);
+        assert_ne!(footage,original);
+        assert!(footage.chunks_exact(4).all(|p|p[1]>p[0]&&p[1]>p[2]&&p[3]==128));
+    }
+
+    #[test]
     fn colour_looks() {
         let red = || vec![200u8, 40, 40, 255];
         let mut p = red();
@@ -1713,5 +1960,41 @@ mod tests {
         };
         let s = e.sanitized();
         assert_eq!(s.params[0], 270.0, "-90 wraps to 270");
+    }
+}
+
+#[cfg(test)]
+mod expanded_controls_tests {
+    use super::*;
+    #[test]
+    fn expanded_controls_change_pixels_and_keep_older_defaults() {
+        use EffectKind::*;
+        let pixel = |kind, amount, params: Option<[f32;9]>, rgb: [u8;3]| {
+            let mut e=Effect::new(kind); e.amount=amount;
+            if let Some(p)=params {e.params=p;}
+            let mut result=[rgb[0],rgb[1],rgb[2],255];
+            e.apply(&mut result,1,1,0); result
+        };
+        let mut p=Effect::new(GreenScreen).expanded_params().unwrap();
+        let base=pixel(GreenScreen,30.0,None,[80,200,76]);
+        p[8]=1.0;
+        assert_eq!(base,pixel(GreenScreen,30.0,Some(p),[80,200,76]));
+        p[1]=0.0;
+        assert_ne!(base,pixel(GreenScreen,30.0,Some(p),[80,200,76]));
+        let mut lum=Effect::new(LumaKey).expanded_params().unwrap();
+        lum[8]=1.0; lum[1]=1.0;
+        assert_eq!(pixel(LumaKey,50.0,None,[240,240,240])[3],255);
+        assert_eq!(pixel(LumaKey,50.0,Some(lum),[240,240,240])[3],0);
+        let mut hsl=Effect::new(HslKeyRed).expanded_params().unwrap();
+        hsl[8]=1.0;hsl[1]=0.95;
+        assert!(pixel(HslKeyRed,50.0,Some(hsl),[180,90,90])[3]>pixel(HslKeyRed,50.0,None,[180,90,90])[3]);
+        let mut glow=Effect::new(Glow).expanded_params().unwrap();
+        glow[8]=1.0;glow[0]=0.1;
+        assert!(pixel(Glow,100.0,Some(glow),[100,100,100])[0]>pixel(Glow,100.0,None,[100,100,100])[0]);
+        glow[0]=f32::INFINITY;glow[1]=10000.0;
+        let mut e=Effect::new(Glow);e.params=glow;
+        let sanitized=e.sanitized();
+        assert!(sanitized.params[0].is_finite());
+        assert_eq!(sanitized.params[1],100.0);
     }
 }

@@ -1,0 +1,19 @@
+Optimised Media|Optimizuota medija
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Mažesnės medijos telkinio vaizdo failų kopijos greitai dekoduojamos, todėl laiko juosta ir peržiūra veikia sklandžiai. Jos saugomos duomenų aplanke ir bendros visiems projektams; eksportuojant naudojami originalai, nebent pateikimo puslapyje nurodyta kitaip.
+Use optimised media|Naudoti optimizuotą mediją
+The viewer plays the copies when there are any|Peržiūroje paleidžiamos esamos kopijos
+The media pool has no video files.|Medijos telkinyje nėra vaizdo failų.
+Optimising... {}%|Optimizuojama... {}%
+Waiting|Laukiama
+Optimised|Optimizuota
+Read as it is|Skaityti originalą
+Not optimised|Neoptimizuota
+Optimise All|Optimizuoti viską
+Makes a copy of every video in the media pool|Sukuria kiekvieno medijos telkinio vaizdo įrašo kopiją
+Cancel|Atšaukti
+Stops making copies; the ones already made are kept|Sustabdo kopijavimą; sukurtos kopijos išsaugomos
+Delete Copies|Ištrinti kopijas
+Deletes the copies of this project's video files|Ištrina šio projekto vaizdo failų kopijas
+Delete All|Ištrinti viską
+Deletes every optimised copy, for every project|Ištrina visas optimizuotas visų projektų kopijas
+Kept in {}|Saugoma {}

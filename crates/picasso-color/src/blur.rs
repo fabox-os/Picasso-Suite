@@ -72,8 +72,8 @@ fn farthest(w: usize, h: usize, cx: f32, cy: f32) -> f32 {
     (cx.max(w as f32 - cx)).hypot(cy.max(h as f32 - cy))
 }
 
-fn box_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let r = (a * 40.0 * unit(h)).round() as usize;
+fn box_blur(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let r = (a * p[0] * unit(h)).round() as usize;
     if r == 0 {
         return;
     }
@@ -86,10 +86,10 @@ fn box_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     }
 }
 
-fn radial_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn radial_blur(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     // Up to 20 degrees of turn about the middle.
-    let angle = (a * 20.0).to_radians();
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let angle = (a * p[2]).to_radians();
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
     let length = angle * farthest(w, h, cx, cy);
     if length < 0.5 {
         return;
@@ -102,9 +102,9 @@ fn radial_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn zoom_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let amount = (a * 0.4).clamp(0.0, MAX_ZOOM_AMOUNT);
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+fn zoom_blur(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let amount = (a * p[2]).clamp(0.0, MAX_ZOOM_AMOUNT);
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
     let length = amount * farthest(w, h, cx, cy);
     if length < 0.5 {
         return;
@@ -116,8 +116,8 @@ fn zoom_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn tilt_shift(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let radius = (a * 24.0 * unit(h)).round() as usize;
+fn tilt_shift(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let radius = (a * p[0] * unit(h)).round() as usize;
     if radius < 1 {
         return;
     }
@@ -126,11 +126,12 @@ fn tilt_shift(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     let mut light = rgba.to_vec();
     gaussian(&mut light, w, h, (radius / 3).max(1));
     let u = unit(h);
-    let half_band = (0.5 * 120.0 * u).max(0.0);
-    let transition = (200.0 * u).max(1.0);
-    let cy = h as f32 / 2.0;
+    let half_band = (0.5 * p[3] * u).max(0.0);
+    let transition = (p[4] * u).max(1.0);
+    let (cx, cy) = (w as f32 * p[1], h as f32 * p[2]);
+    let (sin, cos) = p[5].to_radians().sin_cos();
     par_pixels(rgba, w, h, &|x, y, px| {
-        let d = (y as f32 + 0.5 - cy).abs();
+        let d = ((y as f32 + 0.5 - cy) * cos - (x as f32 + 0.5 - cx) * sin).abs();
         let m = smoothstep(half_band, half_band + transition, d);
         let i = (y * w + x) * 4;
         // Three levels so the blur grows gradually away from the band.
@@ -150,13 +151,13 @@ fn tilt_shift(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn lens_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let radius = a * 20.0 * unit(h);
+fn lens_blur(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let radius = a * p[0] * unit(h);
     if radius < 0.5 {
         return;
     }
     // Highlights spread into bright discs, not grey haze: bright samples weigh more.
-    let (boost, threshold) = (8.0 * 0.4, 0.75);
+    let (boost, threshold) = (p[2], p[1]);
     let golden = 2.399_963_2f32;
     let offsets: Vec<(f32, f32)> = (0..BOKEH_TAPS)
         .map(|i| {
@@ -188,14 +189,14 @@ fn lens_blur(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn noise_reduction(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn noise_reduction(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     // A bilateral filter: neighbours count by distance and by colour similarity, so edges keep
     // their sharpness while flat noise averages out.
-    let radius_px = (2.0 * unit(h)).clamp(1.0, MAX_DENOISE_RADIUS as f32);
+    let radius_px = (p[0] * unit(h)).clamp(1.0, MAX_DENOISE_RADIUS as f32);
     let radius = (radius_px - 1e-6).ceil() as i64;
     let sigma_s = (radius_px * 0.6).max(0.5);
     // Strength 100 % treats colour differences up to about 0.15 as noise.
-    let sigma_r = 0.01 + 0.14 * a;
+    let sigma_r = 0.01 + p[1] * a;
     let (spatial, range) = (
         1.0 / (2.0 * sigma_s * sigma_s),
         1.0 / (2.0 * sigma_r * sigma_r),
@@ -230,13 +231,13 @@ fn noise_reduction(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn unsharp_mask(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn unsharp_mask(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let mut blurred = rgba.to_vec();
     gaussian(
         &mut blurred,
         w,
         h,
-        (2.0 * unit(h)).round().max(1.0) as usize,
+        (p[0] * unit(h)).round().max(1.0) as usize,
     );
     let amount = a * 2.0;
     for (px, b) in rgba.chunks_exact_mut(4).zip(blurred.chunks_exact(4)) {
@@ -248,15 +249,15 @@ fn unsharp_mask(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     match kind {
-        EffectKind::BoxBlur => box_blur(rgba, w, h, a),
-        EffectKind::RadialBlur => radial_blur(rgba, w, h, a),
-        EffectKind::ZoomBlur => zoom_blur(rgba, w, h, a),
-        EffectKind::TiltShift => tilt_shift(rgba, w, h, a),
-        EffectKind::LensBlur => lens_blur(rgba, w, h, a),
-        EffectKind::NoiseReduction => noise_reduction(rgba, w, h, a),
-        EffectKind::UnsharpMask => unsharp_mask(rgba, w, h, a),
+        EffectKind::BoxBlur => box_blur(rgba, w, h, a, p),
+        EffectKind::RadialBlur => radial_blur(rgba, w, h, a, p),
+        EffectKind::ZoomBlur => zoom_blur(rgba, w, h, a, p),
+        EffectKind::TiltShift => tilt_shift(rgba, w, h, a, p),
+        EffectKind::LensBlur => lens_blur(rgba, w, h, a, p),
+        EffectKind::NoiseReduction => noise_reduction(rgba, w, h, a, p),
+        EffectKind::UnsharpMask => unsharp_mask(rgba, w, h, a, p),
         _ => {}
     }
 }

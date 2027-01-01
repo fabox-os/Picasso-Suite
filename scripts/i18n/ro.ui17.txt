@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Montaj cu IA / MCP
+Connect an MCP-compatible AI client|Conectează un client IA compatibil MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Montajul în cloud folosește cheia API și modelul clientului MCP. Puntea Picasso nu are nevoie de date de acces sau de port de rețea.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Subtitrările în cloud folosesc un serviciu separat, opțional, în Creează subtitrări din audio. Modelele locale sunt opționale și nu sunt incluse.
+1. Dedicated project workspace|1. Dosarul de lucru al proiectului
+Choose workspace…|Alege dosarul…
+Not selected|Neales
+Copy your saved project and media into this folder to scope the client's access.|Copiază proiectul salvat și fișierele în acest dosar pentru a limita accesul clientului.
+2. Picasso bridge executable|2. Programul punții Picasso
+Choose executable…|Alege programul…
+Select an installed bridge|Alege o punte instalată
+3. Client connection|3. Conexiunea clientului
+Copy MCP configuration|Copiază configurația MCP
+Show configuration|Arată configurația
+4. Open an AI-edited snapshot|4. Deschide o copie montată de IA
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Clientul editează un proiect separat. Deschide tu copia salvată; proiectul tău nu se schimbă singur.
+Save the current project first.|Salvează mai întâi proiectul.
+Open saved snapshot…|Deschide copia salvată…
+5. Review and apply to this project|5. Verifică și aplică acestui proiect
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Exportă o copie de bază. Cere clientului o cerere de modificare (.picasso-edit.json), verific-o și aplic-o ca un singur pas de Anulare.
+Export review base…|Exportă copia de bază…
+Review edit request…|Verifică cererea…
+Color Keyframes|Cadre cheie de culoare
+Parameter|Parametru
+Value|Valoare
+Exposure (stops)|Expunere (trepte)
+Linear|Liniar
+Smooth|Lin
+◆ Update key|◆ Actualizează
+◇ Add key|◇ Adaugă cheie
+← Previous|← Anterior
+Next →|Următor →
+Frame {} / {}|Cadrul {} / {}
+{} key(s) · click graph to scrub|{} chei · clic pe grafic pentru derulare
+Audio output buses|Magistrale de ieșire audio
+Stereo submixes → Main|Submixuri stereo → Principal
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Fiecare pistă are o ieșire. Nivelul, balansul, oprirea sunetului și inserturile magistralei se aplică la redare și export. Ieșirea fizică rămâne dispozitivul stereo ales.
+Buses|Magistrale
++ Add bus|+ Adaugă
+Name|Nume
+Output|Ieșire
+Main|Principal
+Balance|Balans
+Mute bus|Fără sunet
+Bus equalizer|Egalizatorul magistralei
+Bus dynamics|Dinamica magistralei
+Bus inserts ({})|Inserturi ({})
+Add sound effect|Adaugă efect
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Inserturile prelucrează toată magistrala înainte de nivel și balans. Aplică pentru a asculta și salva. Clipurile compuse la 1× își păstrează inserturile. Pentru cele accelerate sau inversate, fă întâi bounce.
+Apply|Aplică
+Remove bus|Elimină
+Track outputs|Ieșirile pistelor
+{} track(s) → {}|{} piste → {}
+Ring out after last clip (extend timeline)|Lasă coada după ultimul clip
+Up|Sus
+Down|Jos
+Drive|Drive
+Ceiling|Plafon
+Search for a menu command|Caută o comandă din meniu
+Matching menu commands|Comenzi găsite
+No commands match your search|Nicio comandă găsită
+Source Tape|Bandă sursă
+Pool order · picture and audio|Ordinea media · imagine și sunet
+Play tape|Redă
+Previous clip|Clipul anterior
+Next clip|Clipul următor
+In|Intr.
+Out|Ieș.
+Clear|Șterge
+Full source|Tot clipul
+Shot Match - Reference Still|Potrivire cadru - Imagine de referință
+Match a shot to a gallery reference|Potrivește un cadru cu o imagine din galerie
+Robust dark/light and median channel matching, applied in a new editable node.|Potrivește umbrele, luminile și medianele pe canal într-un nod nou editabil.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Alege o imagine cu lumină și încadrare similare; nu este o calibrare cu diagramă de culori.
+Reference still|Imagine de referință
+Grab current frame as reference|Ia cadrul curent
+Match strength|Intensitate
+Add match node|Adaugă nod
+Color Warper - Hue / Saturation|Deformare - Nuanță / Saturație
+HUE / SATURATION MESH|REȚEA NUANȚĂ / SATURAȚIE
+Move a point to change nearby colours; the centre stays neutral.|Mută un punct ca să schimbi culorile apropiate; centrul rămâne neutru.
+Preserve luminance|Păstrează luminanța
+Hue (degrees)|Nuanță (grade)
+Saturation|Saturație
+Reset selected|Resetează punctul
+Double-click any point to restore its original colour.|Dublu clic pe un punct pentru culoarea inițială.
+BRANCHED COMPOSITION|COMPOZIȚIE RAMIFICATĂ
+SERIAL COMPOSITION|COMPOZIȚIE ÎN SERIE
++ Add tool…|+ Unealtă…
+Edit merge…|Editează unirea…
++ Split / Merge|+ Împarte / Unește
+{} effect(s) · select a node to edit|{} efecte · alege un nod de editat
+Clip Blur Effects|Estompări ale clipului
+Clip-level native effects. Order and composition routing are available in Spectra.|Efecte native ale clipului. Ordinea și rutarea se schimbă în Spectra.
+Add effect|Adaugă
+Open Spectra|Deschide Spectra
+Enable effect|Activează efectul
+Remove this effect|Elimină efectul
+Optional local speech recognition|Voce locală (opțional)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Chei la {} s · ◇ adaugă / ◆ elimină la cursor; între chei variația e liniară.
+Selected: {}° / {}%|Punct: {}° / {}%
+Primaries|Primare

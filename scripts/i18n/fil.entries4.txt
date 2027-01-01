@@ -1,0 +1,25 @@
+Edit Media Metadata...|I-edit ang metadata ng media…
+Cut at Nearest Beat|Hiwa sa pinakamalapit beat
+Cut Selected Clips on Beats|Gupitin ang mga clip sa kumpas
+Beat and Custom Looks...|Kumpas at sariling estilo...
+Corner Pin (Free)|Malayang sulok
+Warper (3×3)|Pagbaluktot (3×3)
+Production Effects|Epektong pamproduksyon
+Drop Shadow|Anino
+Stop Motion|Stop-motion
+Night Vision|Paningin sa dilim
+Camera Overlays|Mga patong ng kamera
+Night Vision Overlay|Patong ng paningin sa dilim
+Binoculars Overlay|Patong ng largabista
+CCTV Overlay|Patong ng CCTV
+DSLR Overlay|Patong ng DSLR
+Video Camera Overlay|Patong ng video camera
+Video Call Overlay|Patong ng video call
+Drone Overlay|Patong ng drone
+Motion Smoothing|Pagpakinis ng galaw
+Audio Spectrum Bars|Mga bar ng audio spectrum
+Audio Waveform Line|Linya ng alon ng tunog
+Particles|Mga partikulo
+Bus Format...|Format ng bus...
+AI Editing / MCP Setup...|AI pag-edit / Setup ng MCP...
+IMF Package (HD SDR)...|Pakete ng IMF (HD SDR)...

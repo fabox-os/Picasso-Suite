@@ -1,0 +1,10 @@
+Shortcut preset|단축키 프리셋
+Custom shortcuts|사용자 단축키
+Picasso default|Picasso 기본값
+Resolve-style essentials|Resolve 스타일 기본
+Beginner-safe|초보자 안전 모드
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete는 간격을 남기고 Shift+Delete는 닫습니다.
+Apply preset and replace current shortcuts?|프리셋을 적용하고 현재 단축키를 바꿀까요?
+Apply preset|프리셋 적용
+Current page|현재 페이지
+Open workspace|작업 공간 열기

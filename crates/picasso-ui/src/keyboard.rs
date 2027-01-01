@@ -28,6 +28,70 @@ pub(crate) fn with_key(
     custom
 }
 
+/// Complete, reversible shortcut profiles; these are compatible *essentials*, not imported
+/// proprietary keymap files. The actual actions in Picasso remain the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyPreset {
+    Picasso,
+    Resolve,
+    Beginner,
+}
+impl KeyPreset {
+    const ALL: [Self; 3] = [Self::Picasso, Self::Resolve, Self::Beginner];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Picasso => "Picasso default",
+            Self::Resolve => "Resolve-style essentials",
+            Self::Beginner => "Beginner-safe",
+        }
+    }
+    fn map(self) -> HashMap<Act, Vec<String>> {
+        let changes: &[(Act, &[&str])] = match self {
+            Self::Picasso => &[],
+            // Native default already follows familiar JKL, I/O, A/T/B, N and F9–F12.
+            Self::Resolve => &[
+                (Act::SplitClip, &["Ctrl+\\"]),
+                (Act::Redo, &["Ctrl+Shift+Z"]),
+                (Act::DeleteSelected, &["Backspace"]),
+                (Act::RippleDeleteSelected, &["Delete"]),
+            ],
+            Self::Beginner => &[
+                (Act::SplitClip, &["Ctrl+B"]),
+                (Act::DeleteSelected, &["Backspace", "Delete"]),
+                (
+                    Act::RippleDeleteSelected,
+                    &["Shift+Delete", "Shift+Backspace"],
+                ),
+            ],
+        };
+        let mut map = HashMap::new();
+        for &(act, keys) in changes {
+            for &key in keys {
+                let conflicts = menu::key_users_in(&menu::bindings_with(&map), key, act);
+                for other in conflicts {
+                    let rest = menu::keys_in(&map, other)
+                        .into_iter()
+                        .filter(|k| !menu::same_key(k, key))
+                        .collect();
+                    map.insert(other, rest);
+                }
+            }
+            map.insert(act, keys.iter().map(|s| (*s).to_string()).collect());
+        }
+        // Avoid storing entries identical to default; this preserves a compact prefs file.
+        map.retain(|a, k| {
+            *k != menu::default_keys(*a)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        });
+        map
+    }
+    fn current(custom: &HashMap<Act, Vec<String>>) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.map() == *custom)
+    }
+}
+
 /// What the window is doing.
 #[derive(Default)]
 pub(crate) struct KeyEditor {
@@ -37,6 +101,7 @@ pub(crate) struct KeyEditor {
     pub conflict: Option<(Act, String, Vec<Act>)>,
     /// The words the list is narrowed to.
     pub search: String,
+    pending_preset: Option<KeyPreset>,
 }
 
 impl StudioApp {
@@ -103,11 +168,14 @@ impl StudioApp {
         let mut wanted: Option<Act> = None;
         let mut remove: Option<Act> = None;
         let mut reset: Option<Act> = None;
-        let mut reset_all = false;
+        let mut choose_preset = None;
+        let mut confirm_preset = None;
         let mut answer: Option<bool> = None;
         let custom = menu::custom_keys();
         let capture = self.extra.keys.capture;
         let conflict = self.extra.keys.conflict.clone();
+        let pending = self.extra.keys.pending_preset;
+        let current = KeyPreset::current(&custom);
         let mut search = std::mem::take(&mut self.extra.keys.search);
         egui::Window::new("Keyboard Customization")
             .open(&mut open)
@@ -118,14 +186,52 @@ impl StudioApp {
                     "Click a command's keys, then press the key it should have. Escape gives up.",
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Search");
+                    ui.label(crate::i18n::tr_ui("Shortcut preset"));
+                    egui::ComboBox::from_id_salt("keyboard_preset")
+                        .selected_text(crate::i18n::tr_ui(
+                            current.map_or("Custom shortcuts", KeyPreset::label),
+                        ))
+                        .show_ui(ui, |ui| {
+                            for preset in KeyPreset::ALL {
+                                if ui
+                                    .selectable_label(
+                                        current == Some(preset),
+                                        crate::i18n::tr_ui(preset.label()),
+                                    )
+                                    .clicked()
+                                {
+                                    choose_preset = Some(preset);
+                                }
+                            }
+                        });
+                });
+                ui.weak(crate::i18n::tr_ui(
+                    "Beginner-safe: Delete leaves a gap; Shift+Delete ripples.",
+                ));
+                if let Some(preset) = pending {
+                    ui.separator();
+                    ui.label(crate::i18n::tr_ui(
+                        "Apply preset and replace current shortcuts?",
+                    ));
+                    ui.strong(crate::i18n::tr_ui(preset.label()));
+                    ui.horizontal(|ui| {
+                        if ui.button(crate::i18n::tr_ui("Apply preset")).clicked() {
+                            confirm_preset = Some(true);
+                        }
+                        if ui.button(crate::i18n::tr_ui("Cancel")).clicked() {
+                            confirm_preset = Some(false);
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::tr_ui("Search"));
                     ui.text_edit_singleline(&mut search);
                     if ui
                         .add_enabled(!custom.is_empty(), egui::Button::new("Reset All"))
                         .on_hover_text("Give every command the keys it came with")
                         .clicked()
                     {
-                        reset_all = true;
+                        choose_preset = Some(KeyPreset::Picasso);
                     }
                 });
                 if let Some((act, text, users)) = &conflict {
@@ -160,14 +266,24 @@ impl StudioApp {
                             .striped(true)
                             .show(ui, |ui| {
                                 for row in menu::rows() {
+                                    let local_label = crate::i18n::tr(row.label);
+                                    let local_menu = crate::i18n::menu_name(row.menu);
+                                    let match_keys = row.act.is_some_and(|act| {
+                                        menu::keys_of(act)
+                                            .iter()
+                                            .any(|k| k.to_lowercase().contains(&words))
+                                    });
                                     if !words.is_empty()
                                         && !row.label.to_lowercase().contains(&words)
                                         && !row.menu.to_lowercase().contains(&words)
+                                        && !local_label.to_lowercase().contains(&words)
+                                        && !local_menu.to_lowercase().contains(&words)
+                                        && !match_keys
                                     {
                                         continue;
                                     }
-                                    ui.label(row.menu);
-                                    ui.label(row.label);
+                                    ui.label(local_menu);
+                                    ui.label(local_label);
                                     let Some(act) = row.act else {
                                         // Planned: the key it will get, not yet changeable.
                                         ui.label(RichText::new(&row.default).monospace().weak())
@@ -237,11 +353,30 @@ impl StudioApp {
         }
         if let Some(act) = reset {
             let mut custom = menu::custom_keys();
-            custom.remove(&act);
-            self.set_keys(custom);
+            let conflict = menu::default_keys(act)
+                .into_iter()
+                .any(|key| !menu::key_users_in(&menu::bindings_with(&custom), key, act).is_empty());
+            if conflict {
+                self.fail("A default key belongs to another command. Remove that binding first, or apply a preset.");
+            } else {
+                custom.remove(&act);
+                self.set_keys(custom);
+            }
         }
-        if reset_all {
-            self.set_keys(HashMap::new());
+        if let Some(preset) = choose_preset {
+            if current != Some(preset) {
+                self.extra.keys.capture = None;
+                self.extra.keys.conflict = None;
+                self.extra.keys.pending_preset = Some(preset);
+            }
+        }
+        if let Some(yes) = confirm_preset {
+            if let (true, Some(preset)) = (yes, self.extra.keys.pending_preset.take()) {
+                self.set_keys(preset.map());
+                self.extra.keys.capture = None;
+                self.extra.keys.conflict = None;
+            }
+            self.extra.keys.pending_preset = None;
         }
         if !open {
             self.extra.keys = KeyEditor::default();
@@ -273,5 +408,38 @@ mod tests {
         assert!(after
             .iter()
             .any(|b| b.act == Act::Redo && b.text == "Ctrl+Z"));
+    }
+    #[test]
+    fn shortcut_profiles_keep_real_commands_conflict_free_and_roundtrip() {
+        for preset in KeyPreset::ALL {
+            let map = preset.map();
+            let bindings = menu::bindings_with(&map);
+            for b in &bindings {
+                assert!(
+                    menu::key_users_in(&bindings, &b.text, b.act).is_empty(),
+                    "{preset:?}: {}",
+                    b.text
+                );
+            }
+            let mut prefs = crate::prefs::Preferences::default();
+            prefs.keys = map.clone();
+            let roundtrip = crate::prefs::Preferences::parse(&prefs.text());
+            assert_eq!(roundtrip.keys, map);
+            assert_eq!(KeyPreset::current(&roundtrip.keys), Some(preset));
+            assert_eq!(menu::keys_in(&map, Act::BladeMode), vec!["B"]);
+        }
+        let beginner = KeyPreset::Beginner.map();
+        assert_eq!(
+            menu::keys_in(&beginner, Act::DeleteSelected),
+            vec!["Backspace", "Delete"]
+        );
+        assert_eq!(
+            menu::keys_in(&beginner, Act::RippleDeleteSelected),
+            vec!["Shift+Delete", "Shift+Backspace"]
+        );
+        assert_eq!(
+            menu::keys_in(&KeyPreset::Resolve.map(), Act::SplitClip),
+            vec!["Ctrl+\\"]
+        );
     }
 }

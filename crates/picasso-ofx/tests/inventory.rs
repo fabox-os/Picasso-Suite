@@ -69,3 +69,16 @@ fn captures_and_caps_both_diagnostic_streams_without_blocking(
 ) -> Result<(), Box<dyn std::error::Error>> {
     exercise("noisy", false, "Invalid plugin count")
 }
+
+#[test]
+fn ordinary_descendant_is_stopped_when_worker_exits() -> Result<(),Box<dyn std::error::Error>> {
+    let root=PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir=std::env::temp_dir().join(format!("picasso-ofx-descendant-{}",std::process::id()));std::fs::create_dir(&dir)?;
+    struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());let binary=dir.join("Fixture.ofx");let marker=dir.join("late.txt");
+    assert!(Command::new("gcc").args(["-shared","-fPIC","-O0"]).arg("-I").arg(root.join("vendor/include")).arg(root.join("tests/fixture.c")).arg("-o").arg(&binary).status()?.success());
+    let output=Command::new(env!("CARGO_BIN_EXE_picasso-ofx")).arg("--inspect").arg(&binary).env("PICASSO_OFX_FIXTURE","descendant").env("PICASSO_OFX_DESCENDANT_MARKER",&marker).output()?;
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    std::thread::sleep(std::time::Duration::from_secs(3));assert!(!marker.exists(),"ordinary child inherited group but survived worker exit");
+    Ok(())
+}

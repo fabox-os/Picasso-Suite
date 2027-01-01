@@ -127,28 +127,28 @@ fn half_light(rgba: &mut [u8], w: usize, h: usize, f: &(dyn Fn(f32, f32) -> [f32
 
 // ---- Light Rays ----
 
-fn light_rays(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn light_rays(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
-    let length = (0.4 * k).clamp(0.0, 0.95);
+    let length = (p[2] * k).clamp(0., 0.95);
     if length <= 0.0 {
         return;
     }
     let intensity = 2.0 * k;
-    let tint = [1.0, 244.0 / 255.0, 214.0 / 255.0].map(|v| v * intensity);
+    let tint = [p[5], p[6], p[7]].map(|v| v * intensity);
     let bright = Field::half(rgba, w, h, &|t| {
-        let m = smoothstep(0.5, 0.7, luma(straight(t)));
+        let m = smoothstep(p[3], p[4].max(p[3] + 0.001), luma(straight(t)));
         [t[0] * m, t[1] * m, t[2] * m]
     });
     let log_scale = (1.0 - length).ln();
     const TAPS: usize = 32;
     let (fw, fh) = (bright.w as f32, bright.h as f32);
     half_light(rgba, w, h, &|u, v| {
-        let (dx, dy) = (u - 0.5, v - 0.5);
+        let (dx, dy) = (u - p[0], v - p[1]);
         let mut sum = [0.0f32; 3];
         for i in 0..TAPS {
             let t = (i as f32 + 0.5) / TAPS as f32;
             let s = (log_scale * t).exp();
-            let c = bright.at((0.5 + dx * s) * fw, (0.5 + dy * s) * fh);
+            let c = bright.at((p[0] + dx * s) * fw, (p[1] + dy * s) * fh);
             for j in 0..3 {
                 sum[j] += c[j];
             }
@@ -176,11 +176,11 @@ fn bright_pass(rgba: &[u8], threshold: f32, knee: f32) -> Vec<u8> {
     out
 }
 
-fn bloom(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn bloom(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
-    let radius = 30.0 * unit(h) * k;
-    let intensity = 0.8 * k;
-    let bright = bright_pass(rgba, 0.6, 0.2);
+    let radius = p[0] * unit(h) * k;
+    let intensity = p[3] * k;
+    let bright = bright_pass(rgba, p[1], p[2]);
     let blur = |r: f32| {
         let mut b = bright.clone();
         gaussian(&mut b, w, h, (r.round() as usize).max(1));
@@ -200,12 +200,12 @@ fn bloom(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn halation(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn halation(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
-    let radius = 8.0 * unit(h) * k;
+    let radius = p[0] * unit(h) * k;
     let amount = 1.0 * k;
-    let tint = [1.0, 0.28, 0.1].map(|v| v * amount);
-    let bright = bright_pass(rgba, 0.65, 0.1);
+    let tint = [p[3], p[4], p[5]].map(|v| v * amount);
+    let bright = bright_pass(rgba, p[1], p[2]);
     let mut halo = bright.clone();
     gaussian(&mut halo, w, h, (radius * 1.2).round().max(1.0) as usize);
     par_pixels(rgba, w, h, &|x, y, px| {
@@ -224,16 +224,16 @@ fn halation(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 // ---- Lens Flare ----
 
-fn lens_flare(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn lens_flare(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
     let (wf, hf) = (w as f32, h as f32);
-    let light = [wf / 2.0 - 400.0 * u, hf / 2.0 - 220.0 * u];
+    let light = [wf / 2. + p[0] * u, hf / 2. + p[1] * u];
     let axis = [wf / 2.0, hf / 2.0];
-    let size = (160.0 * u).max(1.0);
-    let streaks = 6.0f32;
-    let ghosts = 1.0f32;
-    let color = [1.0, 220.0 / 255.0, 170.0 / 255.0].map(|v| v * k);
+    let size = (p[2] * u).max(1.);
+    let streaks = p[3].round();
+    let ghosts = p[4];
+    let color = [p[5], p[6], p[7]].map(|v| v * k);
     const POS: [f32; 5] = [0.45, 0.8, 1.15, 1.5, -0.35];
     const SIZE: [f32; 5] = [0.25, 0.12, 0.4, 0.18, 0.15];
     const TINT: [[f32; 3]; 5] = [
@@ -272,12 +272,12 @@ fn lens_flare(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 // ---- Aperture Diffraction ----
 
-fn aperture_diffraction(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn aperture_diffraction(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
-    let spikes = 6usize;
-    let length = (120.0 * u * k.min(1.5)).max(1.0);
-    let threshold = 0.8f32;
+    let spikes = p[0].round() as usize;
+    let length = (p[1] * u * k.min(1.5)).max(1.);
+    let threshold = p[2];
     let intensity = 1.0 * k;
     let scale = 1.0 / (1.0 - threshold).max(0.02);
     let field = Field::half(rgba, w, h, &|t| {
@@ -289,7 +289,7 @@ fn aperture_diffraction(rgba: &mut [u8], w: usize, h: usize, a: f32) {
         let (cx, cy) = (uu * fw, vv * fh);
         let mut acc = [0.0f32; 3];
         for i in 0..spikes {
-            let ang = TAU * i as f32 / spikes as f32;
+            let ang = TAU * i as f32 / spikes as f32 + p[3].to_radians();
             let (dy, dx) = ang.sin_cos();
             for s in 1..=S {
                 let t = s as f32 / S as f32;
@@ -310,17 +310,17 @@ fn aperture_diffraction(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 // ---- Lens Reflections ----
 
-fn lens_reflections(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn lens_reflections(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
-    let n = 4usize;
-    let threshold = 0.7f32;
+    let n = p[0].round() as usize;
+    let threshold = p[1];
     let intensity = 0.8 * k;
-    let spread = 1.0f32;
-    let tint = [1.0, 0xd8 as f32 / 255.0, 0xb0 as f32 / 255.0];
+    let spread = p[2];
+    let tint = [p[4], p[5], p[6]];
     let scale = 1.0 / (1.0 - threshold).max(0.02);
     let mut soft = rgba.to_vec();
-    gaussian(&mut soft, w, h, (12.0 * u * 2.0).round().max(1.0) as usize);
+    gaussian(&mut soft, w, h, (p[3] * u).round().max(1.) as usize);
     let src = Src::new(&soft, w, h);
     let (wf, hf) = (w as f32, h as f32);
     half_light(rgba, w, h, &|uu, vv| {
@@ -356,17 +356,17 @@ fn lens_reflections(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
     match kind {
-        EffectKind::LightRays => light_rays(rgba, w, h, a),
-        EffectKind::Bloom => bloom(rgba, w, h, a),
-        EffectKind::Halation => halation(rgba, w, h, a),
-        EffectKind::LensFlare => lens_flare(rgba, w, h, a),
-        EffectKind::ApertureDiffraction => aperture_diffraction(rgba, w, h, a),
-        EffectKind::LensReflections => lens_reflections(rgba, w, h, a),
+        EffectKind::LightRays => light_rays(rgba, w, h, a, p),
+        EffectKind::Bloom => bloom(rgba, w, h, a, p),
+        EffectKind::Halation => halation(rgba, w, h, a, p),
+        EffectKind::LensFlare => lens_flare(rgba, w, h, a, p),
+        EffectKind::ApertureDiffraction => aperture_diffraction(rgba, w, h, a, p),
+        EffectKind::LensReflections => lens_reflections(rgba, w, h, a, p),
         _ => {}
     }
 }

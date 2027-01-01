@@ -15,9 +15,9 @@ mod wav;
 
 pub use loudness::{KWeighting, Loudness, TruePeak, LOUDNESS_BLOCK, TARGET_LUFS};
 pub use mix::{
-    frames_to_samples, mix_block, mixdown, plan, AudioPlan, ClipSound, VoiceDipPlan, MixdownError, Mixer,
-    SampleSource, METERED_TRACKS, SAMPLE_RATE,
+    frames_to_samples, mix_block, mixdown, plan, AudioPlan, BusPlan, ClipSound, MixdownError,
+    Mixer, SampleSource, VoiceDipPlan, METERED_TRACKS, SAMPLE_RATE,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{AudioOutput, AudioPool, Offline, Peaks};
+pub use native::{AudioFxCache, AudioOutput, AudioPool, Offline, Peaks};
 pub use wav::{encode as encode_wav, header as wav_header, WavFormat};

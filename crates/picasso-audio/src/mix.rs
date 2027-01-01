@@ -20,6 +20,9 @@ pub struct ClipSound {
     pub path: String,
     /// Index of the clip's track in the project.
     pub track: usize,
+    /// A compound instance may route this leaf to a private intermediate bus, while the
+    /// track index remains the outer track for stems and clip selection.
+    pub route_override: Option<usize>,
     /// First sample on the timeline.
     pub start: u64,
     /// Number of samples.
@@ -46,6 +49,50 @@ pub struct ClipSound {
     pub reverse: bool,
     /// Voice dip: where the sound is taken down.
     pub voice_dip: Option<VoiceDipPlan>,
+    /// Fades and voice dips projected from nested clip timelines onto this leaf's output.
+    pub mapped_envelopes: Vec<MappedEnvelope>,
+}
+
+/// One nested clip's gain envelope in its original timeline, evaluated at the real output time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MappedEnvelope {
+    out_start: f64,
+    origin: f64,
+    rate: f64,
+    clip_start: f64,
+    duration: f64,
+    fade_in: f64,
+    fade_out: f64,
+    curve: picasso_core::FadeCurve,
+    voice_dip: Option<VoiceDipPlan>,
+}
+
+impl MappedEnvelope {
+    fn gain(&self, output: u64) -> f32 {
+        let local = self.origin + (output as f64 - self.out_start) * self.rate
+            - if self.rate < 0.0 { 1.0 } else { 0.0 };
+        let at = (local - self.clip_start).clamp(0.0, self.duration);
+        let mut gain = 1.0f32;
+        if self.fade_in > 0.0 {
+            gain = gain.min(self.curve.gain((at / self.fade_in) as f32));
+        }
+        if self.fade_out > 0.0 {
+            gain = gain.min(
+                self.curve
+                    .gain(((self.duration - at) / self.fade_out) as f32),
+            );
+        }
+        if let Some(dip) = &self.voice_dip {
+            gain *= picasso_core::voice_dip::voice_dip_factor(
+                &dip.dips,
+                dip.gain,
+                dip.attack,
+                dip.release,
+                local.max(0.0).round() as u64,
+            );
+        }
+        gain
+    }
 }
 
 /// The voice dip of a clip's sound (`picasso_core::VoiceDip`) in samples of the timeline.
@@ -64,7 +111,11 @@ impl VoiceDipPlan {
     pub fn of(project: &Project, voice_dip: &picasso_core::VoiceDip) -> Self {
         let samples = |f: u64| frames_to_samples(project, f);
         Self {
-            dips: voice_dip.dips.iter().map(|&(a, b)| (samples(a), samples(b))).collect(),
+            dips: voice_dip
+                .dips
+                .iter()
+                .map(|&(a, b)| (samples(a), samples(b)))
+                .collect(),
             gain: voice_dip.gain(),
             attack: samples(voice_dip.attack),
             release: samples(voice_dip.release),
@@ -79,6 +130,7 @@ impl ClipSound {
             media,
             path: path.to_string(),
             track: 0,
+            route_override: None,
             start,
             len,
             source_in,
@@ -92,6 +144,7 @@ impl ClipSound {
             fade_curve: picasso_core::FadeCurve::Straight,
             reverse: false,
             voice_dip: None,
+            mapped_envelopes: Vec::new(),
         }
     }
 
@@ -103,7 +156,10 @@ impl ClipSound {
         }
         let remaining = self.len.saturating_sub(at);
         if remaining < self.fade_out {
-            e = e.min(self.fade_curve.gain(remaining as f32 / self.fade_out as f32));
+            e = e.min(
+                self.fade_curve
+                    .gain(remaining as f32 / self.fade_out as f32),
+            );
         }
         if let Some(voice_dip) = &self.voice_dip {
             e *= picasso_core::voice_dip::voice_dip_factor(
@@ -114,16 +170,34 @@ impl ClipSound {
                 self.start.saturating_add(at),
             );
         }
+        for nested in &self.mapped_envelopes {
+            e *= nested.gain(self.start.saturating_add(at));
+        }
         e
     }
 }
 
 /// Every sounding clip of a project, a snapshot for the audio thread.
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct BusPlan {
+    pub id: u64,
+    pub parent: Option<usize>,
+    pub gain: [f32; 2],
+    pub fx: picasso_core::TrackFx,
+    /// Optional compound-instance boundary/envelope, evaluated after internal inserts.
+    pub clip_gate: Option<((u64,u64),MappedEnvelope)>,
+    /// Meter the outer track after its instance-local summing graph.
+    pub meter_track: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioPlan {
     pub clips: Vec<ClipSound>,
     /// The EQ and dynamics of each track, by its index in the project.
     pub tracks: Vec<picasso_core::TrackFx>,
+    /// Child-before-parent stereo output buses. Empty means all tracks route to Main.
+    pub buses: Vec<BusPlan>,
+    pub track_outputs: Vec<Option<usize>>,
 }
 
 /// Gives the samples of a file, never waiting: what is not decoded yet is silence.
@@ -165,6 +239,38 @@ fn db_to_gain(db: f32) -> f32 {
 /// decoded.)
 pub fn plan(project: &Project) -> AudioPlan {
     let mut clips = Vec::new();
+    let mut buses: Vec<_> = project.audio_buses.iter().collect();
+    let depth = |id: u64| {
+        let mut next = Some(id);
+        let mut n = 0usize;
+        while let Some(id) = next {
+            if n > picasso_core::project::MAX_AUDIO_BUSES {
+                break;
+            }
+            next = project.audio_bus(id).and_then(|b| b.parent);
+            n += 1;
+        }
+        n
+    };
+    buses.sort_by_key(|b| std::cmp::Reverse(depth(b.id)));
+    let index = |id| buses.iter().position(|b| b.id == id);
+    let mut bus_plans: Vec<BusPlan> = buses
+        .iter()
+        .map(|b| BusPlan {
+            id: b.id,
+            parent: b.parent.and_then(index),
+            gain: b.gain(),
+            fx: b.fx.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let mut track_outputs: Vec<Option<usize>> = project
+        .tracks
+        .iter()
+        .map(|t| t.audio_output.and_then(index))
+        .collect();
+    let mut graph_tracks = vec![None; project.tracks.len()];
+    let mut nested_dsp_required=HashMap::new();
     // Solo: when any track is soloed, the others fall silent.
     let soloed = project.any_soloed();
     for (index, track) in project
@@ -196,7 +302,7 @@ pub fn plan(project: &Project) -> AudioPlan {
             };
             let path = match &item.source {
                 MediaSource::Video { path } | MediaSource::Audio { path } => path,
-                MediaSource::Compound { timeline } => {
+                MediaSource::Compound { timeline, .. } => {
                     let audio = clip.audio.sanitized(clip.duration);
                     let gain = db_to_gain(audio.gain_db) * db_to_gain(track.gain_db);
                     let outer = Outer {
@@ -204,8 +310,39 @@ pub fn plan(project: &Project) -> AudioPlan {
                         gain,
                         left,
                         right,
+                        route: None,
+                        pitch_lock: false,
                     };
-                    nested_sounds(project, *timeline, clip, &outer, 1, &mut clips);
+                    let identity = AudioMap::identity(project, clip);
+                    let map = identity.through(project, clip);
+                    let envelopes = vec![mapped_envelope(project, clip, identity)];
+                    // Only expand a DSP graph when it is needed. Old plain/retimed projects
+                    // retain their exact affine mapping. Live DSP follows the mapped source clock.
+                    // A bounded fallback keeps audio audible.
+                    if *nested_dsp_required.entry(*timeline).or_insert_with(||nested_has_dsp(project,*timeline,1)) {
+                        let before_buses=bus_plans.len();
+                        let before_clips=clips.len();
+                        let old_output=track_outputs[index];
+                        let existing=graph_tracks[index];
+                        let parent=existing.or_else(|| add_virtual_bus(&mut bus_plans,BusPlan{
+                            parent:old_output, gain:[1.0;2], fx:track.fx.clone(),meter_track:Some(index),..Default::default()
+                        }));
+                        let expanded=parent.and_then(|parent| {
+                            let stage=add_virtual_bus(&mut bus_plans,BusPlan{
+                                parent:Some(parent),gain:[gain*left,gain*right],
+                                clip_gate:Some(((identity.start.round() as u64,identity.end.round() as u64),envelopes[0].clone())),..Default::default()
+                            })?;
+                            nested_dsp_sounds(project,*timeline,map,(index,stage,clip.audio.compound_pitch_lock),1,&mut bus_plans,&mut clips).then_some(parent)
+                        });
+                        if let Some(parent)=expanded {
+                            graph_tracks[index]=Some(parent);
+                            track_outputs[index]=Some(parent);
+                            continue;
+                        }
+                        bus_plans.truncate(before_buses);
+                        clips.truncate(before_clips);
+                    }
+                    nested_sounds(project, *timeline, map, &Outer{pitch_lock:clip.audio.compound_pitch_lock,..outer}, &envelopes, 1, &mut clips);
                     continue;
                 }
                 _ => continue,
@@ -232,8 +369,9 @@ pub fn plan(project: &Project) -> AudioPlan {
                 media: clip.media,
                 path: path.clone(),
                 track: index,
+                route_override: None,
                 start: frames_to_samples(project, clip.start - early),
-                len: frames_to_samples(project, clip.duration + early + late),
+                len: frames_to_samples(project,clip.end().saturating_add(late)).saturating_sub(frames_to_samples(project,clip.start-early)),
                 source_in: frames_to_samples(
                     project,
                     clip.source_in - clip.source_frames(early).min(clip.source_in),
@@ -253,13 +391,33 @@ pub fn plan(project: &Project) -> AudioPlan {
                 ),
                 fade_curve: audio.fade_curve,
                 reverse: clip.reverse,
-                voice_dip: clip.voice_dip.as_ref().map(|d| VoiceDipPlan::of(project, d)),
+                voice_dip: clip
+                    .voice_dip
+                    .as_ref()
+                    .map(|d| VoiceDipPlan::of(project, d)),
+                mapped_envelopes: Vec::new(),
             });
         }
     }
+    sort_buses(&mut bus_plans,&mut track_outputs,&mut clips);
     AudioPlan {
         clips,
-        tracks: project.tracks.iter().map(|t| t.fx.clone()).collect(),
+        buses: bus_plans,
+        track_outputs,
+        // A muted (or not soloed) track must not emit FX-generated noise or a stale tail.
+        tracks: project
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index,t)| {
+                if graph_tracks[index].is_some() { Default::default() }
+                else if !t.muted && (!soloed || t.solo) && t.gain_db > MIN_GAIN_DB {
+                    t.fx.clone()
+                } else {
+                    Default::default()
+                }
+            })
+            .collect(),
     }
 }
 
@@ -269,34 +427,113 @@ struct Outer {
     gain: f32,
     left: f32,
     right: f32,
+    route: Option<usize>,
+    pitch_lock: bool,
 }
 
-/// The sounds of compound clip `outer` (whose media is `timeline`), placed where they are heard
-/// on the timeline. A compound clip played faster, slower or backwards is silent.
+/// Continuous affine mapping from the final output sample boundaries to a nested timeline's
+/// sample boundaries. A negative slope reverses playback. We round only final leaf boundaries,
+/// not every nesting step, so nested speed changes compose rather than drift.
+#[derive(Clone, Copy)]
+struct AudioMap {
+    start: f64,
+    end: f64,
+    origin: f64,
+    rate: f64,
+}
+impl AudioMap {
+    fn at(self, t: f64) -> f64 {
+        self.origin + (t - self.start) * self.rate
+    }
+    fn identity(project: &Project, clip: &picasso_core::Clip) -> Self {
+        let start = frames_to_samples(project, clip.start) as f64;
+        Self {
+            start,
+            end: frames_to_samples(project,clip.end()) as f64,
+            origin: start,
+            rate: 1.0,
+        }
+    }
+    /// Restrict this output interval to the part inside a nested clip's local timeline interval.
+    fn crop(self, a: f64, b: f64) -> Option<Self> {
+        if !(self.rate.is_finite() && self.rate != 0.0) {
+            return None;
+        }
+        let ga = self.start + (a - self.origin) / self.rate;
+        let gb = self.start + (b - self.origin) / self.rate;
+        let start = self.start.max(ga.min(gb));
+        let end = self.end.min(ga.max(gb));
+        (end > start).then_some(Self {
+            start,
+            end,
+            origin: self.at(start),
+            rate: self.rate,
+        })
+    }
+    /// Compose the existing mapping with the selected clip's source offset/rate/direction.
+    fn through(self, project: &Project, clip: &picasso_core::Clip) -> Self {
+        let start = frames_to_samples(project, clip.start) as f64;
+        let duration = frames_to_samples(project,clip.end()) as f64 - start;
+        let speed = f64::from(clip.speed);
+        let direction = if clip.reverse { -speed } else { speed };
+        let source = frames_to_samples(project, clip.source_in) as f64
+            + if clip.reverse { duration * speed } else { 0.0 };
+        Self {
+            origin: source + (self.origin - start) * direction,
+            rate: self.rate * direction,
+            ..self
+        }
+    }
+}
+
+fn mapped_envelope(project: &Project, clip: &picasso_core::Clip, map: AudioMap) -> MappedEnvelope {
+    let audio = clip.audio.sanitized(clip.duration);
+    MappedEnvelope {
+        out_start: map.start,
+        origin: map.origin,
+        rate: map.rate,
+        clip_start: frames_to_samples(project, clip.start) as f64,
+        duration: frames_to_samples(project,clip.end()).saturating_sub(frames_to_samples(project,clip.start)) as f64,
+        fade_in: frames_to_samples(project, audio.fade_in) as f64,
+        fade_out: frames_to_samples(project, audio.fade_out) as f64,
+        curve: audio.fade_curve,
+        voice_dip: clip
+            .voice_dip
+            .as_ref()
+            .map(|d| VoiceDipPlan::of(project, d)),
+    }
+}
+
+/// Flatten nested source intervals to real editable leaf clips. Compounds use constant-rate
+/// varispeed (including reverse) on their sound when retimed; ordinary file clips inside a
+/// normal-speed compound retain the usual pitch-preserving playback. No audio is fabricated.
 fn nested_sounds(
     project: &Project,
     timeline: u64,
-    outer: &picasso_core::Clip,
+    map: AudioMap,
     to: &Outer,
+    envelopes: &[MappedEnvelope],
     depth: u32,
     clips: &mut Vec<ClipSound>,
 ) {
-    if depth > 8 || outer.speed != 1.0 || outer.reverse {
+    if depth > 8 || !map.rate.is_finite() || map.rate == 0.0 || clips.len() >= 100_000 {
         return;
     }
     let Some(tracks) = project.timeline_tracks(timeline) else {
         return;
     };
-    let (first, last) = (outer.source_in, outer.source_in + outer.duration);
     let soloed = tracks.iter().any(|t| t.solo);
     for track in tracks.iter().filter(|t| !t.muted && (!soloed || t.solo)) {
+        let bus = project.bus_gain(track.audio_output);
         let left = to.left
+            * bus[0]
             * if track.pan > 0.0 {
                 1.0 - track.pan
             } else {
                 1.0
             };
         let right = to.right
+            * bus[1]
             * if track.pan < 0.0 {
                 1.0 + track.pan
             } else {
@@ -307,71 +544,233 @@ fn nested_sounds(
             .iter()
             .filter(|c| c.enabled && c.sound && !c.freeze)
         {
-            // The part of the clip the compound clip shows.
-            let (a, b) = (clip.start.max(first), clip.end().min(last));
-            if a >= b {
-                continue;
+            if clips.len() >= 100_000 {
+                return;
             }
+            let clip_start = frames_to_samples(project, clip.start) as f64;
+            let clip_end = frames_to_samples(project,clip.end()) as f64;
+            let Some(cropped) = map.crop(clip_start, clip_end) else {
+                continue;
+            };
             let Some(item) = project.media(clip.media) else {
                 continue;
             };
             let audio = clip.audio.sanitized(clip.duration);
             let gain = to.gain * db_to_gain(audio.gain_db) * db_to_gain(track.gain_db);
-            let start = outer.start + (a - first);
-            // Backwards, the end of the clip is where its sound starts in the file.
-            let cut = if clip.reverse {
-                clip.end() - b
-            } else {
-                a - clip.start
-            };
+            let mut mapped_envelopes = envelopes.to_vec();
+            mapped_envelopes.push(mapped_envelope(project, clip, cropped));
+            let through = cropped.through(project, clip);
             match &item.source {
                 MediaSource::Video { path } | MediaSource::Audio { path } => {
+                    let start = cropped.start.round() as u64;
+                    let end = cropped.end.round() as u64;
+                    if end <= start {
+                        continue;
+                    }
+                    let lo = through
+                        .at(start as f64)
+                        .min(through.at(end as f64))
+                        .max(0.0);
+                    let speed = through.rate.abs() as f32;
+                    if !speed.is_finite() || speed <= 0.0 {
+                        continue;
+                    }
                     clips.push(ClipSound {
                         media: clip.media,
                         path: path.clone(),
                         track: to.index,
-                        start: frames_to_samples(project, start),
-                        len: frames_to_samples(project, b - a),
-                        source_in: frames_to_samples(
-                            project,
-                            clip.source_in + clip.source_frames(cut),
-                        ),
-                        speed: clip.speed,
-                        preserve_pitch: true,
+                        route_override: to.route,
+                        start,
+                        len: end - start,
+                        source_in: lo.round() as u64,
+                        speed,
+                        preserve_pitch: to.pitch_lock || map.rate == 1.0,
                         gain,
                         left,
                         right,
-                        fade_in: if a == clip.start {
-                            frames_to_samples(project, audio.fade_in)
-                        } else {
-                            0
-                        },
-                        fade_out: if b == clip.end() {
-                            frames_to_samples(project, audio.fade_out)
-                        } else {
-                            0
-                        },
+                        fade_in: 0,
+                        fade_out: 0,
                         fade_curve: audio.fade_curve,
-                        reverse: clip.reverse,
+                        reverse: through.rate < 0.0,
                         voice_dip: None,
+                        mapped_envelopes,
                     });
                 }
-                MediaSource::Compound { timeline } => {
-                    let mut inner = clip.clone();
-                    (inner.start, inner.source_in, inner.duration) =
-                        (start, clip.source_in + (a - clip.start), b - a);
+                MediaSource::Compound { timeline, .. } => {
                     let to = Outer {
                         index: to.index,
                         gain,
                         left,
                         right,
+                        route: to.route,
+                        pitch_lock: to.pitch_lock || clip.audio.compound_pitch_lock,
                     };
-                    nested_sounds(project, *timeline, &inner, &to, depth + 1, clips);
+                    nested_sounds(
+                        project,
+                        *timeline,
+                        through,
+                        &to,
+                        &mapped_envelopes,
+                        depth + 1,
+                        clips,
+                    );
                 }
                 _ => {}
             }
         }
     }
+}
+
+const MAX_NESTED_AUDIO_NODES:usize=256;
+
+fn add_virtual_bus(buses:&mut Vec<BusPlan>,mut node:BusPlan)->Option<usize>{
+    if buses.len()>=MAX_NESTED_AUDIO_NODES{return None;}
+    let mut id=u64::MAX-buses.len() as u64;
+    while buses.iter().any(|b|b.id==id){id=id.saturating_sub(1);}
+    node.id=id;
+    let at=buses.len();
+    buses.push(node);
+    Some(at)
+}
+
+fn sort_buses(buses:&mut Vec<BusPlan>,outputs:&mut [Option<usize>],clips:&mut [ClipSound]){
+    let depth=|mut i:usize|{
+        let mut depth=0;
+        while let Some(next)=buses.get(i).and_then(|b|b.parent){
+            depth+=1;if depth>buses.len(){break;} i=next;
+        }
+        depth
+    };
+    let mut order:Vec<_>=(0..buses.len()).collect();
+    order.sort_by_key(|i|std::cmp::Reverse(depth(*i)));
+    let mut remap=vec![0;order.len()];
+    for (new,&old) in order.iter().enumerate(){remap[old]=new;}
+    let original=std::mem::take(buses);
+    *buses=order.into_iter().map(|old|{
+        let mut node=original[old].clone();
+        node.parent=node.parent.and_then(|p|remap.get(p).copied());
+        node
+    }).collect();
+    for route in outputs.iter_mut().chain(clips.iter_mut().map(|c|&mut c.route_override)){
+        *route=route.and_then(|i|remap.get(i).copied());
+    }
+}
+
+fn nested_has_dsp(project:&Project,timeline:u64,_depth:u32)->bool{
+    let mut pending=vec![timeline];
+    let mut visited=std::collections::HashSet::new();
+    while let Some(timeline)=pending.pop(){
+        if !visited.insert(timeline){continue;}
+        let Some(tracks)=project.timeline_tracks(timeline)else{continue;};
+        for track in tracks.iter().filter(|t|!t.muted){
+            if !track.fx.is_plain(){return true;}
+            let mut route=track.audio_output;
+            for _ in 0..picasso_core::project::MAX_AUDIO_BUSES {
+                let Some(bus)=route.and_then(|id|project.audio_bus(id)) else{break;};
+                if !bus.fx.is_plain(){return true;}
+                route=bus.parent;
+            }
+            for clip in track.clips.iter().filter(|c|c.enabled&&c.sound){
+                if let Some(MediaSource::Compound{timeline,..})=project.media(clip.media).map(|m|&m.source){
+                    if !visited.contains(timeline){pending.push(*timeline);}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Internal inserts run in playback time (including delays and reverbs); automation
+/// follows the compound source clock in either direction and at any finite rate.
+fn instance_fx(fx:&picasso_core::TrackFx,map:AudioMap)->picasso_core::TrackFx{
+    let mut fx=fx.clone();
+    let start=map.start.round().max(0.0) as u64;
+    let end=map.end.round().max(0.0) as u64;
+    let correction=if map.rate<0.0 {1.0} else {0.0};
+    let local_at=|output:u64| (map.at(output as f64)-correction).round().max(0.0) as u64;
+    for lane in &mut fx.automation{
+        let first=lane.value_at(local_at(start));
+        let last=lane.value_at(local_at(end));
+        let mut keys:Vec<_>=lane.keys.iter().filter_map(|key|{
+            let output=map.start+(key.sample as f64+correction-map.origin)/map.rate;
+            let sample=output.round().max(0.0) as u64;
+            (output>=start as f64 && output<=end as f64).then_some(picasso_core::AudioFxKey{sample,value:key.value})
+        }).collect();
+        keys.sort_by_key(|key|key.sample);
+        keys.dedup_by_key(|key|key.sample);
+        // Only add an anchor if a source key was cropped; otherwise constant endpoint
+        // extrapolation already preserves the original lane and the key limit.
+        if lane.keys.iter().any(|key| map.start+(key.sample as f64+correction-map.origin)/map.rate<start as f64) {
+            if let Some(value)=first{
+                if keys.first().is_none_or(|key|key.sample!=start) {
+                    keys.insert(0,picasso_core::AudioFxKey{sample:start,value});
+                }
+            }
+        }
+        if lane.keys.iter().any(|key| map.start+(key.sample as f64+correction-map.origin)/map.rate>end as f64) {
+            if let Some(value)=last{
+                if keys.last().is_none_or(|key|key.sample!=end) {
+                    keys.push(picasso_core::AudioFxKey{sample:end,value});
+                }
+            }
+        }
+        lane.keys=keys;
+    }
+    fx
+}
+
+fn nested_bus_route(project:&Project,id:Option<u64>,destination:usize,map:AudioMap,buses:&mut Vec<BusPlan>,local:&mut HashMap<u64,usize>,depth:usize)->Option<usize>{
+    let Some(id)=id else{return Some(destination);};
+    if depth>picasso_core::project::MAX_AUDIO_BUSES{return None;}
+    if let Some(index)=local.get(&id){return Some(*index);}
+    let bus=project.audio_bus(id)?;
+    let parent=nested_bus_route(project,bus.parent,destination,map,buses,local,depth+1)?;
+    let index=add_virtual_bus(buses,BusPlan{parent:Some(parent),gain:bus.gain(),fx:instance_fx(&bus.fx,map),..Default::default()})?;
+    local.insert(id,index);
+    Some(index)
+}
+
+/// Instance-local processing graph: each inner track and bus receives its own FX state; the
+/// outer clip level/fades are applied to the combined child output, then the outer track inserts.
+fn nested_dsp_sounds(project:&Project,timeline:u64,map:AudioMap,(owner,destination,pitch_lock):(usize,usize,bool),depth:u32,buses:&mut Vec<BusPlan>,clips:&mut Vec<ClipSound>)->bool{
+    if depth>8 || !map.rate.is_finite() || map.rate==0.0 || clips.len()>=100_000{return false;}
+    let Some(tracks)=project.timeline_tracks(timeline)else{return false;};
+    let mut local=HashMap::new();
+    let solo=tracks.iter().any(|t|t.solo);
+    for track in tracks.iter().filter(|t|!t.muted&&(!solo||t.solo)){
+        if !track.clips.iter().any(|c|c.enabled&&c.sound&&!c.freeze&&map.crop(frames_to_samples(project,c.start) as f64,frames_to_samples(project,c.end()) as f64).is_some()){continue;}
+        let Some(parent)=nested_bus_route(project,track.audio_output,destination,map,buses,&mut local,0)else{return false;};
+        let Some(track_bus)=add_virtual_bus(buses,BusPlan{parent:Some(parent),gain:[1.0;2],fx:instance_fx(&track.fx,map),..Default::default()})else{return false;};
+        let balance=[1.0-track.pan.max(0.0),1.0+track.pan.min(0.0)];
+        for clip in track.clips.iter().filter(|c|c.enabled&&c.sound&&!c.freeze){
+            if clips.len()>=100_000{return false;}
+            let first=frames_to_samples(project,clip.start) as f64;
+            let Some(crop)=map.crop(first,frames_to_samples(project,clip.end()) as f64)else{continue;};
+            let Some(item)=project.media(clip.media)else{continue;};
+            let start=crop.start.round() as u64;let end=crop.end.round() as u64;
+            if end<=start{continue;}
+            let through=crop.through(project,clip);
+            let audio=clip.audio.sanitized(clip.duration);
+            let gain=db_to_gain(audio.gain_db)*db_to_gain(track.gain_db);
+            let envelope=mapped_envelope(project,clip,crop);
+            match &item.source{
+                MediaSource::Video{path}|MediaSource::Audio{path}=>{
+                    let speed=through.rate.abs() as f32;
+                    if speed<=0.0||!speed.is_finite(){continue;}
+                    clips.push(ClipSound{media:clip.media,path:path.clone(),track:owner,route_override:Some(track_bus),start,len:end-start,
+                        source_in:through.at(start as f64).min(through.at(end as f64)).max(0.0).round() as u64,
+                        speed,preserve_pitch:pitch_lock || map.rate==1.0,gain,left:balance[0],right:balance[1],fade_in:0,fade_out:0,fade_curve:audio.fade_curve,
+                        reverse:through.rate<0.0,voice_dip:None,mapped_envelopes:vec![envelope]});
+                }
+                MediaSource::Compound{timeline,..}=>{
+                    let Some(stage)=add_virtual_bus(buses,BusPlan{parent:Some(track_bus),gain:[gain*balance[0],gain*balance[1]],clip_gate:Some(((start,end),envelope)),..Default::default()})else{return false;};
+                    if !nested_dsp_sounds(project,*timeline,through,(owner,stage,pitch_lock || clip.audio.compound_pitch_lock),depth+1,buses,clips){return false;}
+                }
+                _=>{}
+            }
+        }
+    }
+    true
 }
 
 /// Mixes blocks of the timeline. It keeps its buffer between blocks, so mixing does not
@@ -384,6 +783,13 @@ pub struct Mixer {
     pub track_peaks: [[f32; 2]; METERED_TRACKS],
     /// The tracks with effects are mixed here first, then shaped, then added to the mix.
     track_bufs: Vec<Vec<f32>>,
+    /// Intermediate stereo sums, processed once in topological order.
+    bus_bufs: Vec<Vec<f32>>,
+    bus_bounds: Vec<Option<(u64,u64)>>,
+    bus_dsp: Vec<(u64, crate::dsp::TrackDsp)>,
+    /// First audible sample and final sample of each track, reused between blocks.
+    track_bounds: Vec<Option<(u64, u64)>>,
+    last_end: Option<u64>,
     /// The effects' memory, by track index.
     pub track_dsp: Vec<crate::dsp::TrackDsp>,
     /// Time stretchers of the clips that keep their pitch, with the block they were last used in.
@@ -404,6 +810,11 @@ impl Default for Mixer {
             source_buf: Vec::new(),
             track_peaks: [[0.0; 2]; METERED_TRACKS],
             track_bufs: Vec::new(),
+            bus_bufs: Vec::new(),
+            bus_bounds: Vec::new(),
+            bus_dsp: Vec::new(),
+            track_bounds: Vec::new(),
+            last_end: None,
             track_dsp: Vec::new(),
             stretchers: HashMap::new(),
             block: 0,
@@ -416,6 +827,52 @@ impl Mixer {
         Self::default()
     }
 
+    /// Rebuild the relevant recent effect history before a trimmed offline render. The warm-up
+    /// is never written to output; it is bounded by the track decay limit and can be cancelled.
+    /// Real-time seeks do not invoke this blocking path.
+    pub fn warm_up(
+        &mut self,
+        plan: &AudioPlan,
+        source: &impl SampleSource,
+        from: u64,
+        mut proceed: impl FnMut() -> bool,
+    ) -> bool {
+        if from == 0 {
+            return true;
+        }
+        let seconds = plan
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(index, fx)| {
+                !fx.is_plain()
+                    && plan
+                        .clips
+                        .iter()
+                        .any(|clip| clip.track == *index && clip.start < from)
+            })
+            .map(|(_, fx)| fx.natural_tail_seconds().max(0.5))
+            .fold(0.0f64, f64::max)
+            + plan.buses.iter().filter(|bus| !bus.fx.is_plain() && bus.gain != [0.0;2])
+                .map(|bus| bus.fx.natural_tail_seconds().max(0.5)).sum::<f64>();
+        if seconds == 0.0 {
+            return true;
+        }
+        const BLOCK: u64 = 4800;
+        let warm = (seconds * f64::from(SAMPLE_RATE)).ceil() as u64;
+        let mut at = from.saturating_sub(warm) / BLOCK * BLOCK;
+        let mut scratch = vec![0.0; BLOCK as usize * 2];
+        while at < from {
+            if !proceed() {
+                return false;
+            }
+            let count = (from - at).min(BLOCK);
+            self.mix(plan, source, at, &mut scratch[..count as usize * 2]);
+            at += count;
+        }
+        true
+    }
+
     /// Mixes the timeline from sample `from` into `out` (interleaved stereo; it is overwritten).
     /// Returns false when some sound was not decoded yet.
     pub fn mix(
@@ -425,9 +882,37 @@ impl Mixer {
         from: u64,
         out: &mut [f32],
     ) -> bool {
+        self.mix_cached(plan,source,from,out,&[])
+    }
+
+    /// Cached tracks are post-insert / pre-bus. Route them through the same live bus DSP
+    /// after summing, never cache a nonlinear bus independently for each source track.
+    pub(crate) fn mix_cached(&mut self, plan:&AudioPlan, source:&impl SampleSource, from:u64, out:&mut [f32], cached:&[(usize,Vec<f32>)]) -> bool {
         out.fill(0.0);
         self.block = self.block.wrapping_add(1);
         self.track_peaks = [[0.0; 2]; METERED_TRACKS];
+        // A seek must not play echo/reverb memory from an unrelated timeline position.
+        if self.last_end.is_some_and(|last| last != from) {
+            for dsp in &mut self.track_dsp {
+                *dsp = Default::default();
+            }
+            for (_,dsp) in &mut self.bus_dsp { *dsp = Default::default(); }
+            self.stretchers.clear();
+        }
+        self.last_end = Some(from.saturating_add((out.len() / 2) as u64));
+        self.track_bounds.clear();
+        self.track_bounds.resize(plan.tracks.len(), None);
+        for clip in &plan.clips {
+            if clip.gain <= 0.0 || clip.len == 0 {
+                continue;
+            }
+            if let Some(bounds) = self.track_bounds.get_mut(clip.track) {
+                let end = clip.start.saturating_add(clip.len);
+                *bounds = Some(bounds.map_or((clip.start, end), |(first, last)| {
+                    (first.min(clip.start), last.max(end))
+                }));
+            }
+        }
         // Tracks with effects get a buffer of their own (kept between blocks).
         let shaped = |t: usize| plan.tracks.get(t).is_some_and(|f| !f.is_plain());
         if self.track_bufs.len() < plan.tracks.len() {
@@ -441,10 +926,39 @@ impl Mixer {
                 buf.resize(out.len(), 0.0);
             }
         }
+        self.bus_bufs.resize_with(plan.buses.len(), Vec::new);
+        self.bus_bounds.clear();
+        self.bus_bounds.resize(plan.buses.len(), None);
+        self.bus_dsp.resize_with(plan.buses.len(), || (0,Default::default()));
+        for (i,bus) in plan.buses.iter().enumerate() {
+            if self.bus_dsp[i].0 != bus.id {
+                self.bus_dsp[i] = (bus.id,Default::default());
+            }
+        }
+        for buf in &mut self.bus_bufs {
+            buf.clear();
+            buf.resize(out.len(), 0.0);
+        }
         let frames = (out.len() / 2) as u64;
         let to = from.saturating_add(frames);
         let mut complete = true;
+        let merge_bounds = |old: Option<(u64,u64)>, first:u64,last:u64|
+            Some(old.map_or((first,last), |(a,b)| (a.min(first),b.max(last))));
+        for (t, route) in plan.track_outputs.iter().enumerate() {
+            if let (Some(bus),Some((first,last)))=(route.and_then(|i| self.bus_bounds.get_mut(i)), self.track_bounds.get(t).copied().flatten()) {
+                let tail = if to >= last { plan.tracks.get(t).map_or(0, |f| (f.natural_tail_seconds()*f64::from(SAMPLE_RATE)).ceil() as u64) } else {0};
+                *bus=merge_bounds(*bus,first,last.saturating_add(tail));
+            }
+        }
+        for clip in &plan.clips{
+            if clip.gain<=0.0 || clip.len==0{continue;}
+            if let Some(bounds)=clip.route_override.and_then(|i|self.bus_bounds.get_mut(i)){
+                *bounds=merge_bounds(*bounds,clip.start,clip.start.saturating_add(clip.len));
+            }
+        }
+        let is_cached = |track:usize| cached.iter().any(|(t,_)| *t==track);
         for clip in &plan.clips {
+            if is_cached(clip.track) { continue; }
             let end = clip.start.saturating_add(clip.len);
             if clip.start >= to || end <= from {
                 continue;
@@ -454,10 +968,20 @@ impl Mixer {
             let last = end.min(to);
             let dst = ((first - from) * 2) as usize;
             let n = ((last - first) * 2) as usize;
-            let target: &mut [f32] = match self.track_bufs.get_mut(clip.track) {
+            let target: &mut [f32] = if let Some(index)=clip.route_override {
+                let Some(bus)=self.bus_bufs.get_mut(index)else{continue;};
+                if let Some(bounds)=self.bus_bounds.get_mut(index){ *bounds=merge_bounds(*bounds,clip.start,end); }
+                bus
+            } else { match self.track_bufs.get_mut(clip.track) {
                 Some(buf) if shaped(clip.track) => buf,
-                _ => &mut *out,
-            };
+                _ => plan
+                    .track_outputs
+                    .get(clip.track)
+                    .copied()
+                    .flatten()
+                    .and_then(|bus| self.bus_bufs.get_mut(bus))
+                    .map_or(&mut *out, |buf| buf.as_mut_slice()),
+            }};
             let Some(window) = target.get_mut(dst..dst + n) else {
                 continue;
             };
@@ -468,7 +992,32 @@ impl Mixer {
             let (base, frac) = (at.floor() as u64, (at - at.floor()) as f32);
             let stretch =
                 clip.preserve_pitch && clip.speed != 1.0 && STRETCH_SPEEDS.contains(&clip.speed);
-            if clip.reverse && !stretch {
+            // The product of nested rates can exceed a single clip's 20x maximum. Read sparse
+            // sample pairs at high rates rather than allocating a huge contiguous source window.
+            if clip.speed > picasso_core::MAX_SPEED {
+                let speed = f64::from(clip.speed);
+                for (i, frame) in self.scratch.chunks_exact_mut(2).enumerate() {
+                    let offset = (first - clip.start) as f64 + i as f64;
+                    let position = if clip.reverse {
+                        clip.source_in as f64 + clip.len as f64 * speed - offset * speed - 1.0
+                    } else {
+                        clip.source_in as f64 + offset * speed
+                    };
+                    let position = position.max(clip.source_in as f64);
+                    let mut pair = [0.0f32; 4];
+                    complete &= source.add_samples(
+                        clip.media,
+                        &clip.path,
+                        position.floor() as u64,
+                        1.0,
+                        &mut pair,
+                    );
+                    let frac = position.fract() as f32;
+                    for channel in 0..2 {
+                        frame[channel] = pair[channel] * (1.0 - frac) + pair[channel + 2] * frac;
+                    }
+                }
+            } else if clip.reverse && !stretch {
                 // Read the stretch of the file the part spans, then walk it from its end.
                 let samples = n / 2;
                 let speed = f64::from(clip.speed);
@@ -592,6 +1141,7 @@ impl Mixer {
         let block = self.block;
         self.stretchers.retain(|_, v| v.1 == block);
         for (t, fx) in plan.tracks.iter().enumerate() {
+            if is_cached(t) { continue; }
             if fx.is_plain() {
                 if let Some(d) = self.track_dsp.get_mut(t) {
                     d.reduction_db = 0.0;
@@ -602,10 +1152,127 @@ impl Mixer {
             else {
                 continue;
             };
-            dsp.process(fx, buf);
-            for (o, v) in out.iter_mut().zip(buf.iter()) {
-                *o += v;
+            let Some((first, last)) = self.track_bounds.get(t).copied().flatten() else {
+                *dsp = Default::default();
+                continue;
+            };
+            // Process zero input during the bounded decay. Do not feed or hear effects on an
+            // empty track, before its first clip, or indefinitely after the last clip (vinyl
+            // noise and similar effects could otherwise play through an unrelated video's tail).
+            let block_end = from.saturating_add(frames);
+            // No need to scan parameter keyframes for the conservative decay bound while audio
+            // is still inside the track's edit. Only the terminal block and tail need it.
+            let tail = if block_end >= last {
+                (fx.natural_tail_seconds() * f64::from(SAMPLE_RATE)).ceil() as u64
+            } else {
+                0
+            };
+            let stop = last.saturating_add(tail);
+            if from >= stop || block_end <= first {
+                *dsp = Default::default();
+                continue;
             }
+            let begin = first.saturating_sub(from).min(frames) as usize * 2;
+            let end = stop.saturating_sub(from).min(frames) as usize * 2;
+            let Some(part) = buf.get_mut(begin..end) else {
+                continue;
+            };
+            dsp.process_at(fx, from.saturating_add((begin / 2) as u64), part);
+            let fade = (tail / 10).min(u64::from(SAMPLE_RATE) / 20);
+            let fade_start = stop.saturating_sub(fade);
+            let mut peak = [0.0f32; 2];
+            let target = plan
+                .track_outputs
+                .get(t)
+                .copied()
+                .flatten()
+                .and_then(|bus| self.bus_bufs.get_mut(bus))
+                .map_or(&mut *out, |buf| buf.as_mut_slice());
+            for (i, (o, v)) in target[begin..end].iter_mut().zip(part.iter()).enumerate() {
+                let at = from.saturating_add(((begin + i) / 2) as u64);
+                let gain = if fade > 0 && at >= fade_start {
+                    stop.saturating_sub(at + 1) as f32 / fade as f32
+                } else {
+                    1.0
+                };
+                let value = v * gain;
+                *o += value;
+                peak[i % 2] = peak[i % 2].max(value.abs());
+            }
+            if let Some(p) = self.track_peaks.get_mut(t) {
+                *p = peak;
+            }
+            if block_end >= stop {
+                *dsp = Default::default();
+            }
+        }
+        // Post-insert cached samples are added to their actual destinations before bus DSP,
+        // with pre-bus track metering. This is equivalent to processing those tracks live.
+        if let Some(offset)=usize::try_from(from).ok().and_then(|n| n.checked_mul(2)) {
+            for (track,samples) in cached {
+                let Some(samples)=samples.get(offset..) else {continue;};
+                let target=plan.track_outputs.get(*track).copied().flatten().and_then(|i|self.bus_bufs.get_mut(i)).map_or(&mut *out,|buf|buf.as_mut_slice());
+                let mut peak=[0.0f32;2];
+                for (i,(dst,sample)) in target.iter_mut().zip(samples).enumerate() {
+                    *dst+=*sample;
+                    peak[i%2]=peak[i%2].max(sample.abs());
+                }
+                if let Some(p)=self.track_peaks.get_mut(*track) {*p=peak;}
+            }
+        }
+        // Every bus processes the combined input once, then routes its post-insert stereo sum.
+        for (i,bus) in plan.buses.iter().enumerate() {
+            let (done,later)=self.bus_bufs.split_at_mut(i+1);
+            let current=&mut done[i];
+            let dsp=&mut self.bus_dsp[i].1;
+            if bus.gain == [0.0;2] { *dsp=Default::default(); continue; }
+            if let Some((first,last))=self.bus_bounds[i] {
+                let tail=if to>=last { (bus.fx.natural_tail_seconds()*f64::from(SAMPLE_RATE)).ceil() as u64 } else {0};
+                let stop=last.saturating_add(tail);
+                if let Some(parent)=bus.parent.filter(|p| *p>i && *p<plan.buses.len()) {
+                    let (first,stop)=bus.clip_gate.as_ref().map_or((first,stop),|((a,b),_)|(first.max(*a),stop.min(*b)));
+                    if first<stop{self.bus_bounds[parent]=merge_bounds(self.bus_bounds[parent],first,stop);}
+                }
+                if !bus.fx.is_plain() {
+                    if from>=stop || to<=first {
+                        *dsp=Default::default();
+                        current.fill(0.0);
+                        continue;
+                    }
+                    let begin=first.saturating_sub(from).min(frames) as usize*2;
+                    let end=stop.saturating_sub(from).min(frames) as usize*2;
+                    current[..begin].fill(0.0);
+                    current[end..].fill(0.0);
+                    dsp.process_at(&bus.fx,from.saturating_add((begin/2) as u64),&mut current[begin..end]);
+                    let fade=(tail/10).min(u64::from(SAMPLE_RATE)/20);
+                    if fade>0 {
+                        let fade_start=stop.saturating_sub(fade);
+                        for (j,v) in current[begin..end].iter_mut().enumerate() {
+                            let at=from.saturating_add(((begin+j)/2) as u64);
+                            if at>=fade_start { *v*=stop.saturating_sub(at+1) as f32/fade as f32; }
+                        }
+                    }
+                    if to>=stop { *dsp=Default::default(); }
+                } else { *dsp=Default::default(); }
+            } else if !bus.fx.is_plain() {
+                *dsp=Default::default();
+                current.fill(0.0);
+                continue;
+            }
+            let target=match bus.parent {
+                None=>&mut *out,
+                Some(parent) if parent>i && parent<plan.buses.len()=>later[parent-i-1].as_mut_slice(),
+                Some(_)=>continue,
+            };
+            let mut peak=[0.0f32;2];
+            for (j,(o,v)) in target.iter_mut().zip(current.iter()).enumerate() {
+                let at=from.saturating_add((j/2) as u64);
+                let gate=bus.clip_gate.as_ref().map_or(1.0,|((a,b),env)|if at>=*a&&at<*b{env.gain(at)}else{0.0});
+                let value=*v*bus.gain[j%2]*gate;
+                *o+=value;
+                peak[j%2]=peak[j%2].max(value.abs());
+            }
+            if let Some(p)=bus.meter_track.and_then(|t|self.track_peaks.get_mut(t)){*p=peak;}
         }
         complete
     }
@@ -641,6 +1308,9 @@ pub fn mixdown(
     let mut mixer = Mixer::new();
     let mut block = Vec::new();
     let mut done = 0;
+    if total > 0 && !mixer.warm_up(plan, source, from, || progress(0, total)) {
+        return Err(MixdownError::Cancelled);
+    }
     while done < total {
         let n = BLOCK.min(total - done);
         block.clear();
@@ -659,6 +1329,35 @@ pub fn mixdown(
 mod tests {
     use super::*;
     use picasso_core::{ClipAudio, Command, Outcome};
+
+    #[test]
+    fn compound_insert_automation_follows_cropped_forward_and_reverse_source_clock() {
+        let mut fx=picasso_core::TrackFx::default();
+        fx.automation.push(picasso_core::AudioFxLane {
+            effect:0,knob:0,kind:picasso_core::AudioEffectKind::Limiter,
+            keys:vec![
+                picasso_core::AudioFxKey{sample:0,value:0.0},
+                picasso_core::AudioFxKey{sample:1000,value:10.0},
+                picasso_core::AudioFxKey{sample:2000,value:20.0},
+                picasso_core::AudioFxKey{sample:3000,value:30.0},
+            ],
+        });
+        for map in [
+            AudioMap{start:500.0,end:1500.0,origin:500.0,rate:2.0},
+            AudioMap{start:500.0,end:1500.0,origin:2501.0,rate:-2.0},
+            AudioMap{start:500.0,end:1500.0,origin:100.0,rate:0.5},
+            AudioMap{start:500.0,end:1500.0,origin:600.0,rate:-0.5},
+        ] {
+            let mapped=instance_fx(&fx,map);
+            for output in (500..=1500).step_by(25) {
+                let source=(map.at(output as f64)-if map.rate<0.0 {1.0}else{0.0}).round().max(0.0) as u64;
+                let expected=fx.automation[0].value_at(source).unwrap();
+                let actual=mapped.automation[0].value_at(output).unwrap();
+                assert!((actual-expected).abs()<0.011,"rate {} sample {output}: {actual} vs {expected}",map.rate);
+            }
+            assert!(mapped.automation[0].keys.len()<=picasso_core::MAX_AUDIO_FX_KEYS);
+        }
+    }
 
     /// A source where every file is a constant: its media id as the sample value.
     struct Constant;
@@ -992,14 +1691,25 @@ mod tests {
         }
         .apply(&mut p)
         .unwrap();
-        let voice_dip = plan(&p).clips[0].voice_dip.clone().expect("the clip is dipped");
+        let voice_dip = plan(&p).clips[0]
+            .voice_dip
+            .clone()
+            .expect("the clip is dipped");
         // In samples: frames times samples per frame.
         let per_frame = frames_to_samples(&p, 1);
         assert_eq!(voice_dip.dips, vec![(30 * per_frame, 60 * per_frame)]);
-        assert_eq!((voice_dip.attack, voice_dip.release), (3 * per_frame, 6 * per_frame));
+        assert_eq!(
+            (voice_dip.attack, voice_dip.release),
+            (3 * per_frame, 6 * per_frame)
+        );
         assert!((voice_dip.gain - 0.501_187).abs() < 1e-4);
         // Taking it away, or setting dips that are all empty, clears it.
-        Command::SetVoiceDip { clip, voice_dip: None }.apply(&mut p).unwrap();
+        Command::SetVoiceDip {
+            clip,
+            voice_dip: None,
+        }
+        .apply(&mut p)
+        .unwrap();
         assert_eq!(plan(&p).clips[0].voice_dip, None);
         Command::SetVoiceDip {
             clip,
@@ -1035,9 +1745,18 @@ mod tests {
         let linear = run(FadeCurve::Straight);
         assert!((linear[5] - 0.5).abs() < 1e-6);
         let equal = run(FadeCurve::EvenPower);
-        assert!((equal[5] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4, "{}", equal[5]);
+        assert!(
+            (equal[5] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "{}",
+            equal[5]
+        );
         let slow = run(FadeCurve::LateRise);
-        assert!(slow[5] < 0.2 && slow[9] < linear[9], "{} {}", slow[5], slow[9]);
+        assert!(
+            slow[5] < 0.2 && slow[9] < linear[9],
+            "{} {}",
+            slow[5],
+            slow[9]
+        );
         // After the fade every shape is at full level, and at the start at none.
         for shape in FadeCurve::ALL {
             let l = run(shape);
@@ -1056,7 +1775,11 @@ mod tests {
         mix_block(&plan, &Constant, 0, &mut out);
         let l = left(&out);
         assert_eq!(l[9], 1.0);
-        assert!((l[15] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4, "{}", l[15]);
+        assert!(
+            (l[15] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "{}",
+            l[15]
+        );
         assert!(l[19] < 0.2);
     }
 
@@ -1352,6 +2075,7 @@ mod tests {
             transition: Some(picasso_core::Transition {
                 kind: picasso_core::TransitionKind::CrossDissolve,
                 frames: 24,
+                settings: Default::default(),
             }),
         }
         .apply(&mut p)
@@ -1501,6 +2225,92 @@ mod tests {
     }
 
     #[test]
+    fn bus_limiter_processes_the_summed_input_once_and_automation_is_block_independent() {
+        let mut a=ClipSound::plain(MediaId(1),"",0,1600,0);
+        let mut b=a.clone();a.track=0;b.track=1;a.gain=0.4;b.gain=0.4;
+        let mut fx=picasso_core::TrackFx::default();
+        let mut limiter=picasso_core::AudioEffect::new(picasso_core::AudioEffectKind::Limiter);
+        limiter.params[0]=6.0; limiter.params[1]=-6.0;
+        fx.chain.push(limiter);
+        assert!(fx.set_effect_key(0,0,0,0.0));
+        assert!(fx.set_effect_key(0,0,1200,12.0));
+        let plan=AudioPlan{clips:vec![a.clone(),b],tracks:vec![Default::default(),Default::default()],
+            track_outputs:vec![Some(0),Some(0)],buses:vec![BusPlan{id:1,parent:None,gain:[1.0;2],fx:fx.clone(),..Default::default()}]};
+        let mut actual=vec![0.0;3200];
+        let mut m=Mixer::new();
+        m.mix(&plan,&Constant,0,&mut actual[..266]);
+        m.mix(&plan,&Constant,133,&mut actual[266..]);
+        // A single equivalent track receives the sum before its nonlinear limiter.
+        a.gain=0.8;
+        let expected_plan=AudioPlan{clips:vec![a],tracks:vec![fx],..Default::default()};
+        let mut expected=vec![0.0;3200];
+        mix_block(&expected_plan,&Constant,0,&mut expected);
+        assert!(actual.iter().zip(&expected).all(|(a,b)|(a-b).abs()<1e-5));
+        assert!(actual.iter().any(|v|(*v-0.8).abs()>0.05));
+    }
+
+    #[test]
+    fn nested_stereo_buses_sum_once_and_route_post_fx_without_leaking_to_main() {
+        let mut a = ClipSound::plain(MediaId(1), "", 0, 100, 0);
+        let mut b = ClipSound::plain(MediaId(2), "", 0, 100, 0);
+        let mut c = ClipSound::plain(MediaId(3), "", 0, 100, 0);
+        a.track = 0;
+        b.track = 1;
+        c.track = 2;
+        let mut fx = picasso_core::TrackFx::default();
+        let mut limiter = picasso_core::AudioEffect::new(picasso_core::AudioEffectKind::Limiter);
+        limiter.params[1] = -6.0;
+        fx.chain.push(limiter);
+        let isolated = AudioPlan {
+            clips: vec![a.clone()],
+            tracks: vec![fx.clone()],
+            ..Default::default()
+        };
+        let mut effected = vec![0.0; 200];
+        mix_block(&isolated, &Constant, 0, &mut effected);
+        assert!(effected.iter().any(|v| (*v - 1.0).abs() > 1e-3));
+        let mut plan = AudioPlan {
+            clips: vec![a, b, c],
+            tracks: vec![fx, Default::default(), Default::default()],
+            buses: vec![
+                BusPlan {
+                    id: 1,
+                    parent: Some(1),
+                    gain: [0.5, 0.25],
+                fx: Default::default(),
+                    ..Default::default()
+                },
+                BusPlan {
+                    id: 2,
+                    parent: None,
+                    gain: [0.5, 1.0],
+                fx: Default::default(),
+                    ..Default::default()
+                },
+            ],
+            track_outputs: vec![Some(0), Some(1), None],
+        };
+        let mut out = vec![0.0; 200];
+        mix_block(&plan, &Constant, 0, &mut out);
+        // Left: (effected*.5+2)*.5+3; right: (effected*.25+2)+3.
+        for (frame, wet) in out.chunks_exact(2).zip(effected.chunks_exact(2)) {
+            assert!((frame[0] - ((wet[0] * 0.5 + 2.0) * 0.5 + 3.0)).abs() < 1e-5);
+            assert!((frame[1] - (wet[1] * 0.25 + 2.0 + 3.0)).abs() < 1e-5);
+        }
+        let mut split = vec![0.0; 200];
+        let mut m = Mixer::new();
+        m.mix(&plan, &Constant, 0, &mut split[..66]);
+        m.mix(&plan, &Constant, 33, &mut split[66..]);
+        assert_eq!(out, split);
+        plan.buses[1].gain = [0.0, 0.0];
+        mix_block(&plan, &Constant, 0, &mut out);
+        assert!(
+            out.iter().all(|v| (*v - 3.0).abs() < 1e-5),
+            "muted submix leaked or direct signal duplicated"
+        );
+    }
+
+    #[test]
     fn a_track_with_an_eq_is_shaped_and_the_others_are_not() {
         // Two steady (DC) sounds on two tracks; the low shelf of the first lifts it by 4x.
         let mut a = ClipSound::plain(MediaId(1), "a", 0, 48_000, 0);
@@ -1518,6 +2328,7 @@ mod tests {
         let mut plan = AudioPlan {
             clips: vec![a.clone()],
             tracks: vec![lifted, Default::default()],
+            ..Default::default()
         };
         let mut mixer = Mixer::new();
         let mut out = vec![0.0f32; 9600];

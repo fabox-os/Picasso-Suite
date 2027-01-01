@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI 편집 / MCP 설정
+Connect an MCP-compatible AI client|MCP 지원 AI 클라이언트 연결
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|클라우드 편집은 MCP 클라이언트의 API 키와 모델을 사용합니다. Picasso 브리지는 인증 정보나 네트워크 포트가 필요 없습니다.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|클라우드 자막은 '오디오에서 자막 만들기'의 별도 선택 서비스를 사용합니다. 로컬 모델은 선택 사항이며 포함되지 않습니다.
+1. Dedicated project workspace|1. 프로젝트 전용 작업 폴더
+Choose workspace…|폴더 선택…
+Not selected|선택 안 함
+Copy your saved project and media into this folder to scope the client's access.|클라이언트의 접근을 제한하려면 저장한 프로젝트와 미디어를 이 폴더에 복사하세요.
+2. Picasso bridge executable|2. Picasso 브리지 실행 파일
+Choose executable…|실행 파일 선택…
+Select an installed bridge|설치된 브리지를 선택하세요
+3. Client connection|3. 클라이언트 연결
+Copy MCP configuration|MCP 설정 복사
+Show configuration|설정 보기
+4. Open an AI-edited snapshot|4. AI가 편집한 사본 열기
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|클라이언트는 별도 프로젝트를 편집합니다. 저장된 사본은 직접 열어야 하며, 현재 프로젝트는 자동으로 바뀌지 않습니다.
+Save the current project first.|먼저 프로젝트를 저장하세요.
+Open saved snapshot…|저장한 사본 열기…
+5. Review and apply to this project|5. 검토 후 이 프로젝트에 적용
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|기준 사본을 내보내세요. 클라이언트에게 편집 요청(.picasso-edit.json)을 받아 검토한 뒤 실행 취소 한 단계로 적용합니다.
+Export review base…|기준 내보내기…
+Review edit request…|요청 검토…
+Color Keyframes|색상 키프레임
+Parameter|항목
+Value|값
+Exposure (stops)|노출(스톱)
+Linear|선형
+Smooth|부드럽게
+◆ Update key|◆ 키 갱신
+◇ Add key|◇ 키 추가
+← Previous|← 이전
+Next →|다음 →
+Frame {} / {}|프레임 {} / {}
+{} key(s) · click graph to scrub|키 {}개 · 그래프를 눌러 이동
+Audio output buses|오디오 출력 버스
+Stereo submixes → Main|스테레오 서브믹스 → 메인
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|트랙마다 출력이 하나입니다. 버스의 음량, 밸런스, 음소거, 인서트는 재생과 내보내기에 적용됩니다. 실제 출력은 선택한 스테레오 장치입니다.
+Buses|버스
++ Add bus|+ 버스 추가
+Name|이름
+Output|출력
+Main|메인
+Balance|밸런스
+Mute bus|버스 음소거
+Bus equalizer|버스 EQ
+Bus dynamics|버스 다이내믹스
+Bus inserts ({})|버스 인서트({})
+Add sound effect|효과 추가
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|인서트는 음량과 밸런스 전에 버스 전체를 처리합니다. 적용하면 듣고 저장할 수 있습니다. 1× 복합 클립은 내부 인서트를 유지합니다. 속도 변경이나 역재생은 먼저 바운스하세요.
+Apply|적용
+Remove bus|버스 삭제
+Track outputs|트랙 출력
+{} track(s) → {}|트랙 {}개 → {}
+Ring out after last clip (extend timeline)|마지막 클립 뒤 잔향 유지
+Up|위로
+Down|아래로
+Drive|드라이브
+Ceiling|상한
+Search for a menu command|메뉴 명령 검색
+Matching menu commands|일치하는 명령
+No commands match your search|일치하는 명령 없음
+Source Tape|소스 테이프
+Pool order · picture and audio|미디어 순서 · 영상과 소리
+Play tape|재생
+Previous clip|이전 클립
+Next clip|다음 클립
+In|시작
+Out|끝
+Clear|지우기
+Full source|전체
+Shot Match - Reference Still|샷 매치 - 기준 스틸
+Match a shot to a gallery reference|갤러리 스틸에 샷 맞추기
+Robust dark/light and median channel matching, applied in a new editable node.|채널별 어두운 곳, 밝은 곳, 중간값을 새 노드에서 맞춥니다.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|조명과 구도가 비슷한 스틸을 고르세요. 컬러 차트 보정은 아닙니다.
+Reference still|기준 스틸
+Grab current frame as reference|현재 프레임을 기준으로
+Match strength|적용 강도
+Add match node|노드 추가
+Color Warper - Hue / Saturation|컬러 워퍼 - 색조 / 채도
+HUE / SATURATION MESH|색조 / 채도 메시
+Move a point to change nearby colours; the centre stays neutral.|점을 옮기면 가까운 색이 바뀝니다. 중심은 중립을 유지합니다.
+Preserve luminance|휘도 유지
+Hue (degrees)|색조(도)
+Saturation|채도
+Reset selected|점 초기화
+Double-click any point to restore its original colour.|점을 두 번 누르면 원래 색으로 돌아갑니다.
+BRANCHED COMPOSITION|분기 합성
+SERIAL COMPOSITION|직렬 합성
++ Add tool…|+ 도구 추가…
+Edit merge…|병합 편집…
++ Split / Merge|+ 분기 / 병합
+{} effect(s) · select a node to edit|효과 {}개 · 편집할 노드 선택
+Clip Blur Effects|클립 블러
+Clip-level native effects. Order and composition routing are available in Spectra.|클립 내장 효과입니다. 순서와 연결은 Spectra에서 바꿉니다.
+Add effect|추가
+Open Spectra|Spectra 열기
+Enable effect|효과 켜기
+Remove this effect|효과 제거
+Optional local speech recognition|로컬 음성 인식(선택)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{}초의 키 · 재생 헤드에서 ◇ 추가 / ◆ 삭제. 키 사이는 선형입니다.
+Selected: {}° / {}%|선택: {}° / {}%
+Primaries|기본 보정

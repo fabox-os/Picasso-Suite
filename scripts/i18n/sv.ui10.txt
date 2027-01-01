@@ -1,0 +1,19 @@
+Optimised Media|Optimerade medier
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Små kopior av videofilerna i mediapoolen avkodas snabbt så att tidslinjen och visaren förblir smidiga. De sparas i datamappen och delas av alla projekt; export använder originalen om inget annat anges på leveranssidan.
+Use optimised media|Använd optimerade medier
+The viewer plays the copies when there are any|Visaren spelar upp kopiorna om de finns
+The media pool has no video files.|Mediapoolen innehåller inga videofiler.
+Optimising... {}%|Optimerar... {}%
+Waiting|Väntar
+Optimised|Optimerad
+Read as it is|Läs originalet
+Not optimised|Inte optimerad
+Optimise All|Optimera alla
+Makes a copy of every video in the media pool|Skapar en kopia av varje video i mediapoolen
+Cancel|Avbryt
+Stops making copies; the ones already made are kept|Stoppar kopieringen; färdiga kopior behålls
+Delete Copies|Ta bort kopior
+Deletes the copies of this project's video files|Tar bort kopiorna av projektets videofiler
+Delete All|Ta bort alla
+Deletes every optimised copy, for every project|Tar bort alla optimerade kopior i alla projekt
+Kept in {}|Sparat i {}

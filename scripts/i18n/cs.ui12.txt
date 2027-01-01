@@ -1,0 +1,10 @@
+Shortcut preset|Předvolba zkratek
+Custom shortcuts|Vlastní zkratky
+Picasso default|Picasso výchozí
+Resolve-style essentials|Základy stylu Resolve
+Beginner-safe|Bezpečné pro začátečníky
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete nechá mezeru; Shift+Delete ji uzavře.
+Apply preset and replace current shortcuts?|Použít předvolbu a nahradit současné zkratky?
+Apply preset|Použít předvolbu
+Current page|Aktuální stránka
+Open workspace|Otevřít pracoviště

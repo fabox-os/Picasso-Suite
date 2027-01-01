@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI 剪辑 / MCP
+Connect an MCP-compatible AI client|连接支持 MCP 的 AI 客户端
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|云端剪辑使用 MCP 客户端中的 API 密钥和模型。Picasso 桥接程序不需要任何凭据或网络端口。
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|云端字幕在“从音频生成字幕”中使用另一项可选服务。本地模型为可选项，不随程序提供。
+1. Dedicated project workspace|1. 项目专用工作文件夹
+Choose workspace…|选择文件夹…
+Not selected|未选择
+Copy your saved project and media into this folder to scope the client's access.|将已保存的项目和素材复制到此文件夹，以限制客户端的访问范围。
+2. Picasso bridge executable|2. Picasso 桥接程序
+Choose executable…|选择程序…
+Select an installed bridge|请选择已安装的桥接程序
+3. Client connection|3. 客户端连接
+Copy MCP configuration|复制 MCP 配置
+Show configuration|显示配置
+4. Open an AI-edited snapshot|4. 打开 AI 剪辑的副本
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|客户端编辑的是独立项目。需要您手动打开其保存的副本；您的项目绝不会自动更改。
+Save the current project first.|请先保存项目。
+Open saved snapshot…|打开已存副本…
+5. Review and apply to this project|5. 审阅并应用到此项目
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|导出一份基准副本。让客户端生成编辑请求（.picasso-edit.json），审阅后作为一步可撤销操作应用。
+Export review base…|导出基准…
+Review edit request…|审阅请求…
+Color Keyframes|调色关键帧
+Parameter|参数
+Value|数值
+Exposure (stops)|曝光（档）
+Linear|线性
+Smooth|平滑
+◆ Update key|◆ 更新关键帧
+◇ Add key|◇ 添加关键帧
+← Previous|← 上一个
+Next →|下一个 →
+Frame {} / {}|帧 {} / {}
+{} key(s) · click graph to scrub|{} 个关键帧 · 点击曲线可拖动定位
+Audio output buses|音频输出总线
+Stereo submixes → Main|立体声子混音 → 主输出
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|每条轨道有一个输出。总线的增益、平衡、静音和插件会影响播放与导出。实际输出仍为所选立体声设备。
+Buses|总线
++ Add bus|+ 添加总线
+Name|名称
+Output|输出
+Main|主输出
+Balance|平衡
+Mute bus|静音总线
+Bus equalizer|总线均衡器
+Bus dynamics|总线动态
+Bus inserts ({})|总线插件（{}）
+Add sound effect|添加效果
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|插件在增益和平衡之前处理整条总线。点击应用即可试听并保存。1× 复合片段保留其内部插件。变速或倒放的复合片段请先并轨。
+Apply|应用
+Remove bus|删除总线
+Track outputs|轨道输出
+{} track(s) → {}|{} 条轨道 → {}
+Ring out after last clip (extend timeline)|末段之后保留余音
+Up|上移
+Down|下移
+Drive|驱动
+Ceiling|上限
+Search for a menu command|搜索菜单命令
+Matching menu commands|匹配的命令
+No commands match your search|没有匹配的命令
+Source Tape|源素材带
+Pool order · picture and audio|素材顺序 · 画面和声音
+Play tape|播放
+Previous clip|上一片段
+Next clip|下一片段
+In|入点
+Out|出点
+Clear|清除
+Full source|整段
+Shot Match - Reference Still|镜头匹配 - 参考静帧
+Match a shot to a gallery reference|将镜头匹配到画廊静帧
+Robust dark/light and median channel matching, applied in a new editable node.|在新的可编辑节点中匹配各通道的暗部、亮部和中值。
+Choose a still with comparable lighting and framing; not a colour chart calibration.|请选择光线和构图相近的静帧；这不是色卡校准。
+Reference still|参考静帧
+Grab current frame as reference|抓取当前帧作参考
+Match strength|匹配强度
+Add match node|添加节点
+Color Warper - Hue / Saturation|色彩扭曲 - 色相 / 饱和度
+HUE / SATURATION MESH|色相 / 饱和度网格
+Move a point to change nearby colours; the centre stays neutral.|拖动控制点可改变邻近颜色；中心保持中性。
+Preserve luminance|保持亮度
+Hue (degrees)|色相（度）
+Saturation|饱和度
+Reset selected|重置所选点
+Double-click any point to restore its original colour.|双击任一点可恢复原色。
+BRANCHED COMPOSITION|分支合成
+SERIAL COMPOSITION|串联合成
++ Add tool…|+ 添加工具…
+Edit merge…|编辑合并…
++ Split / Merge|+ 分支 / 合并
+{} effect(s) · select a node to edit|{} 个效果 · 选择节点进行编辑
+Clip Blur Effects|片段模糊效果
+Clip-level native effects. Order and composition routing are available in Spectra.|片段内置效果。顺序和连接方式在 Spectra 中调整。
+Add effect|添加效果
+Open Spectra|打开 Spectra
+Enable effect|启用效果
+Remove this effect|移除此效果
+Optional local speech recognition|本地语音识别（可选）
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{} 秒处的关键帧 · ◇ 添加 / ◆ 删除；关键帧之间线性过渡。
+Selected: {}° / {}%|所选：{}° / {}%
+Primaries|一级校色

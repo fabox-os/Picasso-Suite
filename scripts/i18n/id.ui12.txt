@@ -1,0 +1,10 @@
+Shortcut preset|Preset pintasan
+Custom shortcuts|Pintasan khusus
+Picasso default|Picasso bawaan
+Resolve-style essentials|Pintas dasar gaya Resolve
+Beginner-safe|Aman untuk pemula
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete menyisakan celah; Shift+Delete menutupnya.
+Apply preset and replace current shortcuts?|Terapkan preset dan ganti pintasan saat ini?
+Apply preset|Terapkan preset
+Current page|Halaman saat ini
+Open workspace|Buka ruang kerja

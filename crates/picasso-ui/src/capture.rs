@@ -1,15 +1,11 @@
-//! The Capture page (the camera tab): a photo browser with an empty album strip. Positions are
-//! measured from the reference screen (see `chrome.rs`): x in points of the 1872-point-wide
-//! window, y from the top of the window for the top bands and from the bottom for the bottom
-//! bands.
-
-use egui::{Align2, Color32, Context, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui};
-
-use crate::app::{Page, StudioApp};
-use crate::chrome::{Screen, Tool, R};
-use crate::icons::{paint, Icon};
-use crate::panels::Split;
+//! Photo: browse imported stills in real project bins, edit originals non-destructively,
+//! review and export at native cropped resolution.
+use crate::app::StudioApp;
+use crate::chrome::{Screen, Tool, DESIGN_WIDTH};
+use crate::icons::Icon;
 use crate::theme::{self, regular, semibold};
+use egui::{Color32, Context, FontId, Painter, Rect, TextureHandle, TextureOptions, Ui, UiBuilder};
+use picasso_core::{Command, MediaId, MediaSource, PhotoEdit};
 
 /// A font whose text is exactly `width` points wide.
 pub(crate) fn fit(p: &Painter, text: &str, width: f32, bold: bool) -> FontId {
@@ -31,489 +27,856 @@ pub(crate) fn fit(p: &Painter, text: &str, width: f32, bold: bool) -> FontId {
     }
 }
 
-const FAINT: Color32 = Color32::from_rgb(58, 58, 63);
-const DIM_ICON: Color32 = Color32::from_rgb(104, 104, 108);
-const BRIGHT: Color32 = Color32::from_rgb(196, 196, 200);
-
-/// One button of a toolbar: where, which icon, what it says, a drop-down arrow, its size and
-/// its colour.
-struct Button {
-    x: f32,
-    icon: Icon,
-    hint: &'static str,
-    chevron: Option<f32>,
-    size: f32,
-    color: Option<Color32>,
+#[derive(Clone, Default)]
+struct PhotoState {
+    epoch: u64,
+    selected: Option<MediaId>,
+    /// None shows all albums; Some(0) is Master, other values identify real bins.
+    album: Option<u64>,
+    query: String,
+    favourites: bool,
+    hide_rejected: bool,
+    rating: u8,
+    sort: Sort,
+    compare: bool,
+    show_pool: bool,
+    show_inspector: bool,
+    initialized: bool,
+    new_album: String,
+    preview: Option<Preview>,
+    thumbnails: Vec<(MediaId, u64, TextureHandle)>,
+}
+#[derive(Clone)]
+struct Preview {
+    key: (MediaId, u64, u64, bool),
+    texture: TextureHandle,
+    dimensions: (u32, u32),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Sort {
+    #[default]
+    Name,
+    Newest,
+    Rating,
+}
+fn id() -> egui::Id {
+    egui::Id::new("photo_workflow")
+}
+fn load(ctx: &Context, epoch: u64) -> PhotoState {
+    let mut state = ctx
+        .data_mut(|d| d.get_temp::<PhotoState>(id()))
+        .unwrap_or_default();
+    if state.epoch != epoch || !state.initialized {
+        state = PhotoState {
+            epoch,
+            initialized: true,
+            show_pool: true,
+            show_inspector: true,
+            ..Default::default()
+        };
+    }
+    state
+}
+fn save(ctx: &Context, state: PhotoState) {
+    ctx.data_mut(|d| d.insert_temp(id(), state));
+}
+fn panel(ui: &mut Ui, area: Rect, color: Color32, f: impl FnOnce(&mut Ui)) {
+    ui.painter().rect_filled(area, 0.0, color);
+    if area.width() > 12.0 && area.height() > 12.0 {
+        let area = area.shrink(10.0);
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.set_clip_rect(area);
+            ui.set_max_size(area.size());
+            f(ui);
+        });
+    }
+}
+/// RAW import development is local machine preference, never a project executable setting.
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) fn raw_development_controls(ui:&mut Ui,settings:&mut picasso_decode::raw::RawDevelopment){
+    use picasso_decode::raw::RawWhiteBalance;
+    egui::ComboBox::from_label("White balance").selected_text(settings.white_balance.label()).show_ui(ui,|ui|{
+        for wb in RawWhiteBalance::ALL{ui.selectable_value(&mut settings.white_balance,wb,wb.label());}
+    });
+    let mut ev=f32::from(settings.exposure_tenths)/10.0;
+    if ui.add(egui::Slider::new(&mut ev,-2.0..=2.0).step_by(0.1).text("Exposure").suffix(" EV")).changed(){settings.exposure_tenths=(ev*10.0).round() as i16;}
+    let labels=["Clip","Unclip","Blend"];
+    egui::ComboBox::from_label("Highlights").selected_text(labels[usize::from(settings.highlights.min(2))]).show_ui(ui,|ui|{
+        for (i,label) in labels.into_iter().enumerate(){ui.selectable_value(&mut settings.highlights,i as u8,label);}
+    });
+    ui.checkbox(&mut settings.half_size,"Half-size development");
+    if ui.button("Reset RAW settings").clicked(){*settings=Default::default();}
 }
 
-const fn button(x: f32, icon: Icon, hint: &'static str) -> Button {
-    Button {
-        x,
-        icon,
-        hint,
-        chevron: None,
-        size: 1.0,
-        color: None,
+fn photo_grade(ui: &mut Ui, edit: &mut PhotoEdit) {
+    ui.heading("Light & colour");
+    let g = &mut edit.grade;
+    let mut exposure = (g.gain[0].max(0.01)).log2();
+    if ui
+        .add(
+            egui::Slider::new(&mut exposure, -2.0..=2.0)
+                .text("Exposure")
+                .suffix(" EV"),
+        )
+        .changed()
+    {
+        g.gain = [2.0f32.powf(exposure); 3];
+    }
+    ui.add(egui::Slider::new(&mut g.contrast, 0.25..=2.5).text("Contrast"));
+    ui.add(egui::Slider::new(&mut g.shadows, -100.0..=100.0).text("Shadows"));
+    ui.add(egui::Slider::new(&mut g.highlights, -100.0..=100.0).text("Highlights"));
+    ui.add(egui::Slider::new(&mut g.temperature, -4000.0..=4000.0).text("Temperature"));
+    ui.add(egui::Slider::new(&mut g.tint, -100.0..=100.0).text("Tint"));
+    ui.add(egui::Slider::new(&mut g.saturation, 0.0..=2.0).text("Saturation"));
+    ui.add(egui::Slider::new(&mut g.color_boost, -100.0..=100.0).text("Vibrance"));
+    ui.add(egui::Slider::new(&mut g.midtone_detail, -100.0..=100.0).text("Midtone detail"));
+    if ui.button("Reset colour").clicked() {
+        edit.grade = Default::default();
+    }
+    ui.separator();
+    ui.heading("Crop & orientation");
+    ui.horizontal(|ui| {
+        if ui.button("↶ 90°").clicked() {
+            edit.turns = (edit.turns + 3) % 4;
+        }
+        if ui.button("↷ 90°").clicked() {
+            edit.turns = (edit.turns + 1) % 4;
+        }
+        ui.checkbox(&mut edit.flip_horizontal, "Flip");
+    });
+    for (n, name) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
+        let mut pct = edit.crop[n] as f32 / 10.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut pct, 0.0..=95.0)
+                    .text(name)
+                    .suffix(" %"),
+            )
+            .changed()
+        {
+            edit.crop[n] = ((pct * 10.0).round() as u16).min(990 - edit.crop[(n + 2) % 4].min(990));
+        }
+    }
+    if ui.button("Reset crop & orientation").clicked() {
+        edit.crop = [0; 4];
+        edit.turns = 0;
+        edit.flip_horizontal = false;
     }
 }
-
-impl Button {
-    const fn chev(mut self, dx: f32) -> Self {
-        self.chevron = Some(dx);
-        self
-    }
-    const fn size(mut self, k: f32) -> Self {
-        self.size = k;
-        self
-    }
-    const fn color(mut self, c: Color32) -> Self {
-        self.color = Some(c);
-        self
-    }
-}
-
 impl StudioApp {
-    /// Draws `buttons` on the row at `y` and says so when one is pressed that does nothing yet.
-    fn button_row(&mut self, ui: &mut Ui, s: &Screen, y: f32, width: f32, buttons: &[Button]) {
-        let mut planned: Option<&str> = None;
-        for b in buttons {
-            let mut tool = Tool::new(b.hint).wide(width).size(b.size);
-            if let Some(dx) = b.chevron {
-                tool = tool.chev(dx);
-            }
-            if let Some(c) = b.color {
-                tool = tool.color(c);
-            }
-            if self.tool(ui, s.p(b.x, y), b.icon, tool).clicked() {
-                planned = Some(b.hint);
-            }
+    pub(crate) fn photo_top_action(&mut self, ctx: &Context, action: &str) {
+        let mut state = load(ctx, self.epoch);
+        match action {
+            "Photo Album" => state.show_pool = !state.show_pool,
+            "Effects" | "Inspector" => state.show_inspector = !state.show_inspector,
+            "Quick Export" => if let Some(media) = state.selected { self.export_photo(ctx, media); } else { self.info("Select a photo to export"); },
+            _ => {}
         }
-        if let Some(what) = planned {
-            self.planned(what);
-        }
+        save(ctx, state);
     }
 
-    /// The icons of the first toolbar of the Capture page.
     pub(crate) fn capture_toolbar1(&mut self, ui: &mut Ui, ctx: &Context, s: &Screen, y: f32) {
-        if self
-            .tool(
-                ui,
-                s.p(40.0, y),
-                Icon::PhotoMusic,
-                Tool::new("Import media").color(BRIGHT),
-            )
-            .clicked()
-        {
-            self.import_dialog(ctx);
+        let mut state = load(ctx, self.epoch);
+        for (x, icon, label) in [
+            (40.0, Icon::PhotoMusic, "Import photos"),
+            (115.0, Icon::Wand, "Photo adjustments"),
+            (190.0, Icon::PhotoStack, "Photo albums"),
+            (1686.0, Icon::Export, "Export selected photo as PNG"),
+            (1834.0, Icon::Tools, "Project settings"),
+        ] {
+            if self.tool(ui, s.p(x, y), icon, Tool::new(label)).clicked() {
+                match icon {
+                    Icon::PhotoMusic => self.import_dialog(ctx),
+                    Icon::Wand => state.show_inspector = !state.show_inspector,
+                    Icon::PhotoStack => state.show_pool = !state.show_pool,
+                    Icon::Export => {
+                        if let Some(media) = state.selected {
+                            self.export_photo(ctx, media);
+                        } else {
+                            self.info("Select a photo to export");
+                        }
+                    }
+                    Icon::Tools => self.show_settings = true,
+                    _ => {}
+                }
+            }
         }
-        if self
-            .tool(
-                ui,
-                s.p(1686.0, y),
-                Icon::Export,
-                Tool::new("Export").size(0.85),
-            )
-            .clicked()
+        save(ctx, state);
+    }
+    fn export_photo(&mut self, ctx: &Context, media: MediaId) {
+        let Some(item) = self.project().media(media) else {
+            return;
+        };
+        let name = format!(
+            "{}-edited.png",
+            item.name
+                .trim_end_matches(".png")
+                .trim_end_matches(".jpg")
+                .trim_end_matches(".jpeg")
+        );
+        let Some(image) = self.cache.get(media).cloned() else {
+            self.fail("The original photo is offline; relink before exporting");
+            return;
+        };
+        let edit = self
+            .project()
+            .photo_edits
+            .get(&media)
+            .cloned()
+            .unwrap_or_default();
+        let inbox = self.inbox.clone();
+        let ctx = ctx.clone();
+        let work = move || match picasso_render::render_photo(&image, &edit, None)
+            .and_then(|f| picasso_render::encode_png(&f))
         {
-            self.page = Page::Deliver;
-        }
-        if self
-            .tool(
-                ui,
-                s.p(1834.0, y),
-                Icon::Tools,
-                Tool::new("Project settings").size(0.82),
-            )
-            .clicked()
+            Ok(bytes) => {
+                crate::platform::save_as(inbox, ctx, name, ("PNG image", vec!["png"]), bytes, false)
+            }
+            Err(error) => inbox.push(&ctx, crate::platform::Incoming::Error(error.to_string())),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            self.show_settings = true;
+            self.info("Rendering full-resolution photo…");
+            if let Err(error) = std::thread::Builder::new()
+                .name("photo-export".into())
+                .spawn(work)
+            {
+                self.fail(error);
+            }
         }
-        self.button_row(
+        #[cfg(target_arch = "wasm32")]
+        work();
+    }
+    pub(crate) fn capture_page(&mut self, ui: &mut Ui, ctx: &Context, s: &Screen) {
+        let mut state = load(ctx, self.epoch);
+        if state
+            .album
+            .is_some_and(|id| id != 0 && !self.project().bins.iter().any(|b| b.id == id))
+        {
+            state.album = None;
+        }
+        let bottom = (s.h - 49.0).max(340.0);
+        let top = 96.0;
+        let strip = (bottom - 156.0).max(top + 140.0);
+        let left = if state.show_pool { 395.0 } else { 0.0 };
+        let right = if state.show_inspector {
+            DESIGN_WIDTH - 370.0
+        } else {
+            DESIGN_WIDTH
+        };
+        let bins = self.project().bins.clone();
+        let photos: Vec<_> = self
+            .project()
+            .media
+            .iter()
+            .filter(|m| matches!(m.source, MediaSource::Image { .. }))
+            .map(|m| {
+                (
+                    m.id,
+                    m.name.clone(),
+                    m.bin,
+                    self.project()
+                        .photo_edits
+                        .get(&m.id)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        let filtered = |state: &PhotoState| {
+            let query = state.query.to_lowercase();
+            let mut list = photos
+                .iter()
+                .filter(|(_, name, bin, edit)| {
+                    state.album.is_none_or(|a| bin.unwrap_or(0) == a)
+                        && name.to_lowercase().contains(&query)
+                        && (!state.favourites || edit.favourite)
+                        && (!state.hide_rejected || edit.pick >= 0)
+                        && edit.rating >= state.rating
+                })
+                .collect::<Vec<_>>();
+            match state.sort {
+                Sort::Name => list.sort_by(|a, b| {
+                    a.1.to_lowercase()
+                        .cmp(&b.1.to_lowercase())
+                        .then(a.0.cmp(&b.0))
+                }),
+                Sort::Newest => list.sort_by_key(|a| std::cmp::Reverse(a.0)),
+                Sort::Rating => list.sort_by_key(|a| (std::cmp::Reverse(a.3.rating), a.0)),
+            }
+            list
+        };
+        // Top toolbar is real, rather than a row of decorative prototype icons.
+        panel(
             ui,
-            s,
-            y,
-            46.0,
-            &[
-                button(115.0, Icon::Wand, "Effects").size(0.95),
-                button(189.5, Icon::PhotoStack, "Photo albums")
-                    .chev(42.5)
-                    .color(BRIGHT),
-                button(1761.0, Icon::LabelTag, "Labels").size(0.95),
+            s.r(0.0, top, DESIGN_WIDTH, top + 44.0),
+            theme::TOOLBAR2_BG,
+            |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Import photos").clicked() {
+                        self.import_dialog(ctx);
+                    }
+                    ui.separator();
+                    ui.toggle_value(&mut state.show_pool, "Albums");
+                    ui.toggle_value(&mut state.show_inspector, "Inspector");
+                    ui.separator();
+                    ui.label("Search");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.query)
+                            .desired_width(200.0)
+                            .hint_text("Name…"),
+                    );
+                    ui.toggle_value(&mut state.favourites, "♥ Favourites");
+                    ui.checkbox(&mut state.hide_rejected, "Hide rejected");
+                    ui.label("Minimum stars");
+                    ui.add(egui::DragValue::new(&mut state.rating).range(0..=5));
+                    egui::ComboBox::from_id_salt("photo_sort")
+                        .selected_text(format!("{:?}", state.sort))
+                        .show_ui(ui, |ui| {
+                            for kind in [Sort::Name, Sort::Newest, Sort::Rating] {
+                                ui.selectable_value(&mut state.sort, kind, format!("{kind:?}"));
+                            }
+                        });
+                    ui.separator();
+                    ui.label(format!("{} photos", photos.len()));
+                });
+            },
+        );
+        let list = filtered(&state);
+        if state
+            .selected
+            .is_none_or(|id| !list.iter().any(|m| m.0 == id))
+        {
+            state.selected = list.first().map(|m| m.0);
+        }
+        if left > 0.0 {
+            panel(
+                ui,
+                s.r(0.0, top + 44.0, left - 1.0, strip - 1.0),
+                theme::POOL_BG,
+                |ui| {
+                    ui.heading("Photo albums");
+                    ui.small("Albums use your project's media bins.");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_album)
+                                .hint_text("Album name")
+                                .desired_width(180.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                !state.new_album.trim().is_empty(),
+                                egui::Button::new("New album"),
+                            )
+                            .clicked()
+                        {
+                            let name = std::mem::take(&mut state.new_album);
+                            if self.run(Command::AddBin { name }).is_some() {
+                                state.album = self.project().bins.last().map(|b| b.id);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("photo_album_list")
+                        .max_height(155.0)
+                        .show(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    state.album.is_none(),
+                                    format!("All photos  ·  {}", photos.len()),
+                                )
+                                .clicked()
+                            {
+                                state.album = None;
+                            }
+                            if ui
+                                .selectable_label(
+                                    state.album == Some(0),
+                                    format!(
+                                        "Master  ·  {}",
+                                        photos.iter().filter(|m| m.2.is_none()).count()
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                state.album = Some(0);
+                            }
+                            for bin in &bins {
+                                let count = photos.iter().filter(|m| m.2 == Some(bin.id)).count();
+                                if ui
+                                    .selectable_label(
+                                        state.album == Some(bin.id),
+                                        format!("{}  ·  {count}", bin.name),
+                                    )
+                                    .clicked()
+                                {
+                                    state.album = Some(bin.id);
+                                }
+                            }
+                        });
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("PHOTOS  ·  {}", list.len()))
+                            .strong()
+                            .color(theme::TEXT_DIM),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("photo_media_list")
+                        .show_rows(ui, 25.0, list.len(), |ui, range| {
+                            for n in range {
+                                let (id, name, _, edit) = list[n];
+                                let label = format!(
+                                    "{}{}  {}",
+                                    if edit.favourite { "♥ " } else { "" },
+                                    if edit.pick < 0 {
+                                        "×"
+                                    } else if edit.pick > 0 {
+                                        "✓"
+                                    } else {
+                                        "·"
+                                    },
+                                    name
+                                );
+                                if ui
+                                    .selectable_label(state.selected == Some(*id), label)
+                                    .clicked()
+                                {
+                                    state.selected = Some(*id);
+                                }
+                            }
+                        });
+                },
+            );
+        }
+        let selected = state.selected;
+        let selected_photo = selected.and_then(|id| photos.iter().find(|p| p.0 == id));
+        let viewer = s.r(left + 1.0, top + 45.0, right - 1.0, strip - 42.0);
+        ui.painter().rect_filled(viewer, 0.0, theme::VIEWER_BG);
+        if let Some((id, name, _, edit)) = selected_photo {
+            let key = (
+                *id,
+                self.session.revision(),
+                self.media_generation,
+                state.compare,
+            );
+            if state.preview.as_ref().is_none_or(|p| p.key != key) {
+                state.preview = self.cache.get(*id).and_then(|image| {
+                    let original = PhotoEdit::default();
+                    let f = picasso_render::render_photo(
+                        image,
+                        if state.compare { &original } else { edit },
+                        Some(1200),
+                    )
+                    .ok()?;
+                    let tex = ctx.load_texture(
+                        "photo_preview",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [f.width as usize, f.height as usize],
+                            &f.rgba,
+                        ),
+                        TextureOptions::LINEAR,
+                    );
+                    Some(Preview {
+                        key,
+                        texture: tex,
+                        dimensions: (f.width, f.height),
+                    })
+                });
+            }
+            if let Some(preview) = &state.preview {
+                let area = viewer.shrink(18.0);
+                let dim = preview.texture.size_vec2();
+                let scale = (area.width() / dim.x).min(area.height() / dim.y);
+                ui.painter().image(
+                    preview.texture.id(),
+                    Rect::from_center_size(area.center(), dim * scale),
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                ui.painter().text(
+                    viewer.left_top() + egui::vec2(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    if state.compare { "ORIGINAL" } else { "EDITED" },
+                    semibold(13.0),
+                    theme::WHITE,
+                );
+            } else {
+                ui.painter().text(
+                    viewer.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Original photo offline · relink in Media",
+                    semibold(20.0),
+                    theme::TEXT_DIM,
+                );
+            }
+            panel(
+                ui,
+                s.r(left + 1.0, strip - 41.0, right - 1.0, strip - 1.0),
+                theme::TOOLBAR2_BG,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(name).strong());
+                        if let Some(preview) = &state.preview {
+                            ui.small(format!(
+                                "Preview {} × {}",
+                                preview.dimensions.0, preview.dimensions.1
+                            ));
+                        }
+                        ui.toggle_value(&mut state.compare, "Original");
+                        if ui.button("Export PNG").clicked() {
+                            self.export_photo(ctx, *id);
+                        }
+                        if ui.button("Previous").clicked() {
+                            state.selected = list
+                                .iter()
+                                .position(|m| m.0 == *id)
+                                .and_then(|i| i.checked_sub(1))
+                                .map(|i| list[i].0)
+                                .or(selected);
+                        }
+                        if ui.button("Next").clicked() {
+                            state.selected = list
+                                .iter()
+                                .position(|m| m.0 == *id)
+                                .and_then(|i| list.get(i + 1))
+                                .map(|p| p.0)
+                                .or(selected);
+                        }
+                    })
+                    .inner
+                },
+            );
+        } else {
+            ui.painter().text(
+                viewer.center(),
+                egui::Align2::CENTER_CENTER,
+                if photos.is_empty() {
+                    "Import photos to start"
+                } else {
+                    "No photos match these filters"
+                },
+                semibold(24.0),
+                theme::TEXT_DIM,
+            );
+        }
+        if right < DESIGN_WIDTH {
+            panel(
+                ui,
+                s.r(right + 1.0, top + 44.0, DESIGN_WIDTH, strip - 1.0),
+                theme::POOL_BG,
+                |ui| {
+                    ui.heading("Photo inspector");
+                    #[cfg(not(target_arch="wasm32"))]
+                    egui::CollapsingHeader::new("Camera RAW development").show(ui,|ui|{
+                        let mut settings=self.extra.prefs.raw_development;
+                        raw_development_controls(ui,&mut settings);
+                        if settings!=self.extra.prefs.raw_development{self.extra.prefs.raw_development=settings;#[cfg(not(test))]self.extra.prefs.save();}
+                        ui.weak("Develop a new 16-bit SDR PNG using LibRaw. Existing imports and original RAW files stay unchanged.");
+                        let available=picasso_decode::raw::converter_path(self.extra.prefs.raw_converter.as_deref().map(std::path::Path::new)).is_ok();
+                        if ui.add_enabled(available,egui::Button::new("Develop RAW stills…")).clicked(){crate::platform::pick_raw_stills(self.inbox.clone(),ctx.clone());}
+                        if !available {
+                            ui.weak("Choose a trusted local dcraw_emu first.");
+                            if ui.button("Choose LibRaw converter…").clicked(){crate::platform::pick_raw_converter(self.inbox.clone(),ctx.clone());}
+                        }
+                    });
+                    if let Some((media, name, bin, edit)) = selected_photo {
+                        let mut next = edit.clone();
+                        let mut destination = *bin;
+                        egui::ScrollArea::vertical().id_salt("photo_adjustments").show(ui,|ui|{
+                    ui.label(name);
+                    if let Some(image)=self.cache.get(*media){ui.small(format!("Imported still {} × {} · PNG export",image.width,image.height));}
+                    if let Some(notes)=self.project().media_notes.get(media).filter(|n|n.description.starts_with("Source RAW header (reported; editable import notes)")){
+                        egui::CollapsingHeader::new("Source RAW & developed derivative").show(ui,|ui|{
+                            ui.label(&notes.description);
+                        });
+                    }
+                    ui.horizontal(|ui|{
+                        ui.toggle_value(&mut next.favourite,"♥ Favourite");
+                        ui.selectable_value(&mut next.pick,1,"Keep");
+                        ui.selectable_value(&mut next.pick,0,"Clear");
+                        ui.selectable_value(&mut next.pick,-1,"Reject");
+                    });
+                    ui.horizontal(|ui|{
+                        ui.label("Rating");
+                        for n in 1..=5{if ui.selectable_label(next.rating>=n,"★").clicked(){next.rating=if next.rating==n{0}else{n};}}
+                    });
+                    egui::ComboBox::from_label("Move to album").selected_text(destination.and_then(|id|bins.iter().find(|b|b.id==id).map(|b|b.name.as_str())).unwrap_or("Master")).show_ui(ui,|ui|{
+                        ui.selectable_value(&mut destination,None,"Master");
+                        for bin in &bins{ui.selectable_value(&mut destination,Some(bin.id),&bin.name);}
+                    });
+                    ui.separator();
+                    photo_grade(ui,&mut next);
+                    if ui.button("Reset all photo adjustments").clicked(){
+                        next.grade=Default::default();next.crop=[0;4];next.turns=0;next.flip_horizontal=false;
+                    }
+                    ui.separator();
+                    #[cfg(target_arch="wasm32")]
+                    ui.weak("RAW development requires the native desktop application.");
+                    ui.small("Edits affect Photo export only; the original file and timeline edits are unchanged.");
+                });
+                        if next != *edit {
+                            self.run_gesture(
+                                ctx,
+                                Command::SetPhotoEdit {
+                                    media: *media,
+                                    edit: next,
+                                },
+                            );
+                        }
+                        if destination != *bin {
+                            self.run(Command::SetMediaBin {
+                                media: *media,
+                                bin: destination,
+                            });
+                        }
+                    } else {
+                        ui.label("Select a photo to inspect.");
+                    }
+                },
+            );
+        }
+        panel(
+            ui,
+            s.r(0.0, strip, DESIGN_WIDTH, bottom),
+            theme::POOL_BG,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Album strip");
+                    ui.label(format!("{} photos", list.len()));
+                });
+                if list.is_empty() {
+                    ui.label("Import a photo or choose another album.");
+                    return;
+                }
+                egui::ScrollArea::horizontal()
+                    .id_salt("photo_filmstrip")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            // Keep the filmstrip bounded. All matching items remain available in the album list.
+                            let start = state
+                                .selected
+                                .and_then(|id| list.iter().position(|m| m.0 == id))
+                                .unwrap_or(0)
+                                .saturating_sub(30);
+                            for (id, name, _, edit) in list.iter().skip(start).take(64).copied() {
+                                let key_gen = self.media_generation;
+                                let texture = state
+                                    .thumbnails
+                                    .iter()
+                                    .find(|t| t.0 == *id && t.1 == key_gen)
+                                    .map(|t| t.2.clone())
+                                    .or_else(|| {
+                                        let f = picasso_render::render_photo(
+                                            self.cache.get(*id)?,
+                                            &PhotoEdit::default(),
+                                            Some(96),
+                                        )
+                                        .ok()?;
+                                        let tex = ctx.load_texture(
+                                            "photo_thumb",
+                                            egui::ColorImage::from_rgba_unmultiplied(
+                                                [f.width as usize, f.height as usize],
+                                                &f.rgba,
+                                            ),
+                                            TextureOptions::LINEAR,
+                                        );
+                                        if state.thumbnails.len() >= 80 {
+                                            drop(state.thumbnails.remove(0));
+                                        }
+                                        state.thumbnails.push((*id, key_gen, tex.clone()));
+                                        Some(tex)
+                                    });
+                                ui.vertical(|ui| {
+                                    let (area, response) = ui.allocate_exact_size(
+                                        egui::vec2(110.0, 76.0),
+                                        egui::Sense::click(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        area,
+                                        3.0,
+                                        if state.selected == Some(*id) {
+                                            Color32::from_rgb(77, 81, 91)
+                                        } else {
+                                            theme::VIEWER_BG
+                                        },
+                                    );
+                                    if let Some(tex) = texture {
+                                        let size = tex.size_vec2();
+                                        let k = (106.0 / size.x).min(72.0 / size.y);
+                                        ui.painter().image(
+                                            tex.id(),
+                                            Rect::from_center_size(area.center(), size * k),
+                                            Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    if response.clicked() {
+                                        state.selected = Some(*id);
+                                    }
+                                    let mut short = name.chars().take(14).collect::<String>();
+                                    if name.chars().count() > 14 {
+                                        short.push('…');
+                                    }
+                                    ui.label(format!(
+                                        "{}{}",
+                                        if edit.favourite { "♥ " } else { "" },
+                                        short
+                                    ));
+                                });
+                            }
+                        });
+                    });
+            },
+        );
+        save(ctx, state);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Pos2, RawInput, Shape};
+    use picasso_core::Outcome;
+    fn texts(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            Shape::Text(t) => out.push((t.galley.job.text.clone(), t.pos + t.galley.size() / 2.0)),
+            Shape::Vec(s) => s.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    fn frame(app: &mut StudioApp, ctx: &Context, events: Vec<Event>) -> Vec<(String, Pos2)> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        for s in &output.shapes {
+            texts(&s.shape, &mut out);
+        }
+        out
+    }
+    fn click(app: &mut StudioApp, ctx: &Context, label: &str) {
+        let t = frame(app, ctx, vec![]);
+        let at = t
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} absent in {t:?}"))
+            .1;
+        frame(
+            app,
+            ctx,
+            vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
             ],
         );
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
     }
-
-    /// The page in pixels of Resolve at 1080p (`rv`): its body, from the second toolbar to the page
-    /// bar, fills the window's.
-    pub(crate) fn capture_page(&mut self, ui: &mut Ui, ctx: &Context, s: &Screen) {
-        let painter = ui.painter().clone();
-        let vf = (s.h - 46.8 - 92.0).max(300.0) / 965.0;
-        // The dividers: the pool, the viewer and the inspector side by side, and the album
-        // strip under them.
-        let splits = {
-            let rv = |x: f32, y: f32| s.p(x * R, 92.0 + (y - 35.0) * vf);
-            [
-                Split::column(
-                    "photo pool",
-                    s,
-                    rv(462.0, 59.0),
-                    rv(462.0, 864.0),
-                    rv(0.0, 0.0).x,
-                    rv(1498.0, 0.0).x,
-                ),
-                Split::column(
-                    "photo inspector",
-                    s,
-                    rv(1498.0, 59.0),
-                    rv(1498.0, 864.0),
-                    rv(462.0, 0.0).x,
-                    rv(1919.0, 0.0).x,
-                ),
-                Split::row(
-                    "photo album",
-                    s,
-                    rv(0.0, 864.0),
-                    rv(1919.0, 864.0),
-                    rv(0.0, 59.0).y,
-                    rv(0.0, 1000.0).y,
-                ),
-            ]
+    #[test]
+    fn photo_page_imported_still_preview_and_controls_are_real() {
+        let _only = crate::i18n::CHANGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::i18n::set(crate::i18n::Language::English);
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.page = crate::app::Page::Capture;
+        let Outcome::Media(media) = app
+            .run(Command::AddMedia {
+                name: "Portrait.png".into(),
+                source: MediaSource::Image {
+                    path: "test.png".into(),
+                },
+                length: None,
+                default_duration: 24,
+            })
+            .unwrap()
+        else {
+            panic!()
         };
-        let warped = self.warped(s, &splits);
-        let s = &warped;
-        let points = |x: f32, y: f32| (x * R, 92.0 + (y - 35.0) * vf);
-        let rv = |x: f32, y: f32| {
-            let (x, y) = points(x, y);
-            s.p(x, y)
-        };
-        let rr = |x0: f32, y0: f32, x1: f32, y1: f32| s.between(points(x0, y0), points(x1, y1));
-        let fill = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| {
-            painter.rect_filled(rr(x0, y0, x1, y1), 0.0, c);
-        };
-        // Text and icons are as much smaller as the dividers squeezed their panel.
-        let shrink = |x: f32, y: f32| {
-            let (x, y) = points(x, y);
-            s.shrink(x, y)
-        };
-        let text = |x: f32, y: f32, a: Align2, t: &str, size: f32, c: Color32, bold: bool| {
-            let size = size * R * shrink(x, y);
-            let font = if bold { semibold(size) } else { regular(size) };
-            painter.text(rv(x, y), a, t, font, c);
-        };
-
-        // The second toolbar, the pool, the viewer and the inspector.
-        fill(0.0, 35.0, 1919.0, 59.0, theme::TOOLBAR2_BG);
-        fill(0.0, 58.0, 1919.0, 59.0, Color32::from_rgb(12, 11, 16));
-        fill(0.0, 59.0, 461.0, 864.0, theme::POOL_BG);
-        fill(0.0, 59.0, 461.0, 87.0, theme::POOL_HEADER_BG);
-        fill(0.0, 87.0, 461.0, 88.0, Color32::from_rgb(37, 37, 39));
-        fill(461.0, 59.0, 463.0, 864.0, Color32::from_rgb(19, 18, 21));
-        text(
-            13.0,
-            73.0,
-            Align2::LEFT_CENTER,
-            "Master",
-            9.0,
-            theme::WHITE,
-            false,
+        app.cache.insert(
+            media,
+            picasso_render::Decoded {
+                width: 3,
+                height: 2,
+                rgba: [10, 100, 200, 255].repeat(6),
+            },
         );
-        fill(463.0, 59.0, 1497.0, 822.0, theme::VIEWER_BG);
-        fill(463.0, 821.0, 1497.0, 822.0, Color32::from_rgb(9, 9, 9));
-        fill(463.0, 822.0, 1497.0, 864.0, theme::TOOLBAR2_BG);
-        fill(1497.0, 59.0, 1499.0, 864.0, Color32::from_rgb(19, 18, 21));
-        fill(1499.0, 59.0, 1919.0, 864.0, theme::POOL_BG);
-        fill(1499.0, 59.0, 1919.0, 111.0, Color32::from_rgb(33, 32, 37));
-        fill(1499.0, 111.0, 1919.0, 112.0, Color32::from_rgb(19, 18, 21));
-        for (x, icon, name) in [
-            (1613.0, Icon::PageCapture, "RAW"),
-            (1677.0, Icon::Photo, "Photo"),
-            (1741.0, Icon::Wand, "Effects"),
-            (1805.0, Icon::Sliders, "File"),
-        ] {
-            crate::icons::paint_scaled(
-                &painter,
-                rv(x, 78.0),
-                icon,
-                FAINT,
-                0.55 * R * shrink(x, 78.0),
-            );
-            text(x, 100.0, Align2::CENTER_CENTER, name, 8.5, FAINT, false);
+        app.media_generation += 1;
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
         }
-        text(
-            1704.0,
-            489.0,
-            Align2::CENTER_CENTER,
-            "Nothing to inspect",
-            27.0,
-            theme::EMPTY_TITLE,
-            false,
-        );
-
-        // The album strip: filters on the left, an empty album on the right.
-        fill(0.0, 864.0, 100.0, 1000.0, Color32::from_rgb(35, 34, 39));
-        fill(100.0, 864.0, 1919.0, 1000.0, theme::POOL_BG);
-        fill(100.0, 864.0, 102.0, 1000.0, Color32::from_rgb(22, 22, 26));
-        fill(0.0, 864.0, 1919.0, 865.0, Color32::from_rgb(19, 18, 21));
-        painter.rect_filled(
-            rr(16.0, 877.0, 44.0, 890.0),
-            6.0 * R,
-            Color32::from_rgb(28, 27, 31),
-        );
-        painter.circle_filled(rv(32.0, 883.5), 3.0 * R, Color32::from_rgb(166, 58, 56));
-        text(
-            49.0,
-            883.0,
-            Align2::LEFT_CENTER,
-            "Filters",
-            9.0,
-            Color32::from_rgb(64, 64, 70),
-            false,
-        );
-        for (x, y, icon) in [
-            (31.0, 913.0, Icon::Heart),
-            (71.0, 913.0, Icon::Star),
-            (31.0, 945.0, Icon::Bookmark),
-            (71.0, 945.0, Icon::Circles3),
-            (32.0, 977.0, Icon::Tag),
-            (72.0, 977.0, Icon::Sort),
-        ] {
-            let size = if icon == Icon::Heart { 0.8 } else { 0.62 };
-            crate::icons::paint_scaled(&painter, rv(x, y), icon, FAINT, size * R * shrink(x, y));
+        let state = load(&ctx, app.epoch);
+        assert_eq!(state.selected, Some(media));
+        assert_eq!(state.preview.unwrap().dimensions, (3, 2));
+        click(&mut app, &ctx, "♥ Favourite");
+        assert!(app.project().photo_edits[&media].favourite);
+        // A RAW development section adds height above the selected photo. Check the real
+        // scrollable inspector rather than assuming every control is painted at once.
+        let mut visible = frame(&mut app, &ctx, vec![]);
+        for _ in 0..5 {
+            if visible.iter().any(|(text, _)| text == "↷ 90°") { break; }
+            let at = visible.iter().find(|(text, _)| text == "Crop & orientation" || text == "Light & colour").map(|(_, p)| *p).unwrap_or(Pos2::new(1680.0, 650.0));
+            frame(&mut app, &ctx, vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -340.0), phase:egui::TouchPhase::Move, modifiers: Default::default() }]);
+            for _ in 0..4 { visible = frame(&mut app, &ctx, vec![]); }
         }
-        text(
-            1005.0,
-            919.0,
-            Align2::CENTER_CENTER,
-            "Create an Album",
-            27.0,
-            theme::EMPTY_TITLE,
-            false,
-        );
-        text(
-            1009.0,
-            957.0,
-            Align2::CENTER_CENTER,
-            "Drag photos into the Photo Album to start editing",
-            12.5,
-            theme::EMPTY_SUB,
-            false,
-        );
-
-        self.capture_toolbar2(ui, s, &rv);
-        self.capture_view_bar(ui, s, &rv);
-        self.dividers(ui, s, &splits);
-        let _ = ctx;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    /// One button given in Resolve's pixels: its icon at `x`, an arrow at `chevron`.
-    fn photo_button(
-        &mut self,
-        ui: &mut Ui,
-        at: Pos2,
-        icon: Icon,
-        hint: &'static str,
-        size: f32,
-        color: Option<Color32>,
-        chevron: Option<f32>,
-        wide: f32,
-    ) -> bool {
-        let mut tool = Tool::new(hint).wide(wide * R).size(size * R);
-        if let Some(dx) = chevron {
-            tool = tool.chev(dx * R);
-        }
-        if let Some(c) = color {
-            tool = tool.color(c);
-        }
-        let clicked = self.tool(ui, at, icon, tool).clicked();
-        if clicked {
-            self.planned(hint);
-        }
-        clicked
-    }
-
-    fn capture_toolbar2(&mut self, ui: &mut Ui, s: &Screen, rv: &dyn Fn(f32, f32) -> Pos2) {
-        let _ = s;
-        let painter = ui.painter().clone();
-        let y = 46.0;
-        // (x, icon, hint, size, colour, the arrow's distance)
-        #[allow(clippy::type_complexity)]
-        let buttons: [(f32, Icon, &'static str, f32, Option<Color32>, Option<f32>); 15] = [
-            (
-                18.0,
-                Icon::Sidebar,
-                "Show or hide the media pool",
-                0.58,
-                None,
-                Some(24.0),
-            ),
-            (75.0, Icon::NewBin, "New album", 0.58, None, Some(20.0)),
-            (129.0, Icon::Unlink, "Link", 0.62, None, None),
-            (
-                166.0,
-                Icon::ImportImage,
-                "Import photos",
-                0.62,
-                None,
-                Some(23.0),
-            ),
-            (
-                317.0,
-                Icon::Grid3,
-                "Thumbnails",
-                0.56,
-                Some(theme::WHITE),
-                Some(20.0),
-            ),
-            (369.0, Icon::Search, "Search", 0.56, Some(BRIGHT), None),
-            (406.0, Icon::Heart, "Favourites", 0.8, Some(BRIGHT), None),
-            (443.0, Icon::Sort, "Sort", 0.62, None, None),
-            (480.0, Icon::Photo, "Photos", 0.55, None, None),
-            (
-                510.0,
-                Icon::PhotoStackSmall,
-                "Albums",
-                0.6,
-                Some(BRIGHT),
-                None,
-            ),
-            (
-                1297.0,
-                Icon::SingleView,
-                "Single viewer",
-                0.6,
-                Some(BRIGHT),
-                None,
-            ),
-            (1326.0, Icon::DenseGrid, "Grid viewer", 0.8, None, None),
-            (
-                1365.0,
-                Icon::FitView,
-                "Fit to window",
-                0.5,
-                Some(DIM_ICON),
-                Some(23.0),
-            ),
-            (
-                1424.0,
-                Icon::WindowLayout,
-                "Viewer layout",
-                0.6,
-                None,
-                Some(22.0),
-            ),
-            (
-                1477.0,
-                Icon::ColorWheel,
-                "Image enhancements",
-                0.65,
-                None,
-                None,
-            ),
-        ];
-        for (x, icon, hint, size, color, chev) in buttons {
-            self.photo_button(ui, rv(x, y), icon, hint, size, color, chev, 30.0);
-        }
-        self.photo_button(
-            ui,
-            rv(1864.0, y),
-            Icon::Search,
-            "Search the inspector",
-            0.56,
-            Some(BRIGHT),
-            None,
-            24.0,
-        );
-        for (x, a) in [(234.0, "Master"), (554.0, "81%")] {
-            crate::i18n::paint_text(&painter,
-                rv(x, y),
-                Align2::CENTER_CENTER,
-                a,
-                semibold(10.5 * R),
-                theme::WHITE,
-            );
-        }
-        for x in [581.0, 999.0] {
-            paint_chevron(&painter, rv(x, y), theme::ICON);
-        }
-        for dx in [-6.0, 0.0, 6.0] {
-            painter.circle_filled(rv(1901.0 + dx, y), 1.2 * R, DIM_ICON);
-        }
-    }
-
-    fn capture_view_bar(&mut self, ui: &mut Ui, s: &Screen, rv: &dyn Fn(f32, f32) -> Pos2) {
-        let _ = s;
-        let painter = ui.painter().clone();
-        let y = 843.0;
-        for (x, icon, hint) in [
-            (491.0, Icon::Sliders, "Image controls"),
-            (1005.0, Icon::PhotoHeart, "Mark as favourite"),
-            (1043.0, Icon::Photo, "Keep"),
-            (1085.0, Icon::PhotoX, "Reject"),
-        ] {
-            self.photo_button(ui, rv(x, y), icon, hint, 0.62, Some(DIM_ICON), None, 36.0);
-        }
-        for x in [974.0, 1114.0, 1250.0, 1357.0, 1428.0] {
-            painter.line_segment(
-                [rv(x, 823.0), rv(x, 864.0)],
-                Stroke::new(1.0, Color32::from_rgb(12, 12, 14)),
-            );
-        }
-        // A drop-down field with a dash in it.
-        painter.rect_filled(
-            Rect::from_min_max(rv(1130.0, 833.0), rv(1235.0, 853.0)),
-            2.0,
-            Color32::from_rgb(33, 32, 35),
-        );
-        crate::i18n::paint_text(&painter,
-            rv(1142.0, 844.0),
-            Align2::LEFT_CENTER,
-            "--",
-            regular(9.0 * R),
-            FAINT,
-        );
-        paint_chevron(&painter, rv(1219.0, y), FAINT);
-        // Five stars to rate with.
-        for n in 0..5 {
-            let x = 1273.0 + 15.0 * n as f32;
-            let star: Vec<Pos2> = (0..10)
-                .map(|i| {
-                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 10.0;
-                    let r = if i % 2 == 0 { 4.2 } else { 1.8 } * R;
-                    rv(x, y) + egui::vec2(r * a.cos(), r * a.sin())
-                })
-                .collect();
-            painter.add(Shape::convex_polygon(
-                star,
-                Color32::from_rgb(52, 52, 57),
-                Stroke::NONE,
-            ));
-        }
-        painter.circle_stroke(
-            rv(1381.0, y),
-            3.4 * R,
-            Stroke::new(1.0, Color32::from_rgb(110, 110, 114)),
-        );
-        paint_chevron(&painter, rv(1402.0, y), DIM_ICON);
-        paint(
-            &painter,
-            rv(1452.0, y),
-            Icon::Bookmark,
-            Color32::from_rgb(104, 104, 108),
-        );
-        paint_chevron(&painter, rv(1475.0, y), DIM_ICON);
+        click(&mut app, &ctx, "↷ 90°");
+        assert_eq!(app.project().photo_edits[&media].turns, 1);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(load(&ctx, app.epoch).preview.unwrap().dimensions, (2, 3));
+        click(&mut app, &ctx, "Original");
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(load(&ctx, app.epoch).preview.unwrap().dimensions, (3, 2));
+        assert!(app.session.undo());
+        assert_eq!(app.project().photo_edits[&media].turns, 0);
+        assert!(app.project().photo_edits[&media].favourite);
     }
 }
 
-/// A small drop-down arrow at Resolve's size.
-fn paint_chevron(p: &Painter, c: Pos2, color: Color32) {
-    let u = 0.68 * R;
-    p.add(Shape::line(
-        vec![
-            c + egui::vec2(-5.0 * u, -2.5 * u),
-            c + egui::vec2(0.0, 2.5 * u),
-            c + egui::vec2(5.0 * u, -2.5 * u),
-        ],
-        Stroke::new(1.2, color),
-    ));
+#[cfg(all(test,not(target_arch="wasm32")))]
+#[test]
+fn raw_controls_change_actual_development_setting(){
+    use egui::{Context,Event,Modifiers,PointerButton,Pos2,RawInput,Rect,Shape,vec2};
+    let ctx=Context::default();
+    let mut settings=picasso_decode::raw::RawDevelopment::default();
+    fn position(shape:&Shape)->Option<Pos2>{
+        match shape{
+            Shape::Text(t) if t.galley.job.text=="Half-size development"=>Some(t.pos+t.galley.size()/2.0),
+            Shape::Vec(s)=>s.iter().find_map(position),_=>None,
+        }
+    }
+    let draw=|settings:&mut picasso_decode::raw::RawDevelopment,events|{
+        let mut output=ctx.run_ui(RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(640.,480.))),events,..Default::default()},|ui|{
+            raw_development_controls(ui,settings);
+        });
+        let at=output.shapes.iter().find_map(|s|position(&s.shape));
+        output.textures_delta.clear();at
+    };
+    let at=draw(&mut settings,Vec::new()).expect("visible RAW half-size control");
+    let button=|pressed|Event::PointerButton{pos:at,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+    draw(&mut settings,vec![Event::PointerMoved(at),button(true)]);
+    draw(&mut settings,vec![button(false)]);
+    assert!(settings.half_size);
+    assert_eq!(picasso_decode::raw::RawDevelopment::from_prefs(&settings.prefs()),Some(settings));
 }

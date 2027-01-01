@@ -1,0 +1,10 @@
+Shortcut preset|إعداد الاختصارات
+Custom shortcuts|اختصارات مخصصة
+Picasso default|بيكاسو الافتراضي
+Resolve-style essentials|أساسيات نمط Resolve
+Beginner-safe|آمن للمبتدئين
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete يترك فجوة؛ Shift+Delete يغلقها.
+Apply preset and replace current shortcuts?|تطبيق الإعداد واستبدال الاختصارات الحالية؟
+Apply preset|تطبيق الإعداد
+Current page|الصفحة الحالية
+Open workspace|فتح مساحة العمل

@@ -20,7 +20,8 @@
 //! Mob ids are made from the file path, so the same file has the same master clip in every
 //! export. The meta-dictionary is left empty: the classes used are all in the AAF baseline,
 //! which readers know. Clips of generated media (titles, bars, solids) and compound clips have
-//! no file and are left out; speed changes, grades and effects stay in Picasso Suite.
+//! no file and are left out; isolated constant video speed, reverse and frame repeat use the
+//! AMWA Edit Protocol operations. Grades, unsupported audio retiming and other effects stay in Picasso Suite.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
@@ -37,7 +38,7 @@ pub struct Written {
     pub bytes: Vec<u8>,
     /// Clips left out: generated media and compound clips, which have no file.
     pub skipped: usize,
-    /// Clips with a speed change, reverse or freeze, written at normal speed.
+    /// Unsupported audio retiming or transitions adjoining a retimed effect (omitted).
     pub retimed: usize,
 }
 
@@ -55,17 +56,23 @@ const ROOT_CLSID: Uuid = id("b3b398a5-1c90-11d4-8053-080036210804");
 
 /// Classes of the AAF baseline (SMPTE labels 06.0e.2b.34.02.06.01.01.0d.01.01.01.01.01.xx.00).
 mod class {
-    use super::{id, Uuid};
+    use super::{Uuid, id};
     pub const META_DICTIONARY: Uuid = id("0d010101-0225-0000-060e-2b3402060101");
     pub const HEADER: Uuid = id("0d010101-0101-2f00-060e-2b3402060101");
     pub const IDENTIFICATION: Uuid = id("0d010101-0101-3000-060e-2b3402060101");
     pub const CONTENT_STORAGE: Uuid = id("0d010101-0101-1800-060e-2b3402060101");
     pub const DICTIONARY: Uuid = id("0d010101-0101-2200-060e-2b3402060101");
     pub const DATA_DEFINITION: Uuid = id("0d010101-0101-1b00-060e-2b3402060101");
+    pub const PARAMETER_DEFINITION: Uuid = id("0d010101-0101-1d00-060e-2b3402060101");
+    pub const CONSTANT_VALUE: Uuid = id("0d010101-0101-3d00-060e-2b3402060101");
     pub const OPERATION_DEFINITION: Uuid = id("0d010101-0101-1c00-060e-2b3402060101");
     pub const COMPOSITION_MOB: Uuid = id("0d010101-0101-3500-060e-2b3402060101");
     pub const MASTER_MOB: Uuid = id("0d010101-0101-3600-060e-2b3402060101");
     pub const SOURCE_MOB: Uuid = id("0d010101-0101-3700-060e-2b3402060101");
+    pub const EVENT_MOB_SLOT: Uuid = id("0d010101-0101-3900-060e-2b3402060101");
+    pub const TAGGED_VALUE: Uuid = id("0d010101-0101-3f00-060e-2b3402060101");
+    pub const COMMENT_MARKER: Uuid = id("0d010101-0101-0800-060e-2b3402060101");
+    pub const DESCRIPTIVE_MARKER: Uuid = id("0d010101-0101-4100-060e-2b3402060101");
     pub const TIMELINE_MOB_SLOT: Uuid = id("0d010101-0101-3b00-060e-2b3402060101");
     pub const SEQUENCE: Uuid = id("0d010101-0101-0f00-060e-2b3402060101");
     pub const FILLER: Uuid = id("0d010101-0101-0900-060e-2b3402060101");
@@ -81,14 +88,22 @@ mod class {
 
 /// Data definitions: what kind of essence a component carries.
 mod data {
-    use super::{id, Uuid};
+    use super::{Uuid, id};
     pub const PICTURE: Uuid = id("01030202-0100-0000-060e-2b3404010101");
     pub const SOUND: Uuid = id("01030202-0200-0000-060e-2b3404010101");
+    pub const DESCRIPTIVE: Uuid = id("01030201-1000-0000-060e-2b3404010101");
     pub const TIMECODE: Uuid = id("01030201-0100-0000-060e-2b3404010101");
 }
 
+// AMWA AS-01 §§12.3–12.4, and AAF Object Specification baseline identifiers.
+const VIDEO_SPEED: Uuid = id("9d2ea890-0968-11d3-8a38-0050040ef7d2");
+const VIDEO_REPEAT: Uuid = id("9d2ea891-0968-11d3-8a38-0050040ef7d2");
+const SPEED_RATIO: Uuid = id("72559a80-24d7-11d3-8a50-0050040ef7d2");
+const RATIONAL: Uuid = id("03010100-0000-0000-060e-2b3401040101");
 const VIDEO_DISSOLVE: Uuid = id("0c3bea40-fc05-11d2-8a29-0050040ef7d2");
 const AUDIO_DISSOLVE: Uuid = id("0c3bea41-fc05-11d2-8a29-0050040ef7d2");
+const STEREO_GAIN: Uuid = id("9d2ea895-0968-11d3-8a38-0050040ef7d2");
+const AMPLITUDE: Uuid = id("e4962321-2267-11d3-8a4c-0050040ef7d2");
 /// The AAF Edit Protocol operational pattern.
 const EDIT_PROTOCOL: Uuid = id("0d011201-0100-0000-060e-2b3404010105");
 /// This program, in the identification list.
@@ -133,6 +148,10 @@ mod pid {
     pub const SLOT_NAME: u16 = 0x4802;
     pub const SEGMENT: u16 = 0x4803;
     pub const PHYSICAL_TRACK_NUMBER: u16 = 0x4804;
+    pub const EVENT_EDIT_RATE: u16 = 0x4901;
+    pub const EVENT_ORIGIN: u16 = 0x4902;
+    pub const EVENT_POSITION: u16 = 0x0601;
+    pub const EVENT_COMMENT: u16 = 0x0602;
     pub const EDIT_RATE: u16 = 0x4b01;
     pub const ORIGIN: u16 = 0x4b02;
     pub const DATA_DEFINITION: u16 = 0x0201;
@@ -170,6 +189,8 @@ mod pid {
 /// Tags of the `referenced properties` table: where weak references point.
 const TAG_DATA_DEFINITIONS: u16 = 0;
 const TAG_OPERATION_DEFINITIONS: u16 = 1;
+const TAG_PARAMETER_DEFINITIONS: u16 = 2;
+const TAG_TYPE_DEFINITIONS: u16 = 3;
 
 // --- The object model being written ---
 
@@ -181,6 +202,11 @@ enum Value {
     Set {
         key_pid: u16,
         items: Vec<(Vec<u8>, Obj)>,
+    },
+    WeakSet {
+        tag: u16,
+        key_pid: u16,
+        keys: Vec<Vec<u8>>,
     },
     Weak {
         tag: u16,
@@ -338,6 +364,7 @@ const SF_STRONG: u16 = 0x22;
 const SF_STRONG_VECTOR: u16 = 0x32;
 const SF_STRONG_SET: u16 = 0x3a;
 const SF_WEAK: u16 = 0x02;
+const SF_WEAK_SET: u16 = 0x1a;
 
 /// The storage name of property `name` (`Mobs-1901`). A collection's elements add `{n}`, and
 /// compound file names hold 31 characters, so a long collection name keeps its first 8 and last
@@ -426,6 +453,21 @@ fn write_obj(cf: &mut File, path: &str, obj: &Obj) -> std::io::Result<()> {
                 write_stream(cf, &join(path, &format!("{name} index")), &index)?;
                 (SF_STRONG_SET, text(&name))
             }
+            Value::WeakSet { tag, key_pid, keys } => {
+                let name = storage_name(p.name, p.pid, true);
+                let mut index = u32::try_from(keys.len())
+                    .map_err(|_| too_long())?
+                    .to_le_bytes()
+                    .to_vec();
+                index.extend(tag.to_le_bytes());
+                index.extend(key_pid.to_le_bytes());
+                index.push(16);
+                for key in keys {
+                    index.extend(key);
+                }
+                write_stream(cf, &join(path, &format!("{name} index")), &index)?;
+                (SF_WEAK_SET, text(&name))
+            }
             Value::Weak { tag, key_pid, key } => {
                 let mut b = tag.to_le_bytes().to_vec();
                 b.extend(key_pid.to_le_bytes());
@@ -454,9 +496,11 @@ fn write_obj(cf: &mut File, path: &str, obj: &Obj) -> std::io::Result<()> {
 /// The root's table of where weak references point: Header > Dictionary > DataDefinitions, and
 /// Header > Dictionary > OperationDefinitions.
 fn referenced_properties() -> Vec<u8> {
-    let paths: [&[u16]; 2] = [
+    let paths: [&[u16]; 4] = [
         &[pid::HEADER, pid::DICTIONARY, pid::DATA_DEFINITIONS],
         &[pid::HEADER, pid::DICTIONARY, pid::OPERATION_DEFINITIONS],
+        &[pid::HEADER, pid::DICTIONARY, 0x2604],
+        &[pid::META_DICTIONARY, 0x0004],
     ];
     let total: usize = paths.iter().map(|p| p.len() + 1).sum();
     let mut out = vec![0x4c];
@@ -493,6 +537,11 @@ fn dictionary() -> Obj {
         (data::PICTURE, "Picture", "Picture data"),
         (data::SOUND, "Sound", "Sound data"),
         (data::TIMECODE, "Timecode", "Timecode data"),
+        (
+            data::DESCRIPTIVE,
+            "DescriptiveMetadata",
+            "Descriptive metadata",
+        ),
     ];
     let data_defs = defs
         .iter()
@@ -502,7 +551,7 @@ fn dictionary() -> Obj {
         (VIDEO_DISSOLVE, "Video Dissolve", data::PICTURE),
         (AUDIO_DISSOLVE, "Mono Audio Dissolve", data::SOUND),
     ];
-    let op_defs = ops
+    let mut op_defs: Vec<_> = ops
         .iter()
         .map(|(u, n, kind)| {
             let obj = definition(class::OPERATION_DEFINITION, *u, n, n)
@@ -517,7 +566,106 @@ fn dictionary() -> Obj {
             (auid(*u), obj)
         })
         .collect();
+    for (operation, name) in [
+        (VIDEO_SPEED, "VideoSpeedControl"),
+        (VIDEO_REPEAT, "VideoRepeat"),
+    ] {
+        let mut obj = definition(class::OPERATION_DEFINITION, operation, name, name)
+            .with(
+                pid::OP_DATA_DEFINITION,
+                "DataDefinition",
+                data_def(data::PICTURE),
+            )
+            .data(pid::IS_TIME_WARP, "IsTimeWarp", vec![1])
+            .data(
+                pid::NUMBER_INPUTS,
+                "NumberInputs",
+                1i32.to_le_bytes().to_vec(),
+            )
+            .data(pid::BYPASS, "Bypass", 1u32.to_le_bytes().to_vec());
+        if operation == VIDEO_SPEED {
+            obj = obj.with(
+                0x1e09,
+                "ParametersDefined",
+                Value::WeakSet {
+                    tag: TAG_PARAMETER_DEFINITIONS,
+                    key_pid: pid::IDENTIFICATION,
+                    keys: vec![auid(SPEED_RATIO)],
+                },
+            );
+        }
+        op_defs.push((auid(operation), obj));
+    }
+    let gain = definition(
+        class::OPERATION_DEFINITION,
+        STEREO_GAIN,
+        "StereoAudioGain",
+        "Stereo Audio Gain",
+    )
+    .with(
+        pid::OP_DATA_DEFINITION,
+        "DataDefinition",
+        data_def(data::SOUND),
+    )
+    .data(pid::IS_TIME_WARP, "IsTimeWarp", vec![0])
+    .data(
+        pid::NUMBER_INPUTS,
+        "NumberInputs",
+        1i32.to_le_bytes().to_vec(),
+    )
+    .data(pid::BYPASS, "Bypass", 1u32.to_le_bytes().to_vec())
+    .with(
+        0x1e09,
+        "ParametersDefined",
+        Value::WeakSet {
+            tag: TAG_PARAMETER_DEFINITIONS,
+            key_pid: pid::IDENTIFICATION,
+            keys: vec![auid(AMPLITUDE)],
+        },
+    );
+    op_defs.push((auid(STEREO_GAIN), gain));
+    let amplitude_parameter = definition(
+        class::PARAMETER_DEFINITION,
+        AMPLITUDE,
+        "Amplitude",
+        "Linear audio amplitude",
+    )
+    .with(
+        0x1f01,
+        "Type",
+        Value::Weak {
+            tag: TAG_TYPE_DEFINITIONS,
+            key_pid: 0x0005,
+            key: auid(RATIONAL),
+        },
+    );
+    let speed_parameter = definition(
+        class::PARAMETER_DEFINITION,
+        SPEED_RATIO,
+        "SpeedRatio",
+        "Speed Ratio",
+    )
+    .with(
+        0x1f01,
+        "Type",
+        Value::Weak {
+            tag: TAG_TYPE_DEFINITIONS,
+            key_pid: 0x0005,
+            key: auid(RATIONAL),
+        },
+    );
     Obj::new(class::DICTIONARY)
+        .with(
+            0x2604,
+            "ParameterDefinitions",
+            Value::Set {
+                key_pid: pid::IDENTIFICATION,
+                items: vec![
+                    (auid(SPEED_RATIO), speed_parameter),
+                    (auid(AMPLITUDE), amplitude_parameter),
+                ],
+            },
+        )
         .with(
             pid::OPERATION_DEFINITIONS,
             "OperationDefinitions",
@@ -562,6 +710,68 @@ fn slot(id: u32, name: &str, rate: (u32, u32), track: Option<u32>, segment: Obj)
     obj.with(pid::SEGMENT, "Segment", Value::Strong(Box::new(segment)))
 }
 
+/// A baseline AAF event slot carrying the timeline's markers, with explicit event positions.
+/// Marker colours have no standard Event/CommentMarker field; the receiving editor chooses one.
+/// AAF has no portable baseline marker-display colour property. Store Picasso's palette index
+/// in a standard Component.UserComments TaggedValue; other editors may ignore the named tag.
+const MARKER_COLOR_TAG: &str = "PicassoSuite.MarkerColorIndex";
+const INT32_TYPE: Uuid = id("01010700-0000-0000-060e-2b3401040101");
+fn marker_color_tag(color: u8) -> Obj {
+    let mut value = vec![0x4c];
+    value.extend(auid(INT32_TYPE));
+    value.extend(i32::from(color % picasso_core::project::MARKER_COLORS).to_le_bytes());
+    Obj::new(class::TAGGED_VALUE)
+        .data(0x5001, "Name", text(MARKER_COLOR_TAG))
+        .data(0x5003, "Value", value)
+}
+
+fn marker_slot(id: u32, rate: (u32, u32), source_markers: &[picasso_core::Marker]) -> Option<Obj> {
+    let mut markers = source_markers.iter().collect::<Vec<_>>();
+    markers.sort_by_key(|m| m.frame);
+    let events = markers
+        .into_iter()
+        .map(|m| {
+            Obj::new(class::COMMENT_MARKER)
+                .with(
+                    pid::DATA_DEFINITION,
+                    "DataDefinition",
+                    data_def(data::DESCRIPTIVE),
+                )
+                .data(pid::LENGTH, "Length", i64_of(0))
+                .data(pid::EVENT_POSITION, "Position", i64_of(m.frame))
+                .data(pid::EVENT_COMMENT, "Comment", text(&m.name))
+                .with(
+                    0x0204,
+                    "UserComments",
+                    Value::Vector(vec![marker_color_tag(m.color)]),
+                )
+        })
+        .collect::<Vec<_>>();
+    if events.is_empty() {
+        return None;
+    }
+    let sequence = Obj::new(class::SEQUENCE)
+        .with(
+            pid::DATA_DEFINITION,
+            "DataDefinition",
+            data_def(data::DESCRIPTIVE),
+        )
+        .data(
+            pid::LENGTH,
+            "Length",
+            i64_of(source_markers.iter().map(|m| m.frame).max().unwrap_or(0)),
+        )
+        .with(pid::COMPONENTS, "Components", Value::Vector(events));
+    Some(
+        Obj::new(class::EVENT_MOB_SLOT)
+            .data(pid::SLOT_ID, "SlotID", id.to_le_bytes().to_vec())
+            .data(pid::SLOT_NAME, "SlotName", text("Markers"))
+            .data(pid::EVENT_EDIT_RATE, "EditRate", rational(rate.0, rate.1))
+            .data(pid::EVENT_ORIGIN, "EventSlotOrigin", i64_of(0))
+            .with(pid::SEGMENT, "Segment", Value::Strong(Box::new(sequence))),
+    )
+}
+
 fn source_clip(kind: Uuid, length: u64, start: u64, source: &[u8], source_slot: u32) -> Obj {
     Obj::new(class::SOURCE_CLIP)
         .with(pid::DATA_DEFINITION, "DataDefinition", data_def(kind))
@@ -575,6 +785,108 @@ fn source_clip(kind: Uuid, length: u64, start: u64, source: &[u8], source_slot: 
         )
 }
 
+/// A constant AAF speed ratio is output/input duration (and negative for reverse). Freeze is
+/// VideoRepeat with precisely one input picture; it has no zero-speed parameter.
+fn retime_video(length: u64, input: Obj, speed: f32, reverse: bool, freeze: bool) -> Obj {
+    let operation = if freeze { VIDEO_REPEAT } else { VIDEO_SPEED };
+    let mut group = Obj::new(class::OPERATION_GROUP)
+        .with(
+            pid::DATA_DEFINITION,
+            "DataDefinition",
+            data_def(data::PICTURE),
+        )
+        .data(pid::LENGTH, "Length", i64_of(length))
+        .with(
+            pid::OPERATION,
+            "Operation",
+            Value::Weak {
+                tag: TAG_OPERATION_DEFINITIONS,
+                key_pid: pid::IDENTIFICATION,
+                key: auid(operation),
+            },
+        )
+        .with(0x0b02, "InputSegments", Value::Vector(vec![input]));
+    if !freeze {
+        // A valid project speed is between .05 and 20, so its exact binary f32 rational fits
+        // in two signed 32-bit integers. Avoid drifting source handles on long edits.
+        let bits = speed
+            .clamp(picasso_core::MIN_SPEED, picasso_core::MAX_SPEED)
+            .to_bits();
+        let exponent = ((bits >> 23) & 0xff) as i32 - 127;
+        let mut numerator = 1i32 << (23 - exponent);
+        let mut denominator = ((bits & 0x7f_ffff) | 0x80_0000) as i32;
+        let mut a = numerator;
+        let mut b = denominator;
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        numerator /= a.max(1);
+        denominator /= a.max(1);
+        if reverse {
+            numerator = -numerator;
+        }
+        let mut value = vec![0x4c];
+        value.extend(auid(RATIONAL));
+        value.extend(numerator.to_le_bytes());
+        value.extend(denominator.to_le_bytes());
+        let parameter = Obj::new(class::CONSTANT_VALUE)
+            .data(0x4c01, "Definition", auid(SPEED_RATIO))
+            .data(0x4d01, "Value", value);
+        group = group.with(
+            0x0b03,
+            "Parameters",
+            Value::Set {
+                key_pid: pid::IDENTIFICATION,
+                items: vec![(auid(SPEED_RATIO), parameter)],
+            },
+        );
+    }
+    group
+}
+
+/// Standard AAF stereo gain, matching the stereo PCM descriptor authored here.
+/// Amplitude is a linear multiplier, not a decibel value.
+fn audio_gain(length: u64, input: Obj, gain_db: f32) -> Obj {
+    let amplitude = if gain_db <= picasso_core::MIN_GAIN_DB {
+        0.0
+    } else {
+        10f64.powf(f64::from(gain_db) / 20.0)
+    };
+    let denominator = 100_000_000i32;
+    let numerator = (amplitude * f64::from(denominator)).round() as i32;
+    let mut value = vec![0x4c];
+    value.extend(auid(RATIONAL));
+    value.extend(numerator.to_le_bytes());
+    value.extend(denominator.to_le_bytes());
+    let parameter = Obj::new(class::CONSTANT_VALUE)
+        .data(0x4c01, "Definition", auid(AMPLITUDE))
+        .data(0x4d01, "Value", value);
+    Obj::new(class::OPERATION_GROUP)
+        .with(
+            pid::DATA_DEFINITION,
+            "DataDefinition",
+            data_def(data::SOUND),
+        )
+        .data(pid::LENGTH, "Length", i64_of(length))
+        .with(
+            pid::OPERATION,
+            "Operation",
+            Value::Weak {
+                tag: TAG_OPERATION_DEFINITIONS,
+                key_pid: pid::IDENTIFICATION,
+                key: auid(STEREO_GAIN),
+            },
+        )
+        .with(0x0b02, "InputSegments", Value::Vector(vec![input]))
+        .with(
+            0x0b03,
+            "Parameters",
+            Value::Set {
+                key_pid: pid::IDENTIFICATION,
+                items: vec![(auid(AMPLITUDE), parameter)],
+            },
+        )
+}
 fn filler(kind: Uuid, length: u64) -> Obj {
     Obj::new(class::FILLER)
         .with(pid::DATA_DEFINITION, "DataDefinition", data_def(kind))
@@ -635,11 +947,7 @@ impl FileUse {
     }
 
     fn sound_slot(&self) -> u32 {
-        if self.picture {
-            2
-        } else {
-            1
-        }
+        if self.picture { 2 } else { 1 }
     }
 
     fn master_id(&self) -> Vec<u8> {
@@ -785,12 +1093,230 @@ fn media_mobs(project: &Project, f: &FileUse, now: Stamp) -> [Obj; 2] {
     [master, file]
 }
 
+/// A referenced composition is a true lower-level mob. Each parent SourceClip names exactly
+/// one picture or sound slot. Normal-speed top-level multilayer placements are projected to
+/// aligned record tracks referencing each distinct lower-level source slot (not flattened or
+/// represented by an ambiguous single SourceClip).
+#[derive(Clone)]
+struct NestedUse {
+    timeline: u64,
+    slots: Vec<(TrackKind, picasso_core::TrackId)>,
+    length: u64,
+    id: Vec<u8>,
+}
+fn plain_expansion(clip: &Clip) -> bool {
+    clip.opacity == 1.0
+        && clip.transform == picasso_core::Transform::default()
+        && clip.blend == picasso_core::BlendMode::Normal
+        && clip.grade == picasso_core::ColorGrade::default()
+        && clip.nodes.is_empty()
+        && clip.effects.is_empty()
+        && clip.ofx_effects.is_empty()
+        && clip.keyframes.is_empty()
+        && clip.audio == picasso_core::ClipAudio::default()
+        && clip.voice_dip.is_none()
+        && clip.stabilization == picasso_core::StabilizationSettings::default()
+}
+impl NestedUse {
+    fn expanded(&self) -> bool {
+        self.slots.len() > 1
+    }
+    fn count(&self, kind: TrackKind) -> usize {
+        self.slots.iter().filter(|(k, _)| *k == kind).count()
+    }
+    fn slot(&self, kind: TrackKind, ordinal: usize) -> Option<u32> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, (k, _))| *k == kind)
+            .nth(ordinal)
+            .map(|(i, _)| i as u32 + 1)
+    }
+    fn valid_expanded(&self, clip: &Clip, track: &picasso_core::Track) -> bool {
+        !track.muted
+            && (track.kind != TrackKind::Video || track.picture)
+            && clip.enabled
+            && plain_expansion(clip)
+            && track.gain_db == 0.0
+            && track.pan == 0.0
+            && track.fx.is_plain()
+            && !track.solo
+            && track.audio_output.is_none()
+            && clip.speed == 1.0
+            && !clip.reverse
+            && !clip.freeze
+            && clip.transition.is_none()
+            && (self.count(TrackKind::Audio) == 0 || clip.sound)
+            && clip
+                .source_in
+                .checked_add(clip.source_span())
+                .is_some_and(|end| end <= self.length)
+    }
+}
+
+fn nested_uses(project: &Project) -> BTreeMap<MediaId, NestedUse> {
+    fn simple(clip: &Clip) -> bool {
+        clip.speed == 1.0 && !clip.reverse && !clip.freeze
+    }
+    fn visit(
+        project: &Project,
+        clip: &Clip,
+        track_kind: TrackKind,
+        active: &mut Vec<u64>,
+        depth: usize,
+        uses: &mut BTreeMap<MediaId, NestedUse>,
+    ) -> bool {
+        let Some(media) = project.media(clip.media) else {
+            return false;
+        };
+        let MediaSource::Compound { timeline, .. } = media.source else {
+            return matches!(
+                media.source,
+                MediaSource::Video { .. } | MediaSource::Image { .. } | MediaSource::Audio { .. }
+            );
+        };
+        if track_kind != media.source.track_kind()
+            || (track_kind == TrackKind::Audio && !simple(clip))
+            || !clip.speed.is_finite()
+            || !(picasso_core::MIN_SPEED..=picasso_core::MAX_SPEED).contains(&clip.speed)
+            || depth >= picasso_core::otio::MAX_NESTING
+            || active.contains(&timeline)
+        {
+            return false;
+        }
+        if let Some(n) = uses.get(&clip.media) {
+            return !n.expanded()
+                || (depth == 0
+                    && simple(clip)
+                    && (n.count(TrackKind::Audio) == 0 || clip.sound)
+                    && clip.enabled
+                    && clip.transition.is_none());
+        }
+        let Some(nested) = project
+            .timelines
+            .iter()
+            .find(|t| t.id == timeline && t.compound)
+        else {
+            return false;
+        };
+        let nonempty: Vec<_> = [TrackKind::Video, TrackKind::Audio]
+            .into_iter()
+            .flat_map(|kind| {
+                nested
+                    .tracks
+                    .iter()
+                    .filter(move |t| t.kind == kind && !t.clips.is_empty())
+            })
+            .collect();
+        if nonempty.is_empty() || !nonempty.iter().any(|t| t.kind == track_kind) {
+            return false;
+        }
+        let expanded = nonempty.len() > 1;
+        let has_audio = nonempty.iter().any(|t| t.kind == TrackKind::Audio);
+        // Editable plain cuts only. A parent multilayer clip is expanded into a distinct
+        // parallel source reference per lane; no transition or retime is approximated.
+        // Video leaves must be picture-only (explicit audio lanes carry their sound).
+        if expanded
+            && (nonempty.len() > 32
+                || depth != 0
+                || !simple(clip)
+                || (has_audio && !clip.sound)
+                || !clip.enabled
+                || clip.transition.is_some()
+                || nonempty
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Video)
+                    .flat_map(|t| &t.clips)
+                    .any(|c| {
+                        c.sound
+                            && !matches!(
+                                project.media(c.media).map(|m| &m.source),
+                                Some(MediaSource::Image { .. })
+                            )
+                    }))
+        {
+            return false;
+        }
+        if nonempty.iter().any(|t| {
+            t.muted
+                || (t.kind == TrackKind::Video && !t.picture)
+                || (expanded
+                    && (t.solo
+                        || t.gain_db != 0.0
+                        || t.pan != 0.0
+                        || !t.fx.is_plain()
+                        || t.audio_output.is_some()))
+        }) {
+            return false;
+        }
+        let actual = nonempty
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(Clip::end)
+            .max()
+            .unwrap_or(0);
+        let length = media.length.unwrap_or(actual);
+        if length == 0
+            || clip
+                .source_in
+                .checked_add(clip.source_span())
+                .is_none_or(|end| end > length)
+            || nonempty.iter().any(|t| {
+                t.clips.iter().any(|c| {
+                    c.end() > length
+                        || !c.enabled
+                        || (expanded
+                            && (!simple(c) || c.transition.is_some() || !plain_expansion(c)))
+                })
+            })
+        {
+            return false;
+        }
+        active.push(timeline);
+        let mut branch = uses.clone();
+        let ok = nonempty.iter().all(|t| {
+            t.clips
+                .iter()
+                .all(|c| visit(project, c, t.kind, active, depth + 1, &mut branch))
+        });
+        active.pop();
+        if !ok {
+            return false;
+        }
+        let id = mob_id(derived_id(&[
+            b"nested composition",
+            project.name.as_bytes(),
+            &timeline.to_le_bytes(),
+        ]));
+        branch.insert(
+            clip.media,
+            NestedUse {
+                timeline,
+                slots: nonempty.iter().map(|t| (t.kind, t.id)).collect(),
+                length,
+                id,
+            },
+        );
+        *uses = branch;
+        true
+    }
+    let mut uses = BTreeMap::new();
+    for track in &project.tracks {
+        for clip in &track.clips {
+            visit(project, clip, track.kind, &mut Vec::new(), 0, &mut uses);
+        }
+    }
+    uses
+}
+
 /// A piece of a composition track before it is written.
 enum Piece {
     Clip {
         media: MediaId,
         start: u64,
         length: u64,
+        retime: Option<(f32, bool, bool, u64)>,
+        gain: Option<f32>,
     },
     Gap(u64),
     Dissolve(u64),
@@ -798,9 +1324,14 @@ enum Piece {
 
 /// The pieces of a track: clips of files, gaps (and clips without a file), and dissolves
 /// centred on cuts where both clips have the media frames the dissolve needs.
+#[allow(clippy::too_many_arguments)] // Explicit lane visibility and source maps share one bounded projection.
 fn pieces(
     track: &picasso_core::Track,
     files: &BTreeMap<MediaId, FileUse>,
+    nested: &BTreeMap<MediaId, NestedUse>,
+    allow_expanded: bool,
+    inactive: bool,
+    ordinal: usize,
     skipped: &mut usize,
     retimed: &mut usize,
 ) -> Vec<Piece> {
@@ -810,16 +1341,73 @@ fn pieces(
     let mut cursor = 0;
     let mut last: Option<&Clip> = None;
     for clip in clips {
-        if !files.contains_key(&clip.media) {
+        let compound = nested.get(&clip.media);
+        if inactive || !clip.enabled || (track.kind == TrackKind::Audio && !clip.sound) {
             *skipped += 1;
+            if clip.start > cursor {
+                out.push(Piece::Gap(clip.start - cursor));
+            }
+            out.push(Piece::Gap(clip.duration));
+            cursor = cursor.max(clip.end());
+            last = None;
+            continue;
+        }
+        let gain = if track.kind == TrackKind::Audio && clip.audio.gain_db != 0.0 {
+            if !clip.audio.gain_db.is_finite()
+                || !(picasso_core::MIN_GAIN_DB..=picasso_core::MAX_GAIN_DB)
+                    .contains(&clip.audio.gain_db)
+            {
+                *skipped += 1;
+                if clip.start > cursor {
+                    out.push(Piece::Gap(clip.start - cursor));
+                }
+                out.push(Piece::Gap(clip.duration));
+                cursor = cursor.max(clip.end());
+                last = None;
+                continue;
+            }
+            Some(clip.audio.gain_db)
+        } else {
+            None
+        };
+
+        if !files.contains_key(&clip.media) && compound.is_none()
+            || compound.is_some_and(|n| {
+                n.slot(track.kind, ordinal).is_none()
+                    || (n.expanded() && (!allow_expanded || !n.valid_expanded(clip, track)))
+                    || (track.kind == TrackKind::Audio
+                        && (clip.speed != 1.0 || clip.reverse || clip.freeze))
+            })
+        {
+            *skipped += 1;
+            if track.kind == TrackKind::Audio && (clip.speed != 1.0 || clip.reverse || clip.freeze)
+            {
+                *retimed += 1;
+            }
+            if clip.start > cursor {
+                out.push(Piece::Gap(clip.start - cursor));
+            }
+            out.push(Piece::Gap(clip.duration));
+            cursor = cursor.max(clip.end());
+            last = None;
             continue;
         }
         if clip.start > cursor {
             out.push(Piece::Gap(clip.start - cursor));
         }
-        if (clip.speed - 1.0).abs() > 1e-4 || clip.reverse || clip.freeze {
+        let changed = (clip.speed - 1.0).abs() > 1e-4 || clip.reverse || clip.freeze;
+        if changed && track.kind == TrackKind::Audio {
             *retimed += 1;
+            out.push(Piece::Gap(clip.duration));
+            cursor = clip.end();
+            last = None;
+            continue;
         }
+        let retime = if changed {
+            Some((clip.speed, clip.reverse, clip.freeze, clip.source_span()))
+        } else {
+            None
+        };
         let mut start = clip.source_in;
         let mut length = clip.duration;
         // A dissolve takes half its frames from before the cut and half from after it: the
@@ -833,24 +1421,42 @@ fn pieces(
                 length: prev_len,
                 start: prev_start,
                 media,
+                retime: prior_retime,
+                ..
             }),
         ) = (dissolve, out.last_mut())
         {
             let (before, after) = (frames / 2, frames - frames / 2);
             let prev_room = files
                 .get(media)
-                .is_some_and(|f| *prev_start + *prev_len + after <= f.length);
-            if before <= start && prev_room && after <= length {
+                .map(|f| f.length)
+                .or_else(|| nested.get(media).map(|n| n.length))
+                .is_some_and(|length| *prev_start + *prev_len + after <= length);
+            if clip.transition.is_some_and(|t| {
+                t.kind != picasso_core::TransitionKind::CrossDissolve || !t.settings.is_default()
+            }) {
+                *skipped += 1;
+            } else if retime.is_some()
+                || prior_retime.is_some()
+                || compound.is_some_and(NestedUse::expanded)
+                || nested.get(media).is_some_and(NestedUse::expanded)
+            {
+                *retimed += 1;
+            } else if before <= start && prev_room && after <= length {
                 *prev_len += after;
                 start -= before;
                 length += before;
                 out.push(Piece::Dissolve(frames));
+            } else {
+                *skipped += 1;
             }
         }
         out.push(Piece::Clip {
             media: clip.media,
             start,
             length,
+            retime,
+            gain,
         });
         cursor = cursor.max(clip.end());
         last = Some(clip);
@@ -860,8 +1466,16 @@ fn pieces(
 
 /// The files the timeline's clips use, with what of them is used.
 fn files_used(project: &Project) -> BTreeMap<MediaId, FileUse> {
+    let nested = nested_uses(project);
+    let nested_ids: std::collections::HashSet<_> = nested.values().map(|n| n.timeline).collect();
     let mut files: BTreeMap<MediaId, FileUse> = BTreeMap::new();
-    for track in &project.tracks {
+    for track in project.tracks.iter().chain(
+        project
+            .timelines
+            .iter()
+            .filter(|t| nested_ids.contains(&t.id))
+            .flat_map(|t| &t.tracks),
+    ) {
         for clip in &track.clips {
             let Some(media) = project.media(clip.media) else {
                 continue;
@@ -872,6 +1486,9 @@ fn files_used(project: &Project) -> BTreeMap<MediaId, FileUse> {
                 | MediaSource::Image { path } => path,
                 _ => continue,
             };
+            if path.trim().is_empty() || path.chars().any(char::is_control) {
+                continue;
+            }
             let audio_file = matches!(media.source, MediaSource::Audio { .. });
             let reach = clip.source_in + clip.source_span() + clip.duration;
             let f = files.entry(clip.media).or_insert_with(|| FileUse {
@@ -891,7 +1508,123 @@ fn files_used(project: &Project) -> BTreeMap<MediaId, FileUse> {
             }
         }
     }
+    let mut by_path: BTreeMap<String, FileUse> = BTreeMap::new();
+    for f in files.values() {
+        let merged = by_path.entry(f.path.clone()).or_insert_with(|| FileUse {
+            path: f.path.clone(),
+            name: f.name.clone(),
+            picture: false,
+            sound: false,
+            length: 0,
+        });
+        merged.picture |= f.picture;
+        merged.sound |= f.sound;
+        merged.length = merged.length.max(f.length);
+    }
+    for f in files.values_mut() {
+        if let Some(merged) = by_path.get(&f.path) {
+            f.picture = merged.picture;
+            f.sound = merged.sound;
+            f.length = merged.length;
+            f.name = merged.name.clone();
+        }
+    }
     files
+}
+
+/// Build the source slot sequence for both top-level and nested compositions.
+#[allow(clippy::too_many_arguments)] // Keep the lane state and omission counters explicit.
+fn track_sequence(
+    track: &picasso_core::Track,
+    files: &BTreeMap<MediaId, FileUse>,
+    nested: &BTreeMap<MediaId, NestedUse>,
+    minimum_length: u64,
+    inactive: bool,
+    ordinal: usize,
+    skipped: &mut usize,
+    retimed: &mut usize,
+) -> Obj {
+    let data_kind = if track.kind == TrackKind::Video {
+        data::PICTURE
+    } else {
+        data::SOUND
+    };
+    let mut length = 0u64;
+    let mut components = Vec::new();
+    for piece in pieces(
+        track,
+        files,
+        nested,
+        minimum_length == 0,
+        inactive,
+        ordinal,
+        skipped,
+        retimed,
+    ) {
+        match piece {
+            Piece::Gap(n) => {
+                length += n;
+                components.push(filler(data_kind, n));
+            }
+            Piece::Dissolve(n) => {
+                length = length.saturating_sub(n);
+                components.push(transition(data_kind, n));
+            }
+            Piece::Clip {
+                media,
+                start,
+                length: n,
+                retime,
+                gain,
+            } => {
+                let (id, source_slot) = if let Some(f) = files.get(&media) {
+                    (
+                        f.master_id(),
+                        if track.kind == TrackKind::Video {
+                            f.picture_slot()
+                        } else {
+                            f.sound_slot()
+                        },
+                    )
+                } else if let Some(comp) = nested.get(&media) {
+                    let Some(slot) = comp.slot(track.kind, ordinal) else {
+                        continue;
+                    };
+                    (comp.id.clone(), slot)
+                } else {
+                    continue;
+                };
+                length += n;
+                let source = source_clip(
+                    data_kind,
+                    retime.map_or(n, |r| r.3),
+                    start,
+                    &id,
+                    source_slot,
+                );
+                components.push(match retime {
+                    Some((speed, reverse, freeze, _)) => {
+                        retime_video(n, source, speed, reverse, freeze)
+                    }
+                    None => {
+                        if let Some(db) = gain {
+                            audio_gain(n, source, db)
+                        } else {
+                            source
+                        }
+                    }
+                });
+            }
+        }
+    }
+    if minimum_length > length {
+        components.push(filler(data_kind, minimum_length - length));
+        length = minimum_length;
+    }
+    Obj::new(class::SEQUENCE)
+        .with(pid::DATA_DEFINITION, "DataDefinition", data_def(data_kind))
+        .data(pid::LENGTH, "Length", i64_of(length))
+        .with(pid::COMPONENTS, "Components", Value::Vector(components))
 }
 
 /// The meta-dictionary: empty sets of class and type definitions. Every class written is in
@@ -911,6 +1644,7 @@ fn meta_dictionary() -> Obj {
 pub fn to_aaf_at(project: &Project, now: Stamp) -> std::io::Result<Written> {
     let rate = (project.fps.num, project.fps.den);
     let files = files_used(project);
+    let nested = nested_uses(project);
     let (mut skipped, mut retimed) = (0, 0);
     let mut slots = Vec::new();
     // The timecode slot: the timeline starts at 01:00:00:00.
@@ -934,58 +1668,75 @@ pub fn to_aaf_at(project: &Project, now: Stamp) -> std::io::Result<Written> {
     let mut next_slot = 2;
     for kind in [TrackKind::Video, TrackKind::Audio] {
         let mut number = 0;
-        for track in project.tracks.iter().filter(|t| t.kind == kind) {
-            number += 1;
-            let data_kind = if kind == TrackKind::Video {
-                data::PICTURE
-            } else {
-                data::SOUND
-            };
-            let mut length: u64 = 0;
-            let mut components = Vec::new();
-            for piece in pieces(track, &files, &mut skipped, &mut retimed) {
-                match piece {
-                    Piece::Gap(n) => {
-                        length += n;
-                        components.push(filler(data_kind, n));
+        // Picture layers belonging to one parent are adjacent and precede the next parent lane.
+        // Extra sound lanes of picture parents follow the native explicit sound lanes.
+        for track in project.tracks.iter().filter(|t| t.kind == kind).chain(
+            project
+                .tracks
+                .iter()
+                .filter(|t| kind == TrackKind::Audio && t.kind == TrackKind::Video),
+        ) {
+            let cross = track.kind != kind;
+            let maximum = track
+                .clips
+                .iter()
+                .filter_map(|c| {
+                    nested
+                        .get(&c.media)
+                        .filter(|n| n.expanded() && n.valid_expanded(c, track))
+                        .map(|n| n.count(kind))
+                })
+                .max()
+                .unwrap_or(0);
+            let count = if cross { maximum } else { maximum.max(1) };
+            for ordinal in 0..count {
+                let mut derived;
+                let lane = if !cross && ordinal == 0 {
+                    track
+                } else {
+                    derived = track.clone();
+                    derived.kind = kind;
+                    derived.clips.retain(|c| {
+                        nested.get(&c.media).is_some_and(|n| {
+                            n.expanded()
+                                && n.valid_expanded(c, track)
+                                && n.slot(kind, ordinal).is_some()
+                        })
+                    });
+                    if derived.clips.is_empty() {
+                        continue;
                     }
-                    Piece::Dissolve(n) => {
-                        length = length.saturating_sub(n);
-                        components.push(transition(data_kind, n));
-                    }
-                    Piece::Clip {
-                        media,
-                        start,
-                        length: n,
-                    } => {
-                        let Some(f) = files.get(&media) else { continue };
-                        let source_slot = if kind == TrackKind::Video {
-                            f.picture_slot()
-                        } else {
-                            f.sound_slot()
-                        };
-                        length += n;
-                        components.push(source_clip(
-                            data_kind,
-                            n,
-                            start,
-                            &f.master_id(),
-                            source_slot,
-                        ));
-                    }
+                    &derived
+                };
+                if next_slot > 257 {
+                    return Err(std::io::Error::other(
+                        "AAF expanded tracks exceed the editor's 256-lane limit",
+                    ));
                 }
+                number += 1;
+                let sequence = track_sequence(
+                    lane,
+                    &files,
+                    &nested,
+                    0,
+                    lane.muted
+                        || (kind == TrackKind::Video && !lane.picture)
+                        || (kind == TrackKind::Audio && project.any_soloed() && !lane.solo),
+                    ordinal,
+                    &mut skipped,
+                    &mut retimed,
+                );
+                let name = format!(
+                    "{}{number}",
+                    if kind == TrackKind::Video { 'V' } else { 'A' }
+                );
+                slots.push(slot(next_slot, &name, rate, Some(number), sequence));
+                next_slot += 1;
             }
-            let sequence = Obj::new(class::SEQUENCE)
-                .with(pid::DATA_DEFINITION, "DataDefinition", data_def(data_kind))
-                .data(pid::LENGTH, "Length", i64_of(length))
-                .with(pid::COMPONENTS, "Components", Value::Vector(components));
-            let name = format!(
-                "{}{number}",
-                if kind == TrackKind::Video { 'V' } else { 'A' }
-            );
-            slots.push(slot(next_slot, &name, rate, Some(number), sequence));
-            next_slot += 1;
         }
+    }
+    if let Some(markers) = marker_slot(next_slot, rate, &project.markers) {
+        slots.push(markers);
     }
     let stamp = format!("{now:?}");
     let comp_id = mob_id(derived_id(&[
@@ -1004,7 +1755,63 @@ pub fn to_aaf_at(project: &Project, now: Stamp) -> std::io::Result<Written> {
         now,
     );
     mobs.push((comp_id, composition));
+    let mut seen_nested = std::collections::HashSet::new();
+    for n in nested.values() {
+        if !seen_nested.insert(n.timeline) {
+            continue;
+        }
+        let Some(t) = project.timelines.iter().find(|t| t.id == n.timeline) else {
+            continue;
+        };
+        let mut slots = Vec::new();
+        let mut numbers = [0u32; 2];
+        for (index, (kind, track_id)) in n.slots.iter().enumerate() {
+            let Some(track) = t.tracks.iter().find(|t| t.id == *track_id) else {
+                continue;
+            };
+            let sequence = track_sequence(
+                track,
+                &files,
+                &nested,
+                n.length,
+                track.muted
+                    || (*kind == TrackKind::Video && !track.picture)
+                    || (*kind == TrackKind::Audio
+                        && t.tracks.iter().any(|t| t.solo)
+                        && !track.solo),
+                0,
+                &mut skipped,
+                &mut retimed,
+            );
+            let number = &mut numbers[usize::from(*kind == TrackKind::Audio)];
+            *number += 1;
+            slots.push(slot(
+                index as u32 + 1,
+                &format!(
+                    "{}{}",
+                    if *kind == TrackKind::Video { 'V' } else { 'A' },
+                    number
+                ),
+                rate,
+                Some(*number),
+                sequence,
+            ));
+        }
+        if let Some(markers) = marker_slot(slots.len() as u32 + 1, rate, &t.markers) {
+            slots.push(markers);
+        }
+        let obj = mob(class::COMPOSITION_MOB, &n.id, &t.name, slots, now).data(
+            0x4408,
+            "UsageCode",
+            auid(id("0d010102-0101-0800-060e-2b3404010101")),
+        );
+        mobs.push((n.id.clone(), obj));
+    }
+    let mut seen_files = std::collections::HashSet::new();
     for f in files.values() {
+        if !seen_files.insert(&f.path) {
+            continue;
+        }
         let [master, file] = media_mobs(project, f, now);
         mobs.push((f.master_id(), master));
         mobs.push((f.file_id(), file));
@@ -1083,6 +1890,96 @@ pub fn to_aaf_at(project: &Project, now: Stamp) -> std::io::Result<Written> {
         skipped,
         retimed,
     })
+}
+
+/// Files whose picture clips may have embedded audio, in the active timeline and its reachable
+/// compound timelines only. The caller probes the actual local file to distinguish audio from
+/// silent video; a file name or container extension is never evidence of a sound stream.
+pub fn embedded_audio_candidates(project: &Project) -> Vec<MediaId> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut seen = std::collections::HashSet::new();
+    fn walk(
+        p: &Project,
+        tracks: &[picasso_core::Track],
+        ids: &mut std::collections::BTreeSet<MediaId>,
+        seen: &mut std::collections::HashSet<u64>,
+    ) {
+        for c in tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video && !t.muted)
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.enabled && c.sound && !c.freeze)
+        {
+            match p.media(c.media).map(|m| &m.source) {
+                Some(MediaSource::Video { .. }) => {
+                    ids.insert(c.media);
+                }
+                Some(MediaSource::Compound { timeline, .. }) if seen.insert(*timeline) => {
+                    if let Some(t) = p.timelines.iter().find(|t| t.id == *timeline) {
+                        walk(p, &t.tracks, ids, seen)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(project, &project.tracks, &mut ids, &mut seen);
+    ids.into_iter().collect()
+}
+/// Author discrete sound references for video media that the caller has independently verified
+/// contain audio. A verified silent source is picture-only. The supplied native project is never
+/// edited, and unknown/offline sources do not gain fabricated audio references.
+pub fn to_aaf_with_embedded_audio(
+    project: &Project,
+    audible: &std::collections::HashSet<MediaId>,
+    silent: &std::collections::HashSet<MediaId>,
+) -> std::io::Result<Written> {
+    let mut projection = project.clone();
+    let mut next_track = projection
+        .tracks
+        .iter()
+        .chain(projection.timelines.iter().flat_map(|t| &t.tracks))
+        .map(|t| t.id.0)
+        .max()
+        .unwrap_or(0);
+    fn explicit(
+        tracks: &mut Vec<picasso_core::Track>,
+        audible: &std::collections::HashSet<MediaId>,
+        silent: &std::collections::HashSet<MediaId>,
+        next: &mut u64,
+    ) -> std::io::Result<()> {
+        let mut extra = Vec::new();
+        for t in tracks.iter_mut().filter(|t| t.kind == TrackKind::Video) {
+            let mut audio = t.clone();
+            audio.kind = TrackKind::Audio;
+            audio.clips.clear();
+            for c in &mut t.clips {
+                if c.sound && (audible.contains(&c.media) || silent.contains(&c.media)) {
+                    c.sound = false;
+                    if audible.contains(&c.media) && !t.muted && c.enabled && !c.freeze {
+                        let mut sound = c.clone();
+                        sound.sound = true;
+                        audio.clips.push(sound);
+                    }
+                }
+            }
+            if !audio.clips.is_empty() {
+                *next = next
+                    .checked_add(1)
+                    .ok_or_else(|| std::io::Error::other("AAF track id overflow"))?;
+                audio.id = picasso_core::TrackId(*next);
+                audio.name = format!("{} embedded sound", t.name);
+                extra.push(audio);
+            }
+        }
+        tracks.extend(extra);
+        Ok(())
+    }
+    explicit(&mut projection.tracks, audible, silent, &mut next_track)?;
+    for t in &mut projection.timelines {
+        explicit(&mut t.tracks, audible, silent, &mut next_track)?;
+    }
+    to_aaf_at(&projection, Stamp::now())
 }
 
 /// The timeline of `project` as an AAF file.
@@ -1168,6 +2065,7 @@ mod tests {
         p.tracks[0].clips[1].transition = Some(Transition {
             kind: TransitionKind::CrossDissolve,
             frames: 12,
+            settings: Default::default(),
         });
         p
     }
@@ -1219,17 +2117,79 @@ mod tests {
         let p = project();
         let files = files_used(&p);
         let (mut skipped, mut retimed) = (0, 0);
-        let got: Vec<String> = pieces(&p.tracks[0], &files, &mut skipped, &mut retimed)
-            .iter()
-            .map(|piece| match piece {
-                Piece::Clip { start, length, .. } => format!("clip {start}+{length}"),
-                Piece::Gap(n) => format!("gap {n}"),
-                Piece::Dissolve(n) => format!("dissolve {n}"),
-            })
-            .collect();
+        let got: Vec<String> = pieces(
+            &p.tracks[0],
+            &files,
+            &BTreeMap::new(),
+            true,
+            false,
+            0,
+            &mut skipped,
+            &mut retimed,
+        )
+        .iter()
+        .map(|piece| match piece {
+            Piece::Clip { start, length, .. } => format!("clip {start}+{length}"),
+            Piece::Gap(n) => format!("gap {n}"),
+            Piece::Dissolve(n) => format!("dissolve {n}"),
+        })
+        .collect();
         // 48 + 6 frames of the first clip, a 12-frame dissolve, then the second from 6 frames
         // earlier: 54 + 54 - 12 is still 96 frames of timeline.
         assert_eq!(got, ["clip 24+54", "dissolve 12", "clip 18+54"]);
+    }
+
+    #[test]
+    fn disabled_picture_and_silent_audio_are_explicit_gaps_and_nonstandard_transition_is_omitted() {
+        let mut p = project();
+        let v = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Video)
+            .unwrap();
+        let a = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        p.tracks[v].clips[1].transition.as_mut().unwrap().kind =
+            picasso_core::TransitionKind::Glitch;
+        p.tracks[a].clips[0].sound = false;
+        p.tracks[a].clips[1].audio.gain_db = -6.0206;
+        let w = to_aaf_at(&p, stamp()).unwrap();
+        assert_eq!(w.skipped, 2);
+        let t = read_aaf(&w.bytes, p.fps).unwrap();
+        let picture = &t
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .unwrap()
+            .clips;
+        let sound = &t
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap()
+            .clips;
+        assert_eq!(picture[1].record, 48);
+        assert_eq!(picture[1].transition, None);
+        assert_eq!(sound.len(), 1);
+        assert_eq!(sound[0].record, 60);
+        assert!((sound[0].audio_gain_db.unwrap() + 6.0206).abs() < 0.0001);
+        p.tracks[v].clips[0].enabled = false;
+        let w = to_aaf_at(&p, stamp()).unwrap();
+        let t = read_aaf(&w.bytes, p.fps).unwrap();
+        let picture = &t
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .unwrap()
+            .clips;
+        assert_eq!(picture.len(), 1);
+        assert_eq!(picture[0].record, 48);
+        if let Ok(path) = std::env::var("PICASSO_AAF_GAIN_UNIT_SAMPLE") {
+            std::fs::write(path, &w.bytes).unwrap();
+        }
     }
 
     #[test]
@@ -1274,9 +2234,589 @@ mod tests {
     #[test]
     fn sample_for_other_readers() {
         if let Ok(path) = std::env::var("PICASSO_AAF_SAMPLE") {
-            let w = to_aaf_at(&project(), stamp()).unwrap_or_else(|e| panic!("{e}"));
+            let mut p = project();
+            p.markers.push(picasso_core::Marker {
+                frame: 15,
+                name: "Exported marker".into(),
+                color: 0,
+            });
+            let w = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
             std::fs::write(path, w.bytes).unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+
+    #[test]
+    fn written_video_time_warps_round_trip_using_standard_operations() {
+        let mut p = project();
+        let media = p.tracks[0].clips[0].media;
+        let track = p.tracks[0].id;
+        let result = Command::AddClip {
+            track,
+            media,
+            start: 96,
+            duration: Some(48),
+            with_sound: false,
+        }
+        .apply(&mut p);
+        assert!(result.is_ok());
+        let clips = &mut p.tracks[0].clips;
+        clips[0].speed = 2.0;
+        clips[1].reverse = true;
+        clips[1].transition = None;
+        clips[2].freeze = true;
+        clips[2].source_in = 30;
+        let w = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(w.retimed, 0);
+        let t = read_aaf(&w.bytes, p.fps).unwrap_or_else(|e| panic!("{e}"));
+        let video = &t.tracks[0].clips;
+        assert_eq!(video.len(), 3);
+        assert_eq!(
+            (
+                video[0].record,
+                video[0].duration,
+                video[0].source_in,
+                video[0].speed
+            ),
+            (0, 48, 24, 2.0)
+        );
+        assert!(video[1].reverse);
+        assert!(video[2].freeze);
+        assert_eq!(video[2].source_in, 30);
+        if let Ok(path) = std::env::var("PICASSO_AAF_RETIME_SAMPLE") {
+            std::fs::write(path, w.bytes).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test]
+    fn nested_picture_slot_is_written_as_a_composition_and_read_back() {
+        let mut p = project();
+        let media = p.tracks[0].clips[0].media;
+        let inner = picasso_core::ImportedClip {
+            media,
+            name: "inner".into(),
+            start: 4,
+            source_in: 9,
+            duration: 20,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only: false,
+            audio_gain_db: None,
+            transition: None,
+        };
+        let Outcome::Media(compound) = (Command::ImportCompound {
+            name: "Nested shot".into(),
+            tracks: vec![picasso_core::ImportedTrack {
+                kind: TrackKind::Video,
+                muted: false,
+                clips: vec![inner],
+            }],
+            markers: vec![picasso_core::Marker {
+                frame: 12,
+                name: "Inner note".into(),
+                color: 2,
+            }],
+            length: 40,
+        })
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}")) else {
+            panic!("compound")
+        };
+        let track = p.tracks[0].id;
+        let Outcome::Clip(c) = (Command::AddClip {
+            track,
+            media: compound,
+            start: 120,
+            duration: Some(20),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}")) else {
+            panic!("clip")
+        };
+        Command::SlipClip {
+            clip: c,
+            source_in: 5,
+        }
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}"));
+        let written = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written.skipped, 0);
+        let read = read_aaf(&written.bytes, p.fps).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read.skipped, 0);
+        let outer = &read.tracks[0].clips[2];
+        assert_eq!(
+            (
+                outer.record,
+                outer.source_in,
+                outer.duration,
+                outer.available
+            ),
+            (120, 5, 20, Some(40))
+        );
+        let picasso_core::otio::OtioMedia::Nested(nested) = &outer.media else {
+            panic!("nested composition")
+        };
+        assert_eq!(nested.markers[0].name, "Inner note");
+        assert_eq!(
+            (
+                nested.tracks[0].clips[0].record,
+                nested.tracks[0].clips[0].source_in
+            ),
+            (4, 9)
+        );
+        if let Ok(path) = std::env::var("PICASSO_AAF_NESTED_SAMPLE") {
+            std::fs::write(path, written.bytes).unwrap_or_else(|e| panic!("{e}"));
+        }
+        p.tracks[0].clips[2].reverse = true;
+        p.tracks[0].clips[2].speed = 1.5;
+        let retimed = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(retimed.skipped, 0);
+        let read = read_aaf(&retimed.bytes, p.fps).unwrap_or_else(|e| panic!("{e}"));
+        let outer = &read.tracks[0].clips[2];
+        assert_eq!(
+            (outer.speed, outer.reverse, outer.source_in, outer.duration),
+            (1.5, true, 5, 20)
+        );
+        assert!(matches!(
+            outer.media,
+            picasso_core::otio::OtioMedia::Nested(_)
+        ));
+        if let Ok(path) = std::env::var("PICASSO_AAF_RETIMED_NESTED_SAMPLE") {
+            std::fs::write(path, retimed.bytes).unwrap_or_else(|e| panic!("{e}"));
+        }
+        p.tracks[0].clips[2].reverse = false;
+        p.tracks[0].clips[2].freeze = true;
+        let freeze = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
+        let frozen = read_aaf(&freeze.bytes, p.fps).unwrap_or_else(|e| panic!("{e}"));
+        assert!(frozen.tracks[0].clips[2].freeze);
+    }
+
+    #[test]
+    fn nested_audio_slot_and_custom_marker_color_survive_aaf_export() {
+        let mut p = Project::start("audio aaf");
+        let Outcome::Media(src) = (Command::AddMedia {
+            name: "sound".into(),
+            source: MediaSource::Audio {
+                path: "/media/sound.wav".into(),
+            },
+            length: Some(100),
+            default_duration: 20,
+        })
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}")) else {
+            panic!()
+        };
+        let inner = picasso_core::ImportedClip {
+            media: src,
+            name: "inside".into(),
+            start: 4,
+            source_in: 7,
+            duration: 20,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only: false,
+            audio_gain_db: None,
+            transition: None,
+        };
+        let Outcome::Media(compound) = (Command::ImportCompound {
+            name: "Nested sound".into(),
+            tracks: vec![picasso_core::ImportedTrack {
+                kind: TrackKind::Audio,
+                muted: false,
+                clips: vec![inner],
+            }],
+            markers: vec![picasso_core::Marker {
+                frame: 12,
+                name: "audio note".into(),
+                color: 7,
+            }],
+            length: 40,
+        })
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}")) else {
+            panic!()
+        };
+        let a = p
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .map(|t| t.id)
+            .unwrap_or_else(|| panic!());
+        let Outcome::Clip(c) = (Command::AddClip {
+            track: a,
+            media: compound,
+            start: 10,
+            duration: Some(18),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}")) else {
+            panic!()
+        };
+        Command::SlipClip {
+            clip: c,
+            source_in: 5,
+        }
+        .apply(&mut p)
+        .unwrap_or_else(|e| panic!("{e}"));
+        let written = to_aaf_at(&p, stamp()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written.skipped, 0);
+        let read = read_aaf(&written.bytes, p.fps).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read.skipped, 0);
+        let outer = &read
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap_or_else(|| panic!())
+            .clips[0];
+        assert_eq!(
+            (
+                outer.record,
+                outer.source_in,
+                outer.duration,
+                outer.available
+            ),
+            (10, 5, 18, Some(40))
+        );
+        let picasso_core::otio::OtioMedia::Nested(nested) = &outer.media else {
+            panic!()
+        };
+        assert_eq!(nested.tracks[0].kind, TrackKind::Audio);
+        assert_eq!(nested.markers[0].color, 7);
+        assert_eq!(
+            (
+                nested.tracks[0].clips[0].record,
+                nested.tracks[0].clips[0].source_in
+            ),
+            (4, 7)
+        );
+        if let Ok(path) = std::env::var("PICASSO_AAF_AUDIO_NESTED_SAMPLE") {
+            std::fs::write(path, written.bytes).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test]
+    fn mixed_still_picture_and_separate_sound_use_distinct_aligned_aaf_slots() {
+        let mut p = Project::start("mixed aaf");
+        let add = |p: &mut Project, name: &str, source: MediaSource| {
+            let Outcome::Media(id) = (Command::AddMedia {
+                name: name.into(),
+                source,
+                length: Some(100),
+                default_duration: 20,
+            })
+            .apply(p)
+            .unwrap() else {
+                panic!()
+            };
+            id
+        };
+        let picture = add(
+            &mut p,
+            "still",
+            MediaSource::Image {
+                path: "/media/still.png".into(),
+            },
+        );
+        let sound = add(
+            &mut p,
+            "sound",
+            MediaSource::Audio {
+                path: "/media/voice.wav".into(),
+            },
+        );
+        let imported = |media, start, source_in, duration| picasso_core::ImportedClip {
+            media,
+            name: "inside".into(),
+            start,
+            source_in,
+            duration,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only: false,
+            audio_gain_db: None,
+            transition: None,
+        };
+        let Outcome::Media(compound) = (Command::ImportCompound {
+            name: "Mixed edit".into(),
+            tracks: vec![
+                picasso_core::ImportedTrack {
+                    kind: TrackKind::Video,
+                    muted: false,
+                    clips: vec![imported(picture, 0, 0, 30)],
+                },
+                picasso_core::ImportedTrack {
+                    kind: TrackKind::Audio,
+                    muted: false,
+                    clips: vec![imported(sound, 4, 7, 20)],
+                },
+            ],
+            markers: vec![],
+            length: 40,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        let track = p.tracks[0].id;
+        let Outcome::Clip(outer) = (Command::AddClip {
+            track,
+            media: compound,
+            start: 10,
+            duration: Some(18),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        Command::SlipClip {
+            clip: outer,
+            source_in: 5,
+        }
+        .apply(&mut p)
+        .unwrap();
+        let written = to_aaf_at(&p, stamp()).unwrap();
+        assert_eq!((written.skipped, written.retimed), (0, 0));
+        let read = read_aaf(&written.bytes, p.fps).unwrap();
+        assert_eq!(read.skipped, 0);
+        let clips: Vec<_> = read
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(move |c| (t.kind, c)))
+            .collect();
+        assert_eq!(clips.len(), 2);
+        for (kind, outer) in clips {
+            assert_eq!(
+                (
+                    outer.record,
+                    outer.source_in,
+                    outer.duration,
+                    outer.available
+                ),
+                (10, 5, 18, Some(40))
+            );
+            let picasso_core::otio::OtioMedia::Nested(nested) = &outer.media else {
+                panic!()
+            };
+            assert_eq!(nested.tracks.len(), 1);
+            assert_eq!(nested.tracks[0].kind, kind);
+            let leaf = &nested.tracks[0].clips[0];
+            if kind == TrackKind::Audio {
+                assert_eq!((leaf.record, leaf.source_in, leaf.duration), (4, 7, 20));
+            } else {
+                assert_eq!((leaf.record, leaf.source_in, leaf.duration), (0, 0, 30));
+            }
+        }
+        if let Ok(path) = std::env::var("PICASSO_AAF_MIXED_NESTED_SAMPLE") {
+            std::fs::write(path, written.bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn multilayer_motion_and_verified_embedded_sound_are_real_aligned_source_slots() {
+        let mut p = Project::start("multilayer motion");
+        let add = |p: &mut Project, name: &str, source: MediaSource| {
+            let Outcome::Media(id) = (Command::AddMedia {
+                name: name.into(),
+                source,
+                length: Some(100),
+                default_duration: 20,
+            })
+            .apply(p)
+            .unwrap() else {
+                panic!()
+            };
+            id
+        };
+        // Two pool aliases of the same file must share a single actual MasterMob/file Mob.
+        let motion = add(
+            &mut p,
+            "motion",
+            MediaSource::Video {
+                path: "/media/motion.mov".into(),
+            },
+        );
+        let alias = add(
+            &mut p,
+            "motion alias",
+            MediaSource::Video {
+                path: "/media/motion.mov".into(),
+            },
+        );
+        let voice = add(
+            &mut p,
+            "voice",
+            MediaSource::Audio {
+                path: "/media/voice.wav".into(),
+            },
+        );
+        let edit = |media, start, source_in, duration, picture_only| picasso_core::ImportedClip {
+            media,
+            name: "inner".into(),
+            start,
+            source_in,
+            duration,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only,
+            audio_gain_db: None,
+            transition: None,
+        };
+        let Outcome::Media(compound) = (Command::ImportCompound {
+            name: "Motion layers".into(),
+            tracks: vec![
+                picasso_core::ImportedTrack {
+                    kind: TrackKind::Video,
+                    muted: false,
+                    clips: vec![edit(motion, 0, 3, 30, false)],
+                },
+                picasso_core::ImportedTrack {
+                    kind: TrackKind::Video,
+                    muted: false,
+                    clips: vec![edit(alias, 12, 4, 12, true)],
+                },
+                picasso_core::ImportedTrack {
+                    kind: TrackKind::Audio,
+                    muted: false,
+                    clips: vec![edit(voice, 4, 7, 20, false)],
+                },
+            ],
+            markers: vec![],
+            length: 40,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        let track = p.tracks[0].id;
+        let Outcome::Clip(outer) = (Command::AddClip {
+            track,
+            media: compound,
+            start: 10,
+            duration: Some(18),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        Command::SlipClip {
+            clip: outer,
+            source_in: 5,
+        }
+        .apply(&mut p)
+        .unwrap();
+        assert_eq!(embedded_audio_candidates(&p), vec![motion]);
+        let unverified = to_aaf_at(&p, stamp()).unwrap();
+        assert!(unverified.skipped > 0);
+        let snapshot = p.clone();
+        let result =
+            to_aaf_with_embedded_audio(&p, &[motion].into_iter().collect(), &Default::default())
+                .unwrap();
+        assert_eq!(p, snapshot);
+        assert_eq!((result.skipped, result.retimed), (0, 0));
+        let read = read_aaf(&result.bytes, p.fps).unwrap();
+        assert_eq!(read.skipped, 0);
+        let mut places = Vec::new();
+        for (kind, c) in read
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(move |c| (t.kind, c)))
+        {
+            assert_eq!(
+                (c.record, c.source_in, c.duration, c.available),
+                (10, 5, 18, Some(40))
+            );
+            assert_eq!(c.picture_only, kind == TrackKind::Video);
+            let picasso_core::otio::OtioMedia::Nested(nested) = &c.media else {
+                panic!()
+            };
+            assert_eq!(nested.tracks.len(), 1);
+            assert_eq!(nested.tracks[0].kind, kind);
+            let leaf = &nested.tracks[0].clips[0];
+            assert_eq!(leaf.picture_only, kind == TrackKind::Video);
+            places.push((kind, leaf.record, leaf.source_in, leaf.duration));
+        }
+        assert_eq!(
+            places,
+            [
+                (TrackKind::Video, 0, 3, 30),
+                (TrackKind::Video, 12, 4, 12),
+                (TrackKind::Audio, 4, 7, 20),
+                (TrackKind::Audio, 0, 3, 30)
+            ]
+        );
+        if let Ok(path) = std::env::var("PICASSO_AAF_MULTILAYER_SAMPLE") {
+            std::fs::write(path, result.bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn unsupported_audio_timewarp_is_explicit_gap_and_preserves_following_edit() {
+        let mut p = Project::start("audio timewarp");
+        let Outcome::Media(media) = (Command::AddMedia {
+            name: "sound".into(),
+            source: MediaSource::Audio {
+                path: "/media/sound.wav".into(),
+            },
+            length: Some(100),
+            default_duration: 20,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        let track = p
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap()
+            .id;
+        let Outcome::Clip(first) = (Command::AddClip {
+            track,
+            media,
+            start: 0,
+            duration: Some(20),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!()
+        };
+        Command::SetClipSpeed {
+            clip: first,
+            speed: 2.0,
+        }
+        .apply(&mut p)
+        .unwrap();
+        Command::AddClip {
+            track,
+            media,
+            start: 20,
+            duration: Some(20),
+            with_sound: false,
+        }
+        .apply(&mut p)
+        .unwrap();
+        let written = to_aaf_at(&p, stamp()).unwrap();
+        assert_eq!(written.retimed, 1);
+        let read = read_aaf(&written.bytes, p.fps).unwrap();
+        let audio = read
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        assert_eq!(audio.clips.len(), 1);
+        assert_eq!((audio.clips[0].record, audio.clips[0].duration), (20, 20));
     }
 
     #[test]

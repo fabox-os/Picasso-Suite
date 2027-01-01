@@ -152,6 +152,8 @@ fn preview(asset: &Asset) -> Result<Preview, String> {
 }
 
 impl AssetLibrary {
+    pub fn show_sounds(&mut self, ctx: &Context) { self.category = Some(Kind::Sound); self.show(ctx, false); }
+
     pub fn show(&mut self, ctx: &Context, luts: bool) {
         self.open = true;
         if luts {
@@ -292,6 +294,7 @@ impl AssetLibrary {
                     0,
                 )],
                 tracks: vec![Default::default()],
+                ..Default::default()
             };
             pool.prefetch(&plan, 0, AUDITION_SECONDS);
             output.set_plan(plan);

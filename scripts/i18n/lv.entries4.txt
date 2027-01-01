@@ -1,0 +1,25 @@
+Edit Media Metadata...|Rediģēt mediju metadatus...
+Cut at Nearest Beat|Griezt pie tuvākā sitiena
+Cut Selected Clips on Beats|Griezt klipus pēc ritma
+Beat and Custom Looks...|Ritms un pašu stili...
+Corner Pin (Free)|Brīvi stūri
+Warper (3×3)|Deformācija (3×3)
+Production Effects|Produkcijas efekti
+Drop Shadow|Krītošā ēna
+Stop Motion|Stopkadra animācija
+Night Vision|Nakts redzamība
+Camera Overlays|Kameru pārklājumi
+Night Vision Overlay|Nakts redzes pārklājums
+Binoculars Overlay|Binokļa pārklājums
+CCTV Overlay|CCTV pārklājums
+DSLR Overlay|DSLR pārklājums
+Video Camera Overlay|Videokameras pārklājums
+Video Call Overlay|Videozvana pārklājums
+Drone Overlay|Drona pārklājums
+Motion Smoothing|Kustības izlīdzināšana
+Audio Spectrum Bars|Audio spektra joslas
+Audio Waveform Line|Audio viļņa līnija
+Particles|Daļiņas
+Bus Format...|Kopnes formāts...
+AI Editing / MCP Setup...|MI montāža / MCP iestatīšana...
+IMF Package (HD SDR)...|IMF pakotne (HD SDR)...

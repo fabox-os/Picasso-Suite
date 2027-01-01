@@ -89,6 +89,15 @@ pub enum VideoFrame {
 /// Gives the pictures of video files (the desktop app decodes them with FFmpeg in background
 /// threads; the browser has no implementation). The compositor asks it while it renders, so the
 /// viewer, the media pool thumbnails and an export all see the same pictures.
+/// Bounded 48 kHz stereo analysis window supplied by the platform's real audio mixer.
+pub const AUDIO_VISUALIZER_SAMPLES: usize = 2048;
+#[derive(Debug)]
+pub enum AudioWindow {
+    Ready(Vec<f32>),
+    Pending,
+    Unavailable(String),
+}
+
 pub trait FrameSource: Send + Sync + std::fmt::Debug {
     /// The picture of video `media`, read from `path`, shown `time_us` microseconds into the file,
     /// `reduce` times smaller on each side (1 is the whole picture; a proxy is 2, 4 or 8). With
@@ -102,6 +111,13 @@ pub trait FrameSource: Send + Sync + std::fmt::Debug {
         reduce: u32,
         wait: bool,
     ) -> VideoFrame;
+
+    /// The pre-track-effects timeline audio mix, starting at this frame. The default makes
+    /// absent audio support explicit; a native platform can implement this without linking
+    /// the pure renderer to an audio device or decoder.
+    fn audio_window(&self, _project:&picasso_core::Project, _frame:u64, _wait:bool)->AudioWindow {
+        AudioWindow::Unavailable("audio visualization requires a desktop audio decoder".into())
+    }
 
     /// Changes whenever a decoded picture arrives, so a picture that used a stand-in is drawn again.
     fn generation(&self) -> u64 {
@@ -135,11 +151,16 @@ pub struct MediaCache {
     /// lose its picture to the other (the source viewer blinked black while the timeline played).
     source: Option<Arc<dyn FrameSource>>,
     wait_for_video: bool,
+    /// Source/thumbnail draws run in the UI thread, so they never launch native filters.
+    skip_openfx: bool,
     /// How much smaller video pictures are asked for (a proxy); 0 and 1 mean whole.
     reduction: u32,
     /// The copies of video files to read in place of the files, by the file's path: what
     /// "Use Optimised Media" turns on. `None` reads the originals.
     copies: Option<Arc<HashMap<String, String>>>,
+    /// Native plugin permissions, shared by copies of this project's cache (never on disk).
+    #[cfg(not(target_arch = "wasm32"))]
+    openfx: Arc<crate::openfx::OpenFxHost>,
 }
 
 impl MediaCache {
@@ -155,9 +176,32 @@ impl MediaCache {
             thumbnails: None,
             source: None,
             wait_for_video: false,
+            skip_openfx: false,
             reduction: 1,
             copies: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            openfx: Arc::default(),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn openfx(&self) -> &crate::openfx::OpenFxHost {
+        &self.openfx
+    }
+
+    pub(crate) fn is_blocking(&self) -> bool {
+        self.wait_for_video
+    }
+
+    pub(crate) fn without_openfx(&self) -> Self {
+        Self {
+            skip_openfx: true,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn skips_openfx(&self) -> bool {
+        self.skip_openfx
     }
 
     /// The same cache, with the source viewer's video pictures coming from `source`.
@@ -281,6 +325,10 @@ impl MediaCache {
         }
     }
 
+    pub(crate) fn audio_window(&self,project:&picasso_core::Project,frame:u64)->AudioWindow {
+        self.video.as_ref().map_or_else(||AudioWindow::Unavailable("audio visualization requires a desktop audio decoder".into()),|source|source.audio_window(project,frame,self.wait_for_video))
+    }
+
     /// Changes when a video picture arrives in the background.
     pub fn video_generation(&self) -> u64 {
         self.video.as_ref().map_or(0, |v| v.generation())
@@ -379,10 +427,7 @@ mod tests {
         cache.video_frame(MediaId(1), "A001.mov", 0);
         // A file with no copy of its own is read where it is.
         cache.video_frame(MediaId(2), "B002.mov", 0);
-        assert_eq!(
-            *source.0.lock().unwrap(),
-            ["A001-1a2b3c4d.mp4", "B002.mov"]
-        );
+        assert_eq!(*source.0.lock().unwrap(), ["A001-1a2b3c4d.mp4", "B002.mov"]);
     }
 
     #[test]

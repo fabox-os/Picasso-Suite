@@ -1,0 +1,10 @@
+Shortcut preset|Presetare scurtături
+Custom shortcuts|Scurtături proprii
+Picasso default|Picasso implicit
+Resolve-style essentials|Esențiale stil Resolve
+Beginner-safe|Sigur pentru începători
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete lasă un gol; Shift+Delete îl închide.
+Apply preset and replace current shortcuts?|Aplici presetarea și înlocuiești scurtăturile?
+Apply preset|Aplică presetarea
+Current page|Pagina curentă
+Open workspace|Deschide spațiul de lucru

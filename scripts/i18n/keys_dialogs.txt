@@ -23,3 +23,193 @@ to the project. Would you like to change the project
 frame rate to {} frames per second?
 Don't Change
 Change
+Optimised Media
+Use optimised media
+Optimised
+Waiting
+Not optimised
+Read as it is
+Optimise All
+Delete Copies
+Delete All
+Save New Archive Version...
+Save Single-file Archive...
+Restore Single-file Archive...
+Edit Media Metadata
+Reel
+Scene
+Take
+Camera
+Description / notes
+Apply
+Clear fields
+Whole timeline mix (up to 30 minutes)
+Beat-driven look
+Picture + editable title
+My looks
+Apply to selected clip
+Track height
+Waveform display gain
+Horizontal zoom
+Decibel • Timeline display
+Cancel
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.
+The viewer plays the copies when there are any
+The media pool has no video files.
+Optimising... {}%
+Makes a copy of every video in the media pool
+Stops making copies; the ones already made are kept
+Deletes the copies of this project's video files
+Deletes every optimised copy, for every project
+Kept in {}
+Single-file portable archive (.picarchive): includes the entire media pool, project and metadata.
+Editing workspace extracted from {}
+Save Project saves the extracted project. Save a new archive version to keep changes portable; the original archive and its media are never overwritten.
+Creates a new subtitle track from audio. Everything runs on this computer; your audio is not sent anywhere.
+Local Parakeet TDT int8: automatic language and real token timing. No downloads.
+Local Faster-Whisper CTranslate2: CPU int8 and model attention-aligned word timestamps. No downloads.
+Uses model-aligned word timings; cue boundaries follow the first and last word.
+Uses model-supplied token timing; cue boundaries follow the first and last word.
+Shortcut preset
+Custom shortcuts
+Picasso default
+Resolve-style essentials
+Beginner-safe
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.
+Apply preset and replace current shortcuts?
+Apply preset
+Current page
+Open workspace
+Create or open a project and choose its frame rate and canvas size.
+Import clips, make bins and review their metadata before editing.
+Use Media Management for optimised copies or relink missing files.
+Import a still image, select it in an album and compare its original and edited preview.
+Adjust crop, rotation and color without changing the source file.
+Export the selected photo as PNG; Undo restores the previous adjustment.
+Switch to Source Tape to browse the current bin as one picture-preview strip.
+Use Append to add footage at the end, or Smart Insert to insert at the nearest edit point.
+Choose Blade Edit Mode and click inside a clip to split at that frame. Return to Selection Mode with A.
+Drag media into the timeline; use In/Out to mark its playback range.
+Use B for Blade, A for Selection and T for Trim. Undo an edit with Ctrl+Z (default).
+Select an adjacent edit to audition and apply a precise roll in Trim Editor.
+Select a picture clip and open Spectra to see the ordered effect stages.
+Add or rearrange tools; enable/bypass to compare actual output.
+Use motion tracking or Corner Pin to position overlays; native third-party effects require explicit approval.
+Choose a timeline clip and add a serial color node.
+Set exposure and balance with the wheels or primary bars; consult scopes.
+Grab a still for split/wipe compare, or use Lightbox to browse graded shots.
+Select the recording device; assign mono inputs or a stereo pair to each armed track.
+Set tracks' levels, pan and bus routing, and observe live meters.
+Analyse beats, add markers or use ADR cues and effect automation where the project calls for them.
+Select a range, codec and export destination; add a render job and verify the actual output.
+Exchange editable timelines with AAF, XML or OTIO within their documented capabilities.
+Save a project snapshot before AI-assisted editing through Help > AI Editing / MCP Setup.
+AI Editing / MCP Setup
+Connect an MCP-compatible AI client
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.
+1. Dedicated project workspace
+Choose workspace…
+Not selected
+Copy your saved project and media into this folder to scope the client's access.
+2. Picasso bridge executable
+Choose executable…
+Select an installed bridge
+3. Client connection
+Copy MCP configuration
+Show configuration
+4. Open an AI-edited snapshot
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.
+Save the current project first.
+Open saved snapshot…
+5. Review and apply to this project
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.
+Export review base…
+Review edit request…
+Color Keyframes
+Parameter
+Value
+Exposure (stops)
+Linear
+Smooth
+◆ Update key
+◇ Add key
+← Previous
+Next →
+Frame {} / {}
+{} key(s) · click graph to scrub
+Audio output buses
+Stereo submixes → Main
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.
+Buses
++ Add bus
+Name
+Output
+Main
+Balance
+Mute bus
+Bus equalizer
+Bus dynamics
+Bus inserts ({})
+Add sound effect
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.
+Remove bus
+Track outputs
+{} track(s) → {}
+Ring out after last clip (extend timeline)
+Up
+Down
+Drive
+Ceiling
+Search for a menu command
+Matching menu commands
+No commands match your search
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.
+Copy your saved project and media into this folder to scope the client's access.
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.
+Ring out after last clip (extend timeline)
+Robust dark/light and median channel matching, applied in a new editable node.
+Choose a still with comparable lighting and framing; not a colour chart calibration.
+Move a point to change nearby colours; the centre stays neutral.
+Double-click any point to restore its original colour.
+Clip-level native effects. Order and composition routing are available in Spectra.
+Source Tape
+Pool order · picture and audio
+Play tape
+Previous clip
+Next clip
+In
+Out
+Clear
+Full source
+Shot Match - Reference Still
+Match a shot to a gallery reference
+Reference still
+Grab current frame as reference
+Match strength
+Add match node
+Color Warper - Hue / Saturation
+HUE / SATURATION MESH
+Preserve luminance
+Hue (degrees)
+Saturation
+Reset selected
+BRANCHED COMPOSITION
+SERIAL COMPOSITION
++ Add tool…
+Edit merge…
++ Split / Merge
+{} effect(s) · select a node to edit
+Clip Blur Effects
+Add effect
+Open Spectra
+Enable effect
+Remove this effect
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.
+Optional local speech recognition
+Selected: {}° / {}%
+Primaries

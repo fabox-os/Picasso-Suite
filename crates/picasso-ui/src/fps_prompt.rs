@@ -15,6 +15,7 @@ pub(crate) struct FpsPrompt {
     pub fps: Fps,
     pub files: Vec<ImportedFile>,
     /// What the first file's probe found, so answering does not read the file again.
+    #[cfg(not(target_arch = "wasm32"))]
     pub probed: Option<Result<picasso_media::MediaMetadata, String>>,
 }
 
@@ -104,7 +105,8 @@ pub(crate) fn prompt_box(
                 StrokeKind::Outside,
             );
             crate::chrome::paint_logo(ui.ctx(), p, at(76.0, 110.0), 46.0);
-            crate::i18n::paint_text(&p,
+            crate::i18n::paint_text(
+                &p,
                 at(129.0, 89.0),
                 Align2::LEFT_CENTER,
                 title,
@@ -112,7 +114,8 @@ pub(crate) fn prompt_box(
                 Color32::from_rgb(236, 236, 238),
             );
             for (i, line) in lines.iter().enumerate() {
-                crate::i18n::paint_text(&p,
+                crate::i18n::paint_text(
+                    &p,
                     at(129.0, 124.0 + 24.8 * i as f32),
                     Align2::LEFT_CENTER,
                     line,
@@ -135,7 +138,8 @@ pub(crate) fn prompt_box(
                     p.rect_filled(button, 13.5, Color32::from_rgb(48, 48, 54));
                 }
                 p.rect_stroke(button, 13.5, Stroke::new(1.2, border), StrokeKind::Inside);
-                crate::i18n::paint_text(&p,
+                crate::i18n::paint_text(
+                    &p,
                     button.center(),
                     Align2::CENTER_CENTER,
                     label,
@@ -220,10 +224,13 @@ impl StudioApp {
         }
         let mut files = prompt.files.into_iter();
         if let Some(first) = files.next() {
+            #[cfg(not(target_arch = "wasm32"))]
             match prompt.probed {
                 Some(probed) => self.add_probed(first, false, probed),
                 None => self.import_file(first),
             }
+            #[cfg(target_arch = "wasm32")]
+            self.import_file(first);
         }
         for file in files {
             self.import_file(file);

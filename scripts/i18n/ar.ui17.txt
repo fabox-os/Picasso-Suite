@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|مونتاج بالذكاء الاصطناعي / MCP
+Connect an MCP-compatible AI client|ربط عميل ذكاء اصطناعي يدعم MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|يستخدم المونتاج السحابي مفتاح API والنموذج في عميل MCP لديك. لا يحتاج جسر Picasso إلى بيانات دخول أو منفذ شبكة.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|تستخدم الترجمة السحابية خدمة اختيارية منفصلة في إنشاء ترجمة من الصوت. النماذج المحلية اختيارية وغير مرفقة.
+1. Dedicated project workspace|1. مجلد عمل المشروع
+Choose workspace…|اختيار مجلد…
+Not selected|لم يُختر
+Copy your saved project and media into this folder to scope the client's access.|انسخ المشروع المحفوظ والوسائط إلى هذا المجلد لتقييد وصول العميل.
+2. Picasso bridge executable|2. برنامج جسر Picasso
+Choose executable…|اختيار برنامج…
+Select an installed bridge|اختر جسرًا مثبتًا
+3. Client connection|3. اتصال العميل
+Copy MCP configuration|نسخ إعداد MCP
+Show configuration|عرض الإعداد
+4. Open an AI-edited snapshot|4. فتح نسخة عدّلها الذكاء الاصطناعي
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|يعدّل العميل مشروعًا منفصلًا. افتح النسخة المحفوظة بنفسك؛ مشروعك لا يتغير تلقائيًا أبدًا.
+Save the current project first.|احفظ المشروع أولًا.
+Open saved snapshot…|فتح النسخة المحفوظة…
+5. Review and apply to this project|5. المراجعة والتطبيق على هذا المشروع
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|صدّر نسخة أساسية. اطلب من العميل طلب تعديل (.picasso-edit.json) ثم راجعه وطبّقه كخطوة تراجع واحدة.
+Export review base…|تصدير الأساس…
+Review edit request…|مراجعة الطلب…
+Color Keyframes|الإطارات المفتاحية للون
+Parameter|المعامل
+Value|القيمة
+Exposure (stops)|التعريض (درجات)
+Linear|خطي
+Smooth|ناعم
+◆ Update key|◆ تحديث المفتاح
+◇ Add key|◇ إضافة مفتاح
+← Previous|← السابق
+Next →|التالي →
+Frame {} / {}|الإطار {} / {}
+{} key(s) · click graph to scrub|{} مفاتيح · انقر المنحنى للتنقل
+Audio output buses|نواقل خرج الصوت
+Stereo submixes → Main|مزج ستيريو فرعي → الرئيسي
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|لكل مسار خرج واحد. مستوى الناقل وتوازنه وكتمه وإضافاته تؤثر في التشغيل والتصدير. يبقى الخرج الفعلي هو جهاز الستيريو المختار.
+Buses|النواقل
++ Add bus|+ إضافة ناقل
+Name|الاسم
+Output|الخرج
+Main|الرئيسي
+Balance|التوازن
+Mute bus|كتم الناقل
+Bus equalizer|معادل الناقل
+Bus dynamics|ديناميكية الناقل
+Bus inserts ({})|إضافات الناقل ({})
+Add sound effect|إضافة مؤثر
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|تعالج الإضافات الناقل كله قبل المستوى والتوازن. اضغط تطبيق لتسمع وتحفظ. المقاطع المركبة بسرعة 1× تحتفظ بإضافاتها. ادمج المسرّعة أو المعكوسة أولًا.
+Apply|تطبيق
+Remove bus|حذف الناقل
+Track outputs|خرج المسارات
+{} track(s) → {}|{} مسارات → {}
+Ring out after last clip (extend timeline)|إبقاء ذيل الصوت بعد آخر مقطع
+Up|أعلى
+Down|أسفل
+Drive|الدفع
+Ceiling|السقف
+Search for a menu command|ابحث عن أمر في القائمة
+Matching menu commands|الأوامر المطابقة
+No commands match your search|لا توجد أوامر مطابقة
+Source Tape|شريط المصدر
+Pool order · picture and audio|ترتيب الوسائط · صورة وصوت
+Play tape|تشغيل
+Previous clip|المقطع السابق
+Next clip|المقطع التالي
+In|بداية
+Out|نهاية
+Clear|مسح
+Full source|المقطع كله
+Shot Match - Reference Still|مطابقة اللقطة - صورة مرجعية
+Match a shot to a gallery reference|مطابقة لقطة مع صورة من المعرض
+Robust dark/light and median channel matching, applied in a new editable node.|تطابق الظلال والإضاءات ووسيط كل قناة في عقدة جديدة.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|اختر صورة بإضاءة وتكوين متشابهين؛ هذه ليست معايرة ببطاقة ألوان.
+Reference still|الصورة المرجعية
+Grab current frame as reference|خذ الإطار الحالي
+Match strength|الشدة
+Add match node|إضافة عقدة
+Color Warper - Hue / Saturation|مشوّه اللون - الصبغة / التشبع
+HUE / SATURATION MESH|شبكة الصبغة / التشبع
+Move a point to change nearby colours; the centre stays neutral.|حرّك نقطة لتغيير الألوان القريبة؛ يبقى المركز محايدًا.
+Preserve luminance|حفظ السطوع
+Hue (degrees)|الصبغة (درجات)
+Saturation|التشبع
+Reset selected|إعادة ضبط النقطة
+Double-click any point to restore its original colour.|انقر نقطة مرتين لاستعادة لونها.
+BRANCHED COMPOSITION|تركيب متفرع
+SERIAL COMPOSITION|تركيب متسلسل
++ Add tool…|+ أداة…
+Edit merge…|تعديل الدمج…
++ Split / Merge|+ تقسيم / دمج
+{} effect(s) · select a node to edit|{} مؤثرات · اختر عقدة للتعديل
+Clip Blur Effects|تمويه المقطع
+Clip-level native effects. Order and composition routing are available in Spectra.|مؤثرات المقطع الأصلية. يُغيَّر الترتيب والتوجيه في Spectra.
+Add effect|إضافة
+Open Spectra|فتح Spectra
+Enable effect|تفعيل المؤثر
+Remove this effect|إزالة المؤثر
+Optional local speech recognition|التعرف المحلي على الكلام (اختياري)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|مفاتيح عند {} ث · ◇ إضافة / ◆ حذف عند رأس التشغيل؛ التغير بينها خطي.
+Selected: {}° / {}%|المحدد: {}° / {}%
+Primaries|الأساسية

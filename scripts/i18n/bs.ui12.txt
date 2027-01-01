@@ -1,0 +1,10 @@
+Shortcut preset|Predložak prečica
+Custom shortcuts|Vlastite prečice
+Picasso default|Picasso zadano
+Resolve-style essentials|Osnove stila Resolve
+Beginner-safe|Sigurno za početnike
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete ostavlja prazninu; Shift+Delete je zatvara.
+Apply preset and replace current shortcuts?|Primijeni predložak i zamijeni sadašnje prečice?
+Apply preset|Primijeni predložak
+Current page|Trenutna stranica
+Open workspace|Otvori radni prostor

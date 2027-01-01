@@ -11,7 +11,7 @@ use egui::{
     pos2, Align2, Color32, Context, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
 
-use picasso_core::Command;
+use picasso_core::{Command, MediaId, Outcome, TrackId, TrackKind};
 
 use crate::app::StudioApp;
 use crate::chrome::{Screen, Tool, ToolbarItem, R};
@@ -183,7 +183,9 @@ impl StudioApp {
         ];
         match self.labeled_toolbar(ui, s, &left, &right) {
             Some((false, 0)) => self.import_dialog(ctx),
-            Some((false, 1)) => self.planned("Sync bin"),
+            Some((false, 1)) => {
+                self.workspace_toolbar_action("Sync bin");
+            }
             Some((false, 2)) => self.do_act(ctx, Act::AddCrossDissolve),
             Some((false, 3)) => self.do_act(ctx, Act::AddTitle),
             Some((false, 4)) => self.page = crate::app::Page::Effects,
@@ -205,7 +207,12 @@ impl StudioApp {
         let dark = Color32::from_rgb(10, 10, 12);
 
         self.toolbar2(ui, ctx, &l);
-        self.pool_region(ui, ctx, &l);
+        if !ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("cut_pool_hidden"))
+                .unwrap_or_default()
+        }) {
+            self.pool_region(ui, ctx, &l);
+        }
         self.viewer_region(ui, &l);
         self.meter_region(&painter, &l);
         self.transport_row(ui, &l);
@@ -244,7 +251,8 @@ impl StudioApp {
             |ui| self.timeline_ui(ui, ctx, Mode::Overview),
         );
         for (name, _, top, h) in &self.cut_rows_overview {
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
                 pos2(l.p(219.0, 0.0).x, top + h / 2.0),
                 Align2::CENTER_CENTER,
                 name,
@@ -370,7 +378,8 @@ impl StudioApp {
             } else {
                 y.min(row_top + h / 2.0)
             };
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
                 pos2(label_x, y),
                 Align2::CENTER_CENTER,
                 name,
@@ -443,11 +452,7 @@ impl StudioApp {
             );
             // Headphones: solo.
             let c = at(101.0);
-            let solo_color = if solo {
-                theme::ACCENT
-            } else {
-                dim
-            };
+            let solo_color = if solo { theme::ACCENT } else { dim };
             painter.add(egui::Shape::line(
                 (0..=12)
                     .map(|i| {
@@ -494,7 +499,12 @@ impl StudioApp {
             }
             let button = |ui: &mut Ui, x: f32, tip: String| {
                 let rect = Rect::from_center_size(at(x), egui::vec2(18.0 * R, 18.0 * R));
-                track_button(ui, rect, egui::Id::new(("cut track", track, x as i32)), &tip)
+                track_button(
+                    ui,
+                    rect,
+                    egui::Id::new(("cut track", track, x as i32)),
+                    &tip,
+                )
             };
             if button(
                 ui,
@@ -519,10 +529,7 @@ impl StudioApp {
                     format!("Solo {name}: hear only the soloed tracks")
                 },
             ) {
-                self.run(Command::SetTrackSolo {
-                    track,
-                    solo: !solo,
-                });
+                self.run(Command::SetTrackSolo { track, solo: !solo });
             }
             if button(
                 ui,
@@ -623,7 +630,11 @@ impl StudioApp {
             )
             .clicked()
         {
-            planned = Some("Hiding the media pool");
+            let key = egui::Id::new("cut_pool_hidden");
+            ctx.data_mut(|d| {
+                let on = d.get_temp::<bool>(key).unwrap_or_default();
+                d.insert_temp(key, !on);
+            });
         }
         if self
             .tool(ui, l.p(75.0, y), Icon::MediaImport, t("Import media", 28.0))
@@ -642,17 +653,15 @@ impl StudioApp {
                 ui,
                 l.p(135.0, y),
                 Icon::Cloud,
-                t("Import from the cloud", 28.0),
+                t("Cloud import unavailable", 28.0).dim(),
             )
             .clicked()
-        {
-            planned = Some("Cloud import");
-        }
+        {}
         if self
             .tool(ui, l.p(173.0, y), Icon::Sync, t("Sync", 28.0))
             .clicked()
         {
-            planned = Some("Syncing");
+            self.do_act(ctx, Act::AutoAlignWaveform);
         }
         if self
             .tool(ui, l.p(209.0, y), Icon::Unlink, t("Link", 28.0))
@@ -675,7 +684,7 @@ impl StudioApp {
             .tool(ui, l.p(294.0, y), Icon::SubtitleBox, t("Subtitles", 28.0))
             .clicked()
         {
-            planned = Some("Subtitles");
+            self.do_act(ctx, Act::AutoSubtitles);
         }
         if self
             .tool(
@@ -732,13 +741,17 @@ impl StudioApp {
         }
         self.tool(ui, l.p(1106.0, y), Icon::Clip5m, t("", 28.0).dim());
         if self
-            .tool(ui, l.p(1141.0, y), Icon::Antenna, t("Live sources", 28.0))
+            .tool(
+                ui,
+                l.p(1141.0, y),
+                Icon::Antenna,
+                t("Live sources unavailable", 28.0).dim(),
+            )
             .clicked()
-        {
-            planned = Some("Live sources");
-        }
+        {}
         // The timeline's name with its drop-down, the clock and the source timecode.
-        crate::i18n::paint_text(&painter,
+        crate::i18n::paint_text(
+            &painter,
             l.p(1397.0, y),
             Align2::CENTER_CENTER,
             self.timeline_name(),
@@ -761,7 +774,8 @@ impl StudioApp {
             Stroke::new(1.0, Color32::from_rgb(42, 42, 46)),
             StrokeKind::Inside,
         );
-        crate::i18n::paint_text(&painter,
+        crate::i18n::paint_text(
+            &painter,
             box_rect.center(),
             Align2::CENTER_CENTER,
             self.source_timecode(),
@@ -830,9 +844,7 @@ impl StudioApp {
             });
         }
         if let Some(what) = planned {
-            if !self.pool_tool(what) {
-                self.planned(what);
-            }
+            self.pool_tool(what);
         }
     }
 
@@ -865,7 +877,8 @@ impl StudioApp {
             Color32::from_rgb(41, 40, 45),
         );
         l.vline(&painter, 960.5, 70.0, 478.0, Color32::from_rgb(8, 8, 10));
-        crate::i18n::paint_text(&painter,
+        crate::i18n::paint_text(
+            &painter,
             l.p(13.0, 85.0),
             Align2::LEFT_CENTER,
             self.pool_bin_title(),
@@ -882,14 +895,16 @@ impl StudioApp {
                 "No clips in media pool",
                 "Add clips with Import, or drop files here",
             );
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
                 pos2(l.p(480.0, 300.0).x, mid - 14.0 * R * k),
                 Align2::CENTER_CENTER,
                 title,
                 fitting(&painter, title, 30.0 * R * k, room),
                 theme::EMPTY_TITLE,
             );
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
                 pos2(l.p(480.0, 300.0).x, mid + 26.0 * R * k),
                 Align2::CENTER_CENTER,
                 sub,
@@ -920,7 +935,8 @@ impl StudioApp {
                 Stroke::new(2.0, theme::ACCENT),
                 StrokeKind::Inside,
             );
-            crate::i18n::paint_text(&painter,
+            crate::i18n::paint_text(
+                &painter,
                 area.center(),
                 Align2::CENTER_CENTER,
                 "Drop to add to the media pool",
@@ -932,18 +948,360 @@ impl StudioApp {
 
     fn viewer_region(&mut self, ui: &mut Ui, l: &Lay) {
         let painter = ui.painter().clone();
-        let area = l.r(961.0, 70.0, 1850.0, 478.0);
+        let hidden = self.ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("cut_pool_hidden"))
+                .unwrap_or_default()
+        });
+        let area = l.r(if hidden { 0.0 } else { 961.0 }, 70.0, 1850.0, 478.0);
         l.vline(&painter, 1850.5, 70.0, 478.0, Color32::from_rgb(14, 14, 16));
         let aspect = self.project().width as f32 / self.project().height.max(1) as f32;
-        let has_picture = self.project().duration() > 0;
-        self.viewer.paint(
-            ui,
-            area,
-            aspect,
-            Color32::from_rgb(27, 27, 27),
-            has_picture,
-            self.overlays,
+        let ctx = ui.ctx().clone();
+        let key = egui::Id::new("cut_source_tape");
+        let mut tape = ctx.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
+        let header = Rect::from_min_size(area.min, egui::vec2(area.width(), 25.0));
+        ui.scope_builder(UiBuilder::new().max_rect(header), |ui| {
+            crate::dialog::compact(ui);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut tape, false, "Timeline");
+                ui.selectable_value(&mut tape, true, crate::dialog::tr("Source Tape"));
+                if tape {
+                    ui.weak(if self.sound.tape_audio_unavailable() { "Pool order · picture only (audio device unavailable)" } else { crate::dialog::tr("Pool order · picture and audio") });
+                }
+            });
+        });
+        let previous = ctx.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
+        if previous != tape {
+            self.source.playing = false;
+            self.playing = false;
+        }
+        ctx.data_mut(|d| d.insert_temp(key, tape));
+        let content = Rect::from_min_max(pos2(area.left(), header.bottom()), area.max);
+        if !tape {
+            self.sound.end_tape();
+            self.viewer.paint(
+                ui,
+                content,
+                aspect,
+                Color32::from_rgb(27, 27, 27),
+                self.project().duration() > 0,
+                self.overlays,
+            );
+            return;
+        }
+        let items = self.cut_tape_items();
+        let total = items
+            .iter()
+            .map(|(_, n)| *n)
+            .fold(0u64, u64::saturating_add);
+        if total == 0 {
+            self.sound.end_tape();
+            ui.painter().text(
+                content.center(),
+                Align2::CENTER_CENTER,
+                "No media in the current bin",
+                regular(14.0),
+                theme::EMPTY_SUB,
+            );
+            return;
+        }
+        if !items.iter().any(|(id, _)| Some(*id) == self.selected_media) {
+            self.selected_media = items.first().map(|(id, _)| *id);
+        }
+        if self.playing { self.source.playing=false; self.sound.end_tape(); }
+        // Selecting another item while auditioning seeks to it and pauses, rather than
+        // allowing the old audio clock to override the user's selection.
+        if self.selected_media != self.source.media {
+            self.source.playing=false;
+            self.tick_source(&ctx);
+        }
+        let tape_key=(self.epoch,self.session.revision());
+        if self.source.playing {
+            if let Some(position)=self.sound.tape_position(self.session.project(),tape_key,&items){
+                if let Some((id,frame))=tape_frame(&items,position){
+                    self.selected_media=Some(id);
+                    self.source.media=Some(id);
+                    self.source.frame=frame;
+                }
+                if position>=total{self.source.playing=false;}
+            } else {
+                // Silent fallback when there is no device or the tape was just changed.
+                let was_media=self.source.media;
+                self.tick_source(&ctx);
+                if !self.source.playing && was_media==self.source.media && self.source.frame+1>=self.source_length(){
+                    if let Some(next)=items.iter().position(|(id,_)|Some(*id)==self.source.media).and_then(|i|items.get(i+1)){
+                        self.selected_media=Some(next.0);self.tick_source(&ctx);self.source_go_to(0);self.source_play_direction(false);
+                    }
+                }
+            }
+        } else {
+            self.tick_source(&ctx);
+        }
+        // The tape has two rows of controls. Leave enough logical points for both even
+        // at the compact window scale, where the second row otherwise meets the transport.
+        let strip_height = 66.0;
+        let strip = Rect::from_min_max(
+            pos2(content.left(), (content.bottom() - strip_height).max(content.top())),
+            content.max,
         );
+        let picture = Rect::from_min_max(content.min, pos2(content.right(), strip.top()));
+        let p = ui.painter_at(picture);
+        p.rect_filled(picture, 0.0, Color32::BLACK);
+        if let Some(tex) = self.source_texture(&ctx) {
+            p.image(
+                tex,
+                self.source_picture_rect(picture, aspect),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        let mut at = tape_offset(&items, self.source.media, self.source.frame);
+        let name = self
+            .source
+            .media
+            .and_then(|m| self.project().media(m))
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let fps = self.project().fps;
+        ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
+            crate::dialog::compact(ui);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if self.source.playing {
+                        "Pause"
+                    } else {
+                        crate::dialog::tr("Play tape")
+                    })
+                    .clicked()
+                {
+                    self.source.reverse = false;
+                    self.source.looping = false;
+                    self.playing = false;
+                    self.source_toggle_play();
+                }
+                if ui.button(crate::dialog::tr("Previous clip")).clicked() {
+                    let i = items
+                        .iter()
+                        .position(|(id, _)| Some(*id) == self.source.media)
+                        .unwrap_or(0);
+                    self.cut_seek_tape(
+                        &items,
+                        items
+                            .iter()
+                            .take(i.saturating_sub(1))
+                            .map(|(_, n)| *n)
+                            .fold(0u64, u64::saturating_add),
+                    );
+                }
+                if ui.button(crate::dialog::tr("Next clip")).clicked() {
+                    let i = items
+                        .iter()
+                        .position(|(id, _)| Some(*id) == self.source.media)
+                        .unwrap_or(0);
+                    self.cut_seek_tape(
+                        &items,
+                        items
+                            .iter()
+                            .take((i + 1).min(items.len() - 1))
+                            .map(|(_, n)| *n)
+                            .fold(0u64, u64::saturating_add),
+                    );
+                }
+                ui.label(format!("{name} · {}", fps.timecode(self.source.frame)));
+            });
+            ui.horizontal(|ui|{
+                if ui.add_sized([ui.available_width().min(250.).max(60.),ui.spacing().interact_size.y],
+                    egui::Slider::new(&mut at,0..=total-1).show_value(false).text(crate::dialog::tr("Source Tape"))).changed(){
+                    self.cut_seek_tape(&items,at);
+                }
+                if ui.button(crate::dialog::tr("In")).on_hover_text("Mark first source frame (inclusive)").clicked(){self.cut_mark_source(true);}
+                if ui.button(crate::dialog::tr("Out")).on_hover_text("Mark last source frame (inclusive)").clicked(){self.cut_mark_source(false);}
+                if ui.button(crate::dialog::tr("Clear")).on_hover_text("Clear source marks").clicked(){self.source.cut_marks=None;}
+                if let Some(media)=self.selected_media{
+                    let (first,span)=self.cut_source_range(media);
+                    if let Some(span)=span{
+                        ui.label(format!("{} – {} · {} frames",fps.timecode(first),fps.timecode(first+span-1),span));
+                    }else{ui.weak(crate::dialog::tr("Full source"));}
+                }
+            });
+        });
+        if !self.playing {
+            let position=tape_offset(&items,self.source.media,self.source.frame);
+            self.sound.sync_tape(self.session.project(),tape_key,&items,position,self.source.playing);
+        }
+    }
+
+    fn cut_tape_items(&self) -> Vec<(MediaId, u64)> {
+        self.pool_items()
+            .into_iter()
+            .map(|m| (m.id, m.length.unwrap_or(m.default_duration).max(1)))
+            .collect()
+    }
+
+    fn cut_seek_tape(&mut self, items: &[(MediaId, u64)], frame: u64) {
+        if let Some((id, at)) = tape_frame(items, frame) {
+            self.selected_media = Some(id);
+            self.tick_source(&self.ctx.clone());
+            self.source_go_to(at);
+        }
+    }
+
+    fn cut_mark_source(&mut self, mark_in:bool){
+        let Some(media)=self.source.media.filter(|m|Some(*m)==self.selected_media)else{self.fail("Select the source in Source Tape first");return;};
+        let stamp=(self.epoch,media);
+        let mut marks=self.source.cut_marks.filter(|m|(m.0,m.1)==stamp).unwrap_or((stamp.0,stamp.1,None,None));
+        let frame=self.source.frame.min(self.source_length()-1);
+        self.source.playing=false;
+        if mark_in{
+            marks.2=Some(frame);
+            if marks.3.is_some_and(|end|end<=frame){marks.3=None;}
+        }else{
+            marks.3=Some(frame+1);
+            if marks.2.is_some_and(|start|start>frame){marks.2=None;}
+        }
+        self.source.cut_marks=Some(marks);
+    }
+
+    fn cut_source_range(&self,media:MediaId)->(u64,Option<u64>){
+        let Some((_,_,first,last))=self.source.cut_marks.filter(|m|m.0==self.epoch&&m.1==media)else{return (0,None);};
+        let Some(item)=self.project().media(media)else{return (0,None);};
+        let length=item.length.unwrap_or(item.default_duration).max(1);
+        let first=first.unwrap_or(0).min(length-1);
+        let last=last.unwrap_or(length).clamp(first+1,length);
+        (first,Some(last-first))
+    }
+
+    fn cut_edit_target(&self, kind: TrackKind) -> Option<TrackId> {
+        self.selection
+            .and_then(|id| self.project().clip(id))
+            .map(|(t, _)| t)
+            .filter(|t| t.kind == kind && !t.locked)
+            .or_else(|| {
+                self.project()
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == kind && !t.locked)
+            })
+            .map(|t| t.id)
+    }
+
+    /// Append never moves existing media. Audio-only append places only the source sound.
+    fn cut_append(&mut self, audio_only: bool) {
+        let Some(media) = self.selected_media else {
+            self.fail("Select media in the pool first");
+            return;
+        };
+        let Some(item) = self.project().media(media) else {
+            return;
+        };
+        let kind = if audio_only {
+            TrackKind::Audio
+        } else {
+            item.source.track_kind()
+        };
+        if audio_only
+            && (!item.source.fits(kind)
+                || (item.source.track_kind() == TrackKind::Video && !self.has_sound(media)))
+        {
+            self.fail("Select media with an audio stream");
+            return;
+        }
+        let start = self.project().duration();
+        let (source_in,duration)=self.cut_source_range(media);
+        let with_sound = !audio_only && self.has_sound(media);
+        if let Some(track) = self.cut_edit_target(kind) {
+            if let Some(Outcome::Clip(id)) = self.run(Command::PlaceSourceRange {
+                track,media,start,source_in,duration,insert:false,with_sound,
+            }) {
+                self.select_only(id);
+            }
+        } else if kind == TrackKind::Audio && !self.project().tracks.iter().any(|t| t.kind == kind)
+        {
+            let result =
+                self.session
+                    .dispatch_all_then(vec![Command::AddTrack { kind }], |outcomes| {
+                        if let Some(Outcome::Track(track)) = outcomes.first() {
+                            vec![Command::PlaceSourceRange {track:*track,media,start,source_in,duration,insert:false,with_sound:false}]
+                        } else {
+                            vec![]
+                        }
+                    });
+            match result {
+                Ok(_) => {
+                    let id = self
+                        .project()
+                        .tracks
+                        .iter()
+                        .filter(|t| t.kind == kind)
+                        .flat_map(|t| &t.clips)
+                        .find(|c| c.media == media && c.start == start)
+                        .map(|c| c.id);
+                    if let Some(id) = id {
+                        self.select_only(id);
+                    }
+                }
+                Err(e) => self.fail(e),
+            }
+        } else {
+            self.fail("No unlocked track for the selected media");
+        }
+    }
+
+    /// Insert at the nearest edit point on the destination track, earlier on a tie.
+    fn cut_smart_insert(&mut self) {
+        let Some(media) = self.selected_media else {
+            self.fail("Select media in the pool first");
+            return;
+        };
+        let Some(kind) = self.project().media(media).map(|m| m.source.track_kind()) else {
+            return;
+        };
+        let Some(track) = self.cut_edit_target(kind) else {
+            self.fail("No unlocked destination track");
+            return;
+        };
+        let start = self
+            .project()
+            .track(track)
+            .map(|t| nearest_edit(t, self.playhead))
+            .unwrap_or(self.playhead);
+        let with_sound = self.has_sound(media);
+        let (source_in,duration)=self.cut_source_range(media);
+        if let Some(Outcome::Clip(id)) = self.run(Command::PlaceSourceRange {
+            track,media,start,source_in,duration,insert:true,with_sound,
+        }) {
+            self.select_only(id);
+            self.go_to(start);
+        }
+    }
+
+    /// Atomic source-range ripple overwrite of a synchronized picture/audio pair or independent clip.
+    fn cut_ripple_overwrite(&mut self) {
+        let Some(media) = self.selected_media else {
+            self.fail("Select media in the pool first");
+            return;
+        };
+        let Some(kind) = self.project().media(media).map(|m| m.source.track_kind()) else {
+            return;
+        };
+        let Some(track) = self.cut_edit_target(kind) else {
+            self.fail("No unlocked destination track");
+            return;
+        };
+        let Some((clip, start)) = self
+            .project()
+            .track(track)
+            .and_then(|t| picasso_core::Project::clip_at(t, self.playhead))
+            .map(|c| (c.id, c.start))
+        else {
+            self.fail("Place the playhead inside a clip on the destination track");
+            return;
+        };
+        let (source_in,duration)=self.cut_source_range(media);
+        let with_sound=self.has_sound(media);
+        if let Some(Outcome::Clip(id))=self.run(Command::RippleOverwrite{clip,media,source_in,duration,with_sound}){
+            self.select_only(id);
+            self.go_to(start);
+        }
     }
 
     /// The level meter at the right.
@@ -954,7 +1312,8 @@ impl StudioApp {
         let span = bottom - top;
         for (label, share) in METER_LABELS {
             let y = top + span * share;
-            crate::i18n::paint_text(&p,
+            crate::i18n::paint_text(
+                &p,
                 pos2(l.p(1880.0, 0.0).x, y),
                 Align2::RIGHT_CENTER,
                 label,
@@ -1019,7 +1378,6 @@ impl StudioApp {
             Color32::from_rgb(11, 11, 13),
         );
         let y = 500.0;
-        let mut planned: Option<&str> = None;
 
         // Sending clips to the timeline: picture and sound, then the edits.
         if self
@@ -1031,7 +1389,7 @@ impl StudioApp {
             )
             .clicked()
         {
-            self.insert_edit();
+            self.cut_append(false);
         }
         if self
             .tool(
@@ -1042,9 +1400,19 @@ impl StudioApp {
             )
             .clicked()
         {
-            self.insert_edit();
+            self.cut_append(true);
         }
-        self.tool(ui, l.p(415.0, y), Icon::SmartInsert, t("", 36.0).dim());
+        if self
+            .tool(
+                ui,
+                l.p(415.0, y),
+                Icon::SmartInsert,
+                t("Smart insert at nearest edit", 36.0),
+            )
+            .clicked()
+        {
+            self.cut_smart_insert();
+        }
         if self
             .tool(
                 ui,
@@ -1078,19 +1446,32 @@ impl StudioApp {
         {
             self.place_on_top_edit();
         }
-        self.tool(ui, l.p(577.0, y), Icon::RippleOverwrite, t("", 36.0).dim());
+        if self
+            .tool(
+                ui,
+                l.p(577.0, y),
+                Icon::RippleOverwrite,
+                t("Ripple overwrite selected source range (linked picture/sound)", 36.0),
+            )
+            .clicked()
+        {
+            self.cut_ripple_overwrite();
+        }
         if self
             .tool(
                 ui,
                 l.p(620.0, y),
                 Icon::SourceOverlay,
-                t("Source overwrite", 36.0),
+                t("Overwrite with selected source", 36.0),
             )
             .clicked()
         {
-            self.place_on_top_edit();
+            self.overwrite_edit();
         }
-        for x in [845.0, 885.0, 930.0] {
+        if self.tool(ui,l.p(845.0,y),Icon::Scissors,t("Blade edit mode (B)",34.0).color(if self.extra.blade_mode {theme::ACCENT}else{theme::ICON})).clicked() {
+            self.do_act(&self.ctx.clone(),if self.extra.blade_mode {Act::SelectionMode}else{Act::BladeMode});
+        }
+        for x in [885.0, 930.0] {
             self.tool(ui, l.p(x, y), Icon::Overlay, t("", 34.0).dim());
         }
 
@@ -1109,7 +1490,7 @@ impl StudioApp {
                     Icon::PoiEnd => self.do_act(&self.ctx.clone(), Act::MarkOut),
                     Icon::FilmPlay => self.do_act(&self.ctx.clone(), Act::PlayAround),
                     Icon::Mic => self.voice_over(),
-                    _ => planned = Some(hint),
+                    _ => {}
                 }
             }
         }
@@ -1230,7 +1611,8 @@ impl StudioApp {
             self.go_to_edit(false);
         }
         let tcg = format!("TCG {}", self.tc(self.playhead as i64));
-        crate::i18n::paint_text(&painter,
+        crate::i18n::paint_text(
+            &painter,
             l.p(1696.0, y),
             Align2::LEFT_CENTER,
             tcg,
@@ -1238,14 +1620,211 @@ impl StudioApp {
             theme::WHITE,
         );
         paint_scaled(&painter, l.p(1830.0, y), Icon::Chevron, theme::ICON, ICON);
-        if self
-            .tool(ui, l.p(1886.0, y), Icon::Menu, t("More", 40.0))
-            .clicked()
-        {
-            planned = Some("The transport menu");
+        let menu = self.tool(ui, l.p(1886.0, y), Icon::Menu, t("Transport options", 40.0));
+        egui::Popup::menu(&menu).show(|ui| {
+            let ctx = self.ctx.clone();
+            for (name, action) in [
+                ("Play around", Act::PlayAround),
+                ("Play reverse", Act::PlayReverse),
+                ("Mark In", Act::MarkIn),
+                ("Mark Out", Act::MarkOut),
+                ("Clear In and Out", Act::ClearInOut),
+            ] {
+                if ui.button(name).clicked() {
+                    self.do_act(&ctx, action);
+                    ui.close();
+                }
+            }
+        });
+    }
+}
+
+fn nearest_edit(track: &picasso_core::Track, at: u64) -> u64 {
+    track
+        .clips
+        .iter()
+        .flat_map(|c| [c.start, c.end()])
+        .min_by_key(|&f| (f.abs_diff(at), f))
+        .unwrap_or(at)
+}
+
+fn tape_offset(items: &[(MediaId, u64)], media: Option<MediaId>, frame: u64) -> u64 {
+    let mut at = 0u64;
+    for &(id, n) in items {
+        if Some(id) == media {
+            return at.saturating_add(frame.min(n.saturating_sub(1)));
         }
-        if let Some(what) = planned {
-            self.planned(what);
+        at = at.saturating_add(n);
+    }
+    0
+}
+
+fn tape_frame(items: &[(MediaId, u64)], frame: u64) -> Option<(MediaId, u64)> {
+    let mut left = frame;
+    for &(id, len) in items {
+        if left < len {
+            return Some((id, left));
         }
+        left = left.saturating_sub(len);
+    }
+    items.last().map(|&(id, len)| (id, len.saturating_sub(1)))
+}
+
+#[cfg(test)]
+mod cut_workflow_tests {
+    use super::*;
+    #[test]
+    fn tape_scrub_crosses_real_media_boundaries() {
+        let items = [(MediaId(7), 5), (MediaId(8), 10)];
+        assert_eq!(tape_frame(&items, 4), Some((MediaId(7), 4)));
+        assert_eq!(tape_frame(&items, 5), Some((MediaId(8), 0)));
+        assert_eq!(tape_frame(&items, 99), Some((MediaId(8), 9)));
+        assert_eq!(tape_offset(&items, Some(MediaId(8)), 3), 8);
+    }
+
+    #[test]
+    fn cut_source_marks_drive_append_insert_and_linked_ripple(){
+        let ctx=Context::default();let mut app=StudioApp::new(&ctx);
+        let Some(Outcome::Media(old))=app.run(Command::AddMedia{name:"Old".into(),source:picasso_core::MediaSource::Video{path:"old.mov".into()},length:Some(50),default_duration:50})else{panic!()};
+        let Some(Outcome::Media(replacement))=app.run(Command::AddMedia{name:"Marked still".into(),source:picasso_core::MediaSource::Solid{rgb:[90,80,70]},length:None,default_duration:40})else{panic!()};
+        let track=app.project().tracks[0].id;
+        let Some(Outcome::Clip(target))=app.run(Command::AddClip{track,media:old,start:0,duration:Some(20),with_sound:true})else{panic!()};
+        let Some(Outcome::Clip(tail))=app.run(Command::AddClip{track,media:old,start:20,duration:Some(20),with_sound:true})else{panic!()};
+        let tail_sound=app.project().linked_to(tail)[0];
+        let stamp=app.project().to_json().unwrap();
+        app.selected_media=Some(replacement);app.tick_source(&ctx);
+        app.source_go_to(4);app.cut_mark_source(true);
+        app.source_go_to(13);app.cut_mark_source(false);
+        assert_eq!(app.cut_source_range(replacement),(4,Some(10)));
+        app.go_to(5);app.cut_ripple_overwrite();
+        assert!(app.project().clip(target).is_none());
+        let made=app.selection.unwrap();
+        let c=app.project().clip(made).unwrap().1;
+        assert_eq!((c.source_in,c.duration,c.start),(4,10,0));
+        assert_eq!(app.project().clip(tail).unwrap().1.start,10);
+        assert_eq!(app.project().clip(tail_sound).unwrap().1.start,10);
+        assert!(app.session.undo());assert_eq!(app.project().to_json().unwrap(),stamp);
+        app.cut_append(false);
+        let c=app.project().clip(app.selection.unwrap()).unwrap().1;
+        assert_eq!((c.source_in,c.duration,c.start),(4,10,40));
+        assert!(app.session.undo());
+        app.go_to(18);app.cut_smart_insert();
+        let c=app.project().clip(app.selection.unwrap()).unwrap().1;
+        assert_eq!((c.source_in,c.duration,c.start),(4,10,20));
+        assert_eq!(app.project().clip(tail).unwrap().1.start,30);
+        assert_eq!(app.project().clip(tail_sound).unwrap().1.start,30);
+        let restored=picasso_core::Project::from_json(&app.project().to_json().unwrap()).unwrap();
+        assert_eq!(restored.clip(app.selection.unwrap()).unwrap().1.source_in,4);
+    }
+
+    #[test]
+    fn append_smart_insert_and_ripple_overwrite_are_real_undoable_edits() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        let media =
+            |app: &mut StudioApp, name: &str, duration: u64| match app.run(Command::AddMedia {
+                name: name.into(),
+                source: picasso_core::MediaSource::Solid {
+                    rgb: [80, 100, 150],
+                },
+                length: None,
+                default_duration: duration,
+            }) {
+                Some(Outcome::Media(id)) => id,
+                _ => panic!("media"),
+            };
+        let a = media(&mut app, "first", 10);
+        let b = media(&mut app, "second", 20);
+        app.selected_media = Some(a);
+        app.cut_append(false);
+        app.go_to(2);
+        app.selected_media = Some(b);
+        app.cut_append(false);
+        assert_eq!(app.project().duration(), 30);
+        assert_eq!(
+            app.project()
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .find(|c| c.media == b)
+                .unwrap()
+                .start,
+            10
+        );
+        app.go_to(8);
+        app.selected_media = Some(a);
+        app.cut_smart_insert();
+        assert_eq!(app.project().duration(), 40);
+        assert_eq!(app.playhead, 10);
+        assert_eq!(
+            app.project()
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .find(|c| c.media == b)
+                .unwrap()
+                .start,
+            20
+        );
+        assert!(app.session.undo());
+        assert_eq!(app.project().duration(), 30);
+        app.go_to(3);
+        app.selected_media = Some(b);
+        app.cut_ripple_overwrite();
+        assert_eq!(app.project().duration(), 40);
+        assert!(app.session.undo());
+        assert_eq!(app.project().duration(), 30);
+        // Tape scrubbing chooses the second source frame without changing the edit.
+        let items = app.cut_tape_items();
+        app.cut_seek_tape(&items, 13);
+        assert_eq!(app.source.media, Some(b));
+        assert_eq!(app.source.frame, 3);
+        assert_eq!(app.project().duration(), 30);
+        let mut rendered = false;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            rendered = app.source_texture(ui.ctx()).is_some();
+        });
+        output.textures_delta.clear();
+        assert!(rendered);
+
+        // A selected audio file appends just sound, without adding a picture clip.
+        let Some(Outcome::Media(audio)) = app.run(Command::AddMedia {
+            name: "Audio".into(),
+            source: picasso_core::MediaSource::Audio {
+                path: "audio-test.wav".into(),
+            },
+            length: Some(12),
+            default_duration: 12,
+        }) else {
+            panic!("audio media")
+        };
+        let video_count = app
+            .project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.clips.len())
+            .sum::<usize>();
+        app.selected_media = Some(audio);
+        app.cut_append(true);
+        assert_eq!(app.project().duration(), 42);
+        assert_eq!(
+            app.project()
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Video)
+                .map(|t| t.clips.len())
+                .sum::<usize>(),
+            video_count
+        );
+        assert!(app
+            .project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .flat_map(|t| &t.clips)
+            .any(|c| c.media == audio && c.start == 30));
+        assert!(app.session.undo());
+        assert_eq!(app.project().duration(), 30);
     }
 }

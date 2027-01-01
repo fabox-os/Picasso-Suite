@@ -1,0 +1,25 @@
+Edit Media Metadata...|미디어 메타데이터 편집...
+Cut at Nearest Beat|가까운 비트에서 자르기
+Cut Selected Clips on Beats|선택 클립을 비트에 맞춰 자르기
+Beat and Custom Looks...|비트 및 사용자 룩...
+Corner Pin (Free)|자유 코너 핀
+Warper (3×3)|왜곡 (3×3)
+Production Effects|제작 효과
+Drop Shadow|그림자
+Stop Motion|스톱 모션
+Night Vision|야간 투시
+Camera Overlays|카메라 오버레이
+Night Vision Overlay|야간 투시 오버레이
+Binoculars Overlay|쌍안경 오버레이
+CCTV Overlay|CCTV 오버레이
+DSLR Overlay|DSLR 오버레이
+Video Camera Overlay|비디오 카메라 오버레이
+Video Call Overlay|영상 통화 오버레이
+Drone Overlay|드론 오버레이
+Motion Smoothing|모션 스무딩
+Audio Spectrum Bars|오디오 스펙트럼 막대
+Audio Waveform Line|오디오 파형 선
+Particles|파티클
+Bus Format...|버스 형식...
+AI Editing / MCP Setup...|AI 편집 / MCP 설정...
+IMF Package (HD SDR)...|IMF 패키지 (HD SDR)...

@@ -187,6 +187,7 @@ impl eframe::App for Window {
                 })
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
         match page {
             Some(Some(page)) => self.app.set_page(page),
             Some(None) => {
@@ -332,8 +333,49 @@ fn prefer_x11_for_drops(mut options: eframe::NativeOptions) -> eframe::NativeOpt
     options
 }
 
+/// Native filters run in a disposable copy of the exact app executable, before any window,
+/// audio, graphics or normal project loading. No plugin path is accepted from a project file.
+#[cfg(not(target_arch = "wasm32"))]
+fn dispatch_openfx_worker() {
+    let mut args = std::env::args_os().skip(1);
+    let Some(action) = args.next() else { return };
+    #[cfg(all(target_os="linux",target_arch="x86_64"))]
+    if action=="--face-matte-worker" {
+        let (Some(directory),None)=(args.next(),args.next()) else { std::process::exit(2); };
+        let success=picasso_segment::face_worker_entry(std::path::Path::new(&directory)).is_ok();
+        std::process::exit(if success{0}else{1});
+    }
+    if action=="--segment-worker" {
+        let (Some(directory),None)=(args.next(),args.next()) else {
+            eprintln!("Invalid foreground worker arguments");
+            std::process::exit(2);
+        };
+        let success=picasso_segment::worker_entry(std::path::Path::new(&directory)).is_ok();
+        std::process::exit(if success{0}else{1});
+    }
+    if action != "--ofx-worker" && action != "--ofx-cpu-worker" {
+        return;
+    }
+    let (Some(binary), Some(output), None) = (args.next(), args.next(), args.next()) else {
+        eprintln!("Invalid OpenFX worker arguments");
+        std::process::exit(2);
+    };
+    let (binary, output) = (std::path::Path::new(&binary), std::path::Path::new(&output));
+    let result = if action == "--ofx-worker" {
+        picasso_ofx::worker_entry(binary, output)
+    } else {
+        picasso_ofx::cpu::cpu_worker_entry(binary, output)
+    };
+    if let Err(error) = result {
+        eprintln!("OpenFX worker: {error}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    dispatch_openfx_worker();
     if std::env::args().any(|a| a == "--menu-status") {
         println!("{}", picasso_ui::menu_status_markdown());
         return Ok(());
@@ -383,6 +425,7 @@ fn main() -> eframe::Result {
     let options = prefer_x11_for_drops(options);
     // This session's log, kept in memory (Help > Export Log File saves it).
     picasso_ui::session_log::start();
+    StudioApp::start_hardware_check();
     let result = eframe::run_native(
         "Picasso Suite",
         options,
@@ -416,6 +459,8 @@ fn main() -> eframe::Result {
             if let Some(page) = args.iter().find_map(|a| a.strip_prefix("--page=")) {
                 app.show_page(page);
             }
+            if args.iter().any(|a| a == "--review-window") { app.open_review_workspace(); }
+            if args.iter().any(|a| a == "--clean-feed") { app.open_clean_feed(); }
             // Files or a page on the command line go straight to the editor.
             if args.iter().any(|a| a == "--projects") {
                 app.show_project_manager();
@@ -425,6 +470,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Window::new(app)))
         }),
     );
+    StudioApp::finish_hardware_check();
     if let Err(e) = &result {
         picasso_ui::session_log::note("ERROR", &format!("the window could not run: {e}"));
     }

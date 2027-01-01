@@ -1,0 +1,19 @@
+Optimised Media|الوسائط المحسّنة
+Use optimised media|استخدام الوسائط المحسّنة
+Optimised|محسّنة
+Waiting|قيد الانتظار
+Not optimised|غير محسّنة
+Read as it is|قراءة الأصل
+Optimise All|تحسين الكل
+Cancel|إلغاء
+Delete Copies|حذف النسخ
+Delete All|حذف الكل
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|نسخ صغيرة من ملفات الفيديو في مجموعة الوسائط، يسهل فك ترميزها بسرعة لكي يعمل الخط الزمني والعارض بسلاسة. تُحفظ في مجلد البيانات وتشاركها جميع المشاريع؛ يستخدم التصدير الملفات الأصلية ما لم تُحدّد خلاف ذلك في صفحة التسليم.
+The viewer plays the copies when there are any|يعرض العارض النسخ عند توفرها
+The media pool has no video files.|لا توجد ملفات فيديو في مجموعة الوسائط.
+Optimising... {}%|جارٍ التحسين... {}%
+Makes a copy of every video in the media pool|ينشئ نسخة من كل فيديو في مجموعة الوسائط
+Stops making copies; the ones already made are kept|يوقف إنشاء النسخ ويحتفظ بالنسخ المكتملة
+Deletes the copies of this project's video files|يحذف نسخ ملفات الفيديو لهذا المشروع
+Deletes every optimised copy, for every project|يحذف جميع النسخ المحسّنة لكل المشاريع
+Kept in {}|محفوظة في {}

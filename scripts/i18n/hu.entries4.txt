@@ -1,0 +1,25 @@
+Edit Media Metadata...|Média metaadatok módosítása...
+Cut at Nearest Beat|Vágás legközelebbi ütemre
+Cut Selected Clips on Beats|Kijelölt klipek vágása ütemre
+Beat and Custom Looks...|Ütem és egyedi megjelenés...
+Corner Pin (Free)|Szabad sarkok
+Warper (3×3)|Torzítás (3×3)
+Production Effects|Produkciós effektek
+Drop Shadow|Vetett árnyék
+Stop Motion|Stop motion
+Night Vision|Éjjellátás
+Camera Overlays|Kamerarétegek
+Night Vision Overlay|Éjjellátó réteg
+Binoculars Overlay|Távcsőréteg
+CCTV Overlay|CCTV-réteg
+DSLR Overlay|DSLR-réteg
+Video Camera Overlay|Videokamera-réteg
+Video Call Overlay|Videóhívás-réteg
+Drone Overlay|Drónréteg
+Motion Smoothing|Mozgássimítás
+Audio Spectrum Bars|Hangszínkép-oszlopok
+Audio Waveform Line|Hanghullámvonal
+Particles|Részecskék
+Bus Format...|Buszformátum...
+AI Editing / MCP Setup...|AI-vágás / MCP beállítás...
+IMF Package (HD SDR)...|IMF-csomag (HD SDR)...

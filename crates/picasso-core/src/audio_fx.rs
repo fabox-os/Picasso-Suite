@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio_effect::AudioEffect;
+use crate::audio_effect::{AudioEffect, AudioEffectKind, MAX_PARAMS};
 
 /// A three-band equaliser: a low shelf, a bell in the middle and a high shelf.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +117,63 @@ impl Compressor {
 
 /// The most sound effects one track can carry.
 pub const MAX_CHAIN: usize = 8;
+/// The longest deliberate extension after a track's final clip.
+pub const MAX_TAIL_SECONDS: f64 = 10.0;
+
+/// Absolute timeline position in mixer samples (48 kHz), not source-media time. This keeps
+/// automation at the same real time if the timeline frame rate changes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioFxKey {
+    pub sample: u64,
+    pub value: f32,
+}
+
+/// One automatable knob on a track effect, with bounded ordered points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioFxLane {
+    pub effect: usize,
+    pub knob: usize,
+    pub kind: AudioEffectKind,
+    pub keys: Vec<AudioFxKey>,
+}
+
+pub const MAX_AUDIO_FX_KEYS: usize = 256;
+const MAX_AUDIO_FX_LANES: usize = MAX_CHAIN * MAX_PARAMS;
+const MAX_AUDIO_FX_SAMPLE: u64 = 1 << 60;
+
+impl AudioFxLane {
+    /// Linear interpolation, holding the first/last value outside the keyed interval.
+    pub fn value_at(&self, sample: u64) -> Option<f32> {
+        let first = self.keys.first()?;
+        let upper = self.keys.partition_point(|key| key.sample <= sample);
+        if upper == 0 {
+            return Some(first.value);
+        }
+        let a = self.keys[upper - 1];
+        let Some(b) = self.keys.get(upper) else {
+            return Some(a.value);
+        };
+        let f = (sample - a.sample) as f64 / (b.sample - a.sample).max(1) as f64;
+        Some((f64::from(a.value) + (f64::from(b.value) - f64::from(a.value)) * f) as f32)
+    }
+
+    fn sanitized(mut self, chain: &[AudioEffect]) -> Option<Self> {
+        let effect = chain.get(self.effect)?;
+        if effect.kind != self.kind {
+            return None;
+        }
+        let spec = effect.kind.params().get(self.knob)?;
+        self.keys
+            .retain(|key| key.value.is_finite() && key.sample <= MAX_AUDIO_FX_SAMPLE);
+        for key in &mut self.keys {
+            key.value = key.value.clamp(spec.min, spec.max);
+        }
+        self.keys.sort_by_key(|key| key.sample);
+        self.keys.dedup_by_key(|key| key.sample);
+        self.keys.truncate(MAX_AUDIO_FX_KEYS);
+        (!self.keys.is_empty()).then_some(self)
+    }
+}
 
 /// The effects of one track.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +185,17 @@ pub struct TrackFx {
     /// the compressor.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<AudioEffect>,
+    /// Explicitly extend the timeline for the decay of wet delay/reverb effects. Off by default
+    /// to keep the duration of existing edits unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ring_out: bool,
+    /// Track effect knob keyframes; older projects and static presets omit the collection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<AudioFxLane>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl TrackFx {
@@ -135,16 +203,189 @@ impl TrackFx {
         !self.eq.is_active() && !self.dynamics.enabled && self.chain.is_empty()
     }
 
+    pub fn lane(&self, effect: usize, knob: usize) -> Option<&AudioFxLane> {
+        let kind = self.chain.get(effect)?.kind;
+        self.automation
+            .iter()
+            .find(|lane| lane.effect == effect && lane.knob == knob && lane.kind == kind)
+    }
+
+    pub fn effect_value_at(&self, effect: usize, knob: usize, sample: u64) -> Option<f32> {
+        let item = self.chain.get(effect)?;
+        item.kind.params().get(knob)?;
+        self.lane(effect, knob)
+            .and_then(|l| l.value_at(sample))
+            .or(Some(item.params[knob]))
+    }
+
+    /// Adds/replaces a key at an exact timeline sample, enforcing the per-knob point limit.
+    pub fn set_effect_key(&mut self, effect: usize, knob: usize, sample: u64, value: f32) -> bool {
+        let Some(item) = self.chain.get(effect) else {
+            return false;
+        };
+        let Some(spec) = item.kind.params().get(knob) else {
+            return false;
+        };
+        if !value.is_finite() || sample > MAX_AUDIO_FX_SAMPLE {
+            return false;
+        }
+        let index = self
+            .automation
+            .iter()
+            .position(|lane| lane.effect == effect && lane.knob == knob && lane.kind == item.kind);
+        let index = match index {
+            Some(n) => n,
+            None => {
+                if self.automation.len() >= MAX_AUDIO_FX_LANES {
+                    return false;
+                }
+                self.automation.push(AudioFxLane {
+                    effect,
+                    knob,
+                    kind: item.kind,
+                    keys: Vec::new(),
+                });
+                self.automation.len() - 1
+            }
+        };
+        let keys = &mut self.automation[index].keys;
+        let key = AudioFxKey {
+            sample,
+            value: value.clamp(spec.min, spec.max),
+        };
+        match keys.binary_search_by_key(&sample, |k| k.sample) {
+            Ok(n) => keys[n] = key,
+            Err(n) => {
+                if keys.len() >= MAX_AUDIO_FX_KEYS {
+                    return false;
+                }
+                keys.insert(n, key);
+            }
+        }
+        true
+    }
+
+    pub fn remove_effect_key(&mut self, effect: usize, knob: usize, sample: u64) {
+        for lane in &mut self.automation {
+            if lane.effect == effect && lane.knob == knob {
+                lane.keys.retain(|key| key.sample != sample);
+            }
+        }
+        self.automation.retain(|lane| !lane.keys.is_empty());
+    }
+
+    pub fn clear_effect_lane(&mut self, effect: usize, knob: usize) {
+        self.automation
+            .retain(|lane| !(lane.effect == effect && lane.knob == knob));
+    }
+
+    pub fn clear_effect_keys(&mut self, effect: usize) {
+        self.automation.retain(|lane| lane.effect != effect);
+    }
+
+    /// Move automation with the effect rather than accidentally animating a reordered neighbour.
+    pub fn swap_effects(&mut self, a: usize, b: usize) {
+        if a >= self.chain.len() || b >= self.chain.len() {
+            return;
+        }
+        self.chain.swap(a, b);
+        for lane in &mut self.automation {
+            if lane.effect == a {
+                lane.effect = b;
+            } else if lane.effect == b {
+                lane.effect = a;
+            }
+        }
+    }
+    pub fn remove_effect(&mut self, index: usize) {
+        if index >= self.chain.len() {
+            return;
+        }
+        self.chain.remove(index);
+        self.clear_effect_keys(index);
+        for lane in &mut self.automation {
+            if lane.effect > index {
+                lane.effect -= 1;
+            }
+        }
+    }
+
+    /// The sampled knob state, from the static values and all valid keyed lanes. Reuses the
+    /// caller's small buffer for every audio segment, avoiding allocation after the first.
+    pub fn effects_at(&self, sample: u64, out: &mut Vec<AudioEffect>) {
+        out.clear();
+        out.extend_from_slice(&self.chain);
+        for lane in &self.automation {
+            if let Some(effect) = out.get_mut(lane.effect) {
+                if effect.kind == lane.kind && lane.knob < effect.kind.params().len() {
+                    if let Some(value) = lane.value_at(sample) {
+                        effect.params[lane.knob] = value;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bounded natural decay time for the serial chain. Each effect is estimated from its real
+    /// delay/feedback values. Serial wet stages can each contribute their own delay.
+    pub fn natural_tail_seconds(&self) -> f64 {
+        self.chain
+            .iter()
+            .take(MAX_CHAIN)
+            .enumerate()
+            .map(|(index, fx)| {
+                // Bound for the greatest wet delay/feedback values anywhere in this lane.
+                let mut largest = *fx;
+                for lane in &self.automation {
+                    if lane.effect == index
+                        && lane.kind == fx.kind
+                        && lane.knob < fx.kind.params().len()
+                    {
+                        if let Some(key) = lane
+                            .keys
+                            .iter()
+                            .max_by(|a, b| a.value.abs().total_cmp(&b.value.abs()))
+                        {
+                            largest.params[lane.knob] = key.value;
+                        }
+                    }
+                }
+                largest.tail_seconds()
+            })
+            .sum::<f64>()
+            .clamp(0.0, MAX_TAIL_SECONDS)
+    }
+
+    pub fn ring_out_seconds(&self) -> f64 {
+        if self.ring_out {
+            self.natural_tail_seconds()
+        } else {
+            0.0
+        }
+    }
+
     pub fn sanitized(self) -> Self {
+        let ring_out = self.ring_out && !self.chain.is_empty();
+        let chain: Vec<_> = self
+            .chain
+            .into_iter()
+            .take(MAX_CHAIN)
+            .map(AudioEffect::sanitized)
+            .collect();
+        let mut automation: Vec<_> = self
+            .automation
+            .into_iter()
+            .take(MAX_AUDIO_FX_LANES)
+            .filter_map(|lane| lane.sanitized(&chain))
+            .collect();
+        automation.sort_by_key(|lane| (lane.effect, lane.knob));
+        automation.dedup_by_key(|lane| (lane.effect, lane.knob));
         Self {
+            ring_out,
             eq: self.eq.sanitized(),
             dynamics: self.dynamics.sanitized(),
-            chain: self
-                .chain
-                .into_iter()
-                .take(MAX_CHAIN)
-                .map(AudioEffect::sanitized)
-                .collect(),
+            chain,
+            automation,
         }
     }
 }
@@ -152,6 +393,38 @@ impl TrackFx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_keyframes_interpolate_roundtrip_reorder_and_are_bounded() {
+        let mut fx = TrackFx::default();
+        fx.chain.push(AudioEffect::new(AudioEffectKind::Echo));
+        fx.chain.push(AudioEffect::new(AudioEffectKind::Limiter));
+        assert!(fx.set_effect_key(1, 0, 0, 0.0));
+        assert!(fx.set_effect_key(1, 0, 48_000, 12.0));
+        assert_eq!(fx.effect_value_at(1, 0, 24_000), Some(6.0));
+        assert_eq!(fx.effect_value_at(1, 0, 100_000), Some(12.0));
+        assert!(!fx.set_effect_key(1, 0, 100, f32::NAN));
+        assert!(!fx.set_effect_key(1, 9, 100, 2.0));
+        let saved = serde_json::to_string(&fx).unwrap();
+        let mut reopened: TrackFx = serde_json::from_str(&saved).unwrap();
+        reopened = reopened.sanitized();
+        assert_eq!(reopened, fx);
+        reopened.swap_effects(0, 1);
+        assert_eq!(reopened.chain[0].kind, AudioEffectKind::Limiter);
+        assert_eq!(reopened.effect_value_at(0, 0, 24_000), Some(6.0));
+        assert!(reopened.lane(1, 0).is_none());
+        reopened.remove_effect(1);
+        assert_eq!(reopened.effect_value_at(0, 0, 24_000), Some(6.0));
+        reopened.remove_effect_key(0, 0, 0);
+        assert_eq!(reopened.effect_value_at(0, 0, 0), Some(12.0));
+        reopened.remove_effect_key(0, 0, 48_000);
+        assert_eq!(reopened.effect_value_at(0, 0, 24_000), Some(0.0));
+        assert!(reopened.automation.is_empty());
+        assert!(serde_json::from_str::<TrackFx>("{}")
+            .unwrap()
+            .automation
+            .is_empty());
+    }
 
     #[test]
     fn settings_are_kept_in_range() {

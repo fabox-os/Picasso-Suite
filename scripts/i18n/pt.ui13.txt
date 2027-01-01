@@ -1,0 +1,24 @@
+Create or open a project and choose its frame rate and canvas size.|Crie ou abra um projeto e escolha a taxa de fotogramas e a resolução.
+Import clips, make bins and review their metadata before editing.|Importe clips, crie pastas e reveja os metadados antes de editar.
+Use Media Management for optimised copies or relink missing files.|Use a gestão de multimédia para criar cópias otimizadas ou religar ficheiros em falta.
+Import a still image, select it in an album and compare its original and edited preview.|Importe uma imagem, selecione-a num álbum e compare o original com a pré-visualização editada.
+Adjust crop, rotation and color without changing the source file.|Ajuste o recorte, a rotação e a cor sem alterar o ficheiro original.
+Export the selected photo as PNG; Undo restores the previous adjustment.|Exporte a fotografia selecionada em PNG; Desfazer repõe o ajuste anterior.
+Switch to Source Tape to browse the current bin as one picture-preview strip.|Mude para a fita de origem para percorrer a pasta atual numa única faixa de pré-visualização.
+Use Append to add footage at the end, or Smart Insert to insert at the nearest edit point.|Use Acrescentar para colocar material no fim ou Inserção inteligente no ponto de edição mais próximo.
+Choose Blade Edit Mode and click inside a clip to split at that frame. Return to Selection Mode with A.|Escolha o modo lâmina e clique dentro de um clip para o dividir nesse fotograma. Volte à seleção com A.
+Drag media into the timeline; use In/Out to mark its playback range.|Arraste multimédia para a timeline e use In/Out para marcar o intervalo de reprodução.
+Use B for Blade, A for Selection and T for Trim. Undo an edit with Ctrl+Z (default).|Use B para lâmina, A para seleção e T para corte. Desfaça uma edição com Ctrl+Z (predefinição).
+Select an adjacent edit to audition and apply a precise roll in Trim Editor.|Selecione uma edição adjacente para a pré-visualizar e aplicar um ajuste preciso no editor de corte.
+Select a picture clip and open Spectra to see the ordered effect stages.|Selecione um clip de imagem e abra o Spectra para ver as etapas dos efeitos.
+Add or rearrange tools; enable/bypass to compare actual output.|Adicione ou reordene ferramentas; ative e desative para comparar o resultado real.
+Use motion tracking or Corner Pin to position overlays; native third-party effects require explicit approval.|Use o seguimento de movimento ou a fixação de cantos para posicionar sobreposições; efeitos externos exigem autorização explícita.
+Choose a timeline clip and add a serial color node.|Escolha um clip da timeline e adicione um nó de cor em série.
+Set exposure and balance with the wheels or primary bars; consult scopes.|Ajuste a exposição e o equilíbrio nas rodas ou barras primárias; consulte os instrumentos de análise.
+Grab a still for split/wipe compare, or use Lightbox to browse graded shots.|Capture uma imagem para comparar por divisão ou cortina, ou use a caixa de luz para rever planos corrigidos.
+Select the recording device; assign mono inputs or a stereo pair to each armed track.|Selecione o dispositivo de gravação e atribua entradas mono ou um par estéreo a cada pista armada.
+Set tracks' levels, pan and bus routing, and observe live meters.|Defina os níveis, o panorama e o encaminhamento para buses das pistas e observe os medidores.
+Analyse beats, add markers or use ADR cues and effect automation where the project calls for them.|Analise batidas, adicione marcadores ou use indicações ADR e automação de efeitos quando necessário.
+Select a range, codec and export destination; add a render job and verify the actual output.|Selecione o intervalo, o codec e o destino; adicione uma tarefa de renderização e verifique o resultado.
+Exchange editable timelines with AAF, XML or OTIO within their documented capabilities.|Troque timelines editáveis em AAF, XML ou OTIO dentro das capacidades documentadas.
+Save a project snapshot before AI-assisted editing through Help > AI Editing / MCP Setup.|Guarde uma cópia do projeto antes de editar com IA através de Ajuda > Edição IA / Configurar MCP.

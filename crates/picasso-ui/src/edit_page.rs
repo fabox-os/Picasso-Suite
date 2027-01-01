@@ -258,7 +258,6 @@ impl StudioApp {
             (1880.0, Icon::Tools, "Inspector", 0.82),
             (1960.0, Icon::ChevronBox, "Toolbar", 0.85),
         ];
-        let mut planned: Option<&str> = None;
         for (x, icon, hint, size) in tools {
             let color = match icon {
                 Icon::Tools if self.inspector_open => theme::WHITE,
@@ -276,12 +275,9 @@ impl StudioApp {
                     Icon::Mixer => self.page = crate::app::Page::Audio,
                     Icon::Tools => self.inspector_open = !self.inspector_open,
                     Icon::Diamonds => self.inspector_open = true,
-                    _ => planned = Some(hint),
+                    _ => { self.workspace_toolbar_action(hint); },
                 }
             }
-        }
-        if let Some(what) = planned {
-            self.planned(what);
         }
     }
 
@@ -393,7 +389,8 @@ impl StudioApp {
         let y = 120.0;
         if self.effects_library_open {
             // The Effects Library takes the media pool's place in the left columns.
-            self.effects_library.header(ui, e.rect(3.0, 100.0, 688.0, TOOLBAR2_END));
+            self.effects_library
+                .header(ui, e.rect(3.0, 100.0, 688.0, TOOLBAR2_END));
         } else {
             self.edit_pool_toolbar(ui, e, y);
         }
@@ -417,7 +414,7 @@ impl StudioApp {
         e.icon(191.0, y, Icon::Unlink, ICON, 0.85);
         e.icon(248.0, y, Icon::ImportImage, ICON, 0.85);
         e.chevron(285.0, y, GREY);
-        e.icon(336.0, y, Icon::Cloud, ICON, 0.9);
+        e.icon(336.0, y, Icon::Cloud, DIM, 0.9);
         e.label(397.0, y, Align2::CENTER_CENTER, "M...", 17.5, TEXT, true);
         e.icon(461.0, y, Icon::ThumbGrid, theme::WHITE, 0.95);
         e.chevron(492.0, y, GREY);
@@ -443,12 +440,16 @@ impl StudioApp {
             (659.0, "Media pool options"),
         ];
         for (x, name) in planned {
+            if name == "Cloud media" { continue; }
             if hit(ui, e, "edit_tb2", x, y, 20.0, name) {
                 match name {
-                    "Media pool view" | "Search media" | "Sort media" | "Thumbnail view" => {
-                        self.pool_tool(name);
-                    }
-                    _ => self.planned(name),
+                    "Media pool view" | "Search media" | "Sort media" | "Thumbnail view" => { self.pool_tool(name); }
+                    "Bins sidebar" => { self.workspace_toolbar_action("Media pool options"); }
+                    "Previous bin" => self.previous_media_bin(),
+                    "Next bin" => self.next_bin(),
+                    "Unlinked media" => self.do_act(&self.ctx.clone(), Act::LinkClips),
+                    "Media pool options" => { self.workspace_toolbar_action(name); }
+                    _ => {},
                 }
             }
         }
@@ -461,12 +462,11 @@ impl StudioApp {
         e.icon(761.0, y, Icon::FilmView, ICON, 0.85);
         e.icon(806.0, y, Icon::StripView, ICON, 0.85);
         e.vline(832.0, 100.0, TOOLBAR2_END);
-        let area = e.rect(VIEWER_CENTER.0, VIEW_TOP, VIEWER_CENTER.1, VIEW_BOTTOM);
         e.label(
             878.0,
             y,
             Align2::CENTER_CENTER,
-            &format!("{}%", self.edit_zoom(area)),
+            self.source_zoom_label(),
             17.5,
             TEXT,
             true,
@@ -476,11 +476,11 @@ impl StudioApp {
         e.p.circle_stroke(e.at(961.0, y - 2.0), 2.5, Stroke::new(1.0, DIM));
         e.dots(1320.0, y, GREY);
         e.vline(1294.0, 100.0, TOOLBAR2_END);
-        for (x, name) in [(717.0, "Source viewer mode"), (1320.0, "Source viewer options")] {
-            if hit(ui, e, "edit_tb2", x, y, 20.0, name) {
-                self.planned(name);
-            }
-        }
+        let zoom = ui.interact(e.rect(865.0, y - 18.0, 940.0, y + 18.0), ui.id().with("source_zoom_popup"), Sense::click()).on_hover_text("Source zoom");
+        egui::Popup::menu(&zoom).show(|ui| self.source_zoom_menu(ui));
+        let options = ui.interact(e.rect(1295.0, y - 18.0, 1345.0, y + 18.0), ui.id().with("source_options_popup"), Sense::click()).on_hover_text("Source viewer options");
+        egui::Popup::menu(&options).show(|ui| self.source_options_menu(ui));
+
     }
 
     /// The timeline viewer's header: its zoom, framing, playback quality and overlay options,
@@ -526,7 +526,9 @@ impl StudioApp {
                     "Safe area" => self.do_act(&ctx, Act::OverlaySafeArea),
                     "Playback quality" => self.set_proxy(if self.proxy > 1 { 1 } else { 2 }),
                     "Viewer options" => self.do_act(&ctx, Act::OverlayAll),
-                    _ => self.planned(name),
+                    "Transform overlay" => self.do_act(&ctx, Act::ViewerTransformOverlay),
+                    "Split screen wipe" => { self.workspace_toolbar_action(name); },
+                    _ => {},
                 }
             }
         }
@@ -789,18 +791,14 @@ impl StudioApp {
         // The picture: the selected media's thumbnail in a black frame.
         let area = e.rect(690.0, VIEW_TOP, 1348.0, VIEW_BOTTOM);
         let aspect = self.project().width as f32 / self.project().height.max(1) as f32;
-        let fit_size = if area.width() / area.height() > aspect {
-            vec2(area.height() * aspect, area.height())
-        } else {
-            vec2(area.width(), area.width() / aspect)
-        };
-        let frame = Rect::from_center_size(area.center(), fit_size);
-        e.p.rect_filled(frame, 0.0, Color32::BLACK);
+        let frame = self.source_picture_rect(area, aspect);
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, Color32::BLACK);
         let picture = self
             .source_texture(ctx)
             .or_else(|| self.selected_media.and_then(|id| self.media_thumb(ctx, id)));
         if let Some(texture) = picture {
-            e.p.image(
+            painter.image(
                 texture,
                 frame,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
@@ -847,7 +845,8 @@ impl StudioApp {
             (1095.0, Icon::ToEnd),
             (1155.0, Icon::Loop),
         ] {
-            let lit = (icon == Icon::Play && self.source.playing)
+            let lit = (icon == Icon::Play && self.source.playing && !self.source.reverse)
+                || (icon == Icon::PlayReverse && self.source.playing && self.source.reverse)
                 || (icon == Icon::Loop && self.source.looping);
             e.icon(x, y, icon, if lit { theme::WHITE } else { GREY }, 0.9);
             if hit(
@@ -861,7 +860,7 @@ impl StudioApp {
             ) {
                 match icon {
                     Icon::ToStart => self.source_go_to(0),
-                    Icon::PlayReverse => self.source_go_to(self.source.frame.saturating_sub(1)),
+                    Icon::PlayReverse => self.source_play_direction(true),
                     Icon::Stop => self.source.playing = false,
                     Icon::Play => self.source_toggle_play(),
                     Icon::ToEnd => self.source_go_to(u64::MAX),
@@ -967,8 +966,8 @@ impl StudioApp {
         );
         let area = e.rect(sx(1350.0), VIEW_TOP, sx(2000.0), VIEW_BOTTOM);
         let aspect = self.project().width as f32 / self.project().height.max(1) as f32;
-        self.viewer
-            .paint(ui, area, aspect, BG, duration > 0, self.overlays);
+        let picture = self.viewer.paint(ui, area, aspect, BG, duration > 0, self.overlays);
+        if !self.paint_warp_overlay(ui, ctx, picture) { self.paint_transform_overlay(ui, ctx, picture); }
 
         e.band(sx(1350.0), VIEW_BOTTOM, sx(2000.0), 590.0, BG);
         let bar = e.rect(sx(1381.0), 515.0, sx(1975.0), 519.0);
@@ -1001,7 +1000,12 @@ impl StudioApp {
         e.icon(sx(1488.0), y, Icon::Grid2, ICON, 0.85);
         let buttons: [(f32, Icon, Act, &str); 6] = [
             (1540.0, Icon::ToStart, Act::GoFirst, "Go to the first frame"),
-            (1592.0, Icon::PlayReverse, Act::PreviousFrame, "Previous frame"),
+            (
+                1592.0,
+                Icon::PlayReverse,
+                Act::PreviousFrame,
+                "Previous frame",
+            ),
             (1641.0, Icon::Stop, Act::Stop, "Stop"),
             (1689.0, Icon::Play, Act::TogglePlay, "Play"),
             (1742.0, Icon::ToEnd, Act::GoLast, "Go to the last frame"),
@@ -1044,21 +1048,22 @@ impl StudioApp {
         e.line((689.0, 590.0), (2000.0, 590.0), 1.5, LINE);
         let y = 631.0;
         let snap = self.timeline.snap();
-        let icons: [(f32, Icon, Color32, f32); 15] = [
+        let icons: [(f32, Icon, Color32, f32); 16] = [
             (735.0, Icon::RailChecks, GREY, 0.85),
             (798.0, Icon::Diamonds, GREY, 0.9),
             (857.0, Icon::Mic, GREY, 0.85),
             (
                 962.0,
                 Icon::Pointer,
-                if self.extra.trim_mode {
+                if self.extra.trim_mode || self.extra.blade_mode {
                     GREY
                 } else {
                     theme::TOOL_RED
                 },
                 0.85,
             ),
-            (1067.0, Icon::TrimTool, DIM, 0.85),
+            (1025.0, Icon::Scissors, if self.extra.blade_mode {theme::TOOL_RED}else{GREY}, 0.78),
+            (1067.0, Icon::TrimTool, if self.extra.trim_mode {theme::TOOL_RED}else{GREY}, 0.85),
             (1146.0, Icon::InsertClip, GREY, 0.85),
             (1208.0, Icon::Overwrite, GREY, 0.85),
             (1270.0, Icon::Replace, GREY, 0.85),
@@ -1134,6 +1139,9 @@ impl StudioApp {
         if hit(ui, e, "edit_tools", 1612.0, y, 26.0, "Add a marker (M)") {
             self.do_act(ctx, Act::AddMarker);
         }
+        if hit(ui,e,"edit_blade",1025.0,y,17.0,"Blade edit mode (B)") {
+            self.do_act(ctx,Act::BladeMode);
+        }
         let planned: [(f32, &str); 9] = [
             (735.0, "Timeline view options"),
             (798.0, "Keyframes"),
@@ -1157,7 +1165,7 @@ impl StudioApp {
                     "Flags" | "Timeline view options" | "Timeline panel" => {
                         self.do_act(ctx, Act::ShowEditIndex)
                     }
-                    _ => self.planned(name),
+                    _ => {},
                 }
             }
         }
@@ -1186,6 +1194,7 @@ impl StudioApp {
             clip.is_graded(),
         );
         let (mut blend, speed) = (clip.blend, clip.speed);
+        let transition = clip.transition;
         let (mut opacity, mut transform) = self.shown_transform(id);
 
         let (start_tc, end_tc) = (self.tc(start as i64), self.tc((start + duration) as i64));
@@ -1224,6 +1233,124 @@ impl StudioApp {
         if blend != self.project().clip(id).map_or(blend, |(_, c)| c.blend) {
             self.run(Command::SetBlend { clip: id, blend });
         }
+        if let Some(mut t) = transition {
+            heading(ui, "Transition");
+            let before = t;
+            egui::ComboBox::from_label("Type").selected_text(t.kind.label()).show_ui(ui, |ui| {
+                for kind in picasso_core::TransitionKind::ALL {
+                    ui.selectable_value(&mut t.kind, kind, kind.label());
+                }
+            });
+            ui.add(egui::DragValue::new(&mut t.frames).range(2..=picasso_core::MAX_TRANSITION).suffix(" frames"));
+            ui.checkbox(&mut t.settings.reverse, "Reverse");
+            ui.add(egui::Slider::new(&mut t.settings.motion_blur, 0..=100).text("Motion blur").suffix(" %"));
+            if t.kind.supports_direction(){
+                egui::ComboBox::from_label("Direction").selected_text(t.settings.direction.map_or("Preset",|d|d.label())).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut t.settings.direction,None,"Preset");
+                    if t.kind.direction_is_axis() {
+                        ui.selectable_value(&mut t.settings.direction,Some(picasso_core::TransitionDirection::Right),"Horizontal");
+                        ui.selectable_value(&mut t.settings.direction,Some(picasso_core::TransitionDirection::Down),"Vertical");
+                    } else {
+                        for d in picasso_core::TransitionDirection::ALL {ui.selectable_value(&mut t.settings.direction,Some(d),d.label());}
+                    }
+                });
+            }
+            if t.kind.supports_zoom(){
+                let mut value=t.settings.zoom.unwrap_or(100);
+                if ui.add(egui::Slider::new(&mut value,0..=200).text("Zoom amount").suffix(" %")).changed(){t.settings.zoom=Some(value);}
+            }
+            if t.kind.supports_strength(){
+                let mut value=t.settings.strength.unwrap_or(100);
+                if ui.add(egui::Slider::new(&mut value,0..=100).text("Effect mix").suffix(" %")).changed(){t.settings.strength=Some(value);}
+            }
+            if let Some(default)=t.kind.default_elements(){
+                let mut value=t.settings.elements.unwrap_or(default);
+                if ui.add(egui::Slider::new(&mut value,2..=64).text("Bands / cells")).changed(){t.settings.elements=Some(value);}
+            }
+            if t.kind.supports_angle(){
+                use picasso_core::TransitionKind as K;
+                let mut value=t.settings.angle.unwrap_or(match t.kind {K::Rotate=>180,K::Rotate90|K::RoundAndDown=>90,_=>0});
+                if ui.add(egui::Slider::new(&mut value,-360..=360).text("Angle").suffix("°")).changed(){t.settings.angle=Some(value);}
+            }
+            if let Some(default)=t.kind.default_effect_color(){
+                let mut color=t.settings.effect_color.unwrap_or(default);
+                ui.horizontal(|ui|{
+                    ui.label("Effect color");
+                    if ui.color_edit_button_srgb(&mut color).changed(){t.settings.effect_color=Some(color);}
+                });
+            }
+            if ui.button("Reset transition parameters").clicked(){t.settings=Default::default();}
+            if t.kind==picasso_core::TransitionKind::DipToBlack {
+                let mut color=t.settings.dip_color.unwrap_or([0;3]);
+                ui.horizontal(|ui|{
+                    ui.label("Dip color");
+                    if ui.color_edit_button_srgb(&mut color).changed(){t.settings.dip_color=Some(color);}
+                });
+            }
+            if t.kind.supports_edge() {
+            ui.add(egui::Slider::new(&mut t.settings.border, 0..=20).text("Edge border").suffix(" %"));
+            if t.kind!=picasso_core::TransitionKind::ForegroundWipe {
+                ui.horizontal(|ui| { ui.label("Border color"); ui.color_edit_button_srgb(&mut t.settings.border_color); });
+            }
+            ui.add(egui::Slider::new(&mut t.settings.feather, 0..=25).text("Edge feather").suffix(" %"));
+            }
+            if ui.button("Remove transition").clicked() {
+                self.run(Command::SetTransition { clip: id, transition: None });
+            } else if before != t {
+                self.run_gesture(ctx, Command::SetTransition { clip: id, transition: Some(t) });
+            }
+        }
+        if let Some((media, picasso_core::MediaSource::Generator {pattern, colors, settings}, clip))=
+            self.project().clip(id).and_then(|(_,c)|self.project().media(c.media).map(|m|(m.id,m.source.clone(),c.clone())))
+        {
+            use picasso_core::{GeneratorParam as G,KeyParam};
+            heading(ui,pattern.label());
+            let (mut base_colors,mut base_settings)=(colors,settings);
+            let (mut shown_colors,mut shown_settings)=clip.generator_at(self.playhead,colors,settings);
+            let previous=(shown_colors,shown_settings);
+            for (i,color) in shown_colors.iter_mut().take(pattern.color_count()).enumerate(){
+                ui.horizontal(|ui|{ui.label(format!("Color {}",i+1));ui.color_edit_button_srgb(color);});
+            }
+            for param in G::ALL.into_iter().filter(|p|p.channel().is_none()&&pattern.supports_param(*p)){
+                let (lo,hi)=param.range();
+                let mut value=param.get(&shown_colors,shown_settings);
+                ui.horizontal(|ui|{
+                    ui.add(egui::Slider::new(&mut value,lo..=hi).text(pattern.param_label(param)).step_by(1.0));
+                    self.key_buttons(ui,id,KeyParam::Generator(param));
+                });
+                param.put(&mut shown_colors,&mut shown_settings,value);
+            }
+            if pattern.color_count()>0 {
+                egui::CollapsingHeader::new("Animate color channels").show(ui,|ui|{
+                    for param in G::ALL.into_iter().filter(|p|p.channel().is_some()&&pattern.supports_param(*p)){
+                        let mut value=param.get(&shown_colors,shown_settings);
+                        ui.horizontal(|ui|{
+                            ui.add(egui::Slider::new(&mut value,0.0..=255.0).text(param.label()).step_by(1.0));
+                            self.key_buttons(ui,id,KeyParam::Generator(param));
+                        });
+                        param.put(&mut shown_colors,&mut shown_settings,value);
+                    }
+                });
+            }
+            let mut changes=Vec::new();
+            for param in G::ALL.into_iter().filter(|p|pattern.supports_param(*p)){
+                let prev=param.get(&previous.0,previous.1);
+                let next=param.get(&shown_colors,shown_settings);
+                if prev!=next {
+                    if self.project().clip(id).is_some_and(|(_,c)|c.keys(KeyParam::Generator(param)).is_some()){
+                        if let Some(at)=self.clip_frame(id){
+                            changes.push(Command::SetKeyframe{clip:id,param:KeyParam::Generator(param),at,value:Some(next),ease:false});
+                        }else{self.fail("put the playhead inside the clip to change an animated generator");}
+                    } else {param.put(&mut base_colors,&mut base_settings,next);}
+                }
+            }
+            if (base_colors,base_settings)!=(colors,settings){changes.push(Command::SetGenerator{media,colors:base_colors,settings:base_settings});}
+            if ui.button("Reset generator and keys").clicked(){
+                changes=clip.keyframes.iter().filter(|t|matches!(t.param,KeyParam::Generator(_))).map(|t|Command::ClearKeyframes{clip:id,param:t.param}).collect();
+                changes.push(Command::SetGenerator{media,colors:pattern.default_colors(),settings:Default::default()});
+            }
+            if changes.len()==1 {if let Some(c)=changes.pop(){self.run_gesture(ctx,c);}}else if !changes.is_empty(){self.run_all(changes);}
+        }
         self.title_controls(ui, ctx, id);
         self.speed_controls(ui, id, speed);
         self.sound_controls(ui, ctx, id);
@@ -1256,7 +1383,7 @@ impl StudioApp {
 
     /// A title's words and look: what the text says, its size, colour, place and weight.
     fn title_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
-        use picasso_core::MediaSource;
+        use picasso_core::{MediaSource,TitleParam,KeyParam};
         let Some((media, mut title)) = self
             .project()
             .clip(id)
@@ -1297,26 +1424,70 @@ impl StudioApp {
                 }
             }
         }
+        let base = title.clone();
+        let Some((_,clip))=self.project().clip(id) else {return;};
+        let clip=clip.clone();
+        title=clip.title_at(self.playhead,&base);
         let before = title.clone();
-        ui.add(egui::Slider::new(&mut title.size, 10..=500).text("Size"));
+        egui::ComboBox::from_label("Title look").selected_text(title.style.look.label()).show_ui(ui,|ui|{
+            for look in picasso_core::TitleLook::ALL {
+                if ui.selectable_label(title.style.look==look,look.label()).clicked() {
+                    title.style.look=look;
+                    if look==picasso_core::TitleLook::LowerThird {
+                       title.x=220; title.y=820; title.size=50; title.style.background=true;
+                       title.style.background_opacity=85; title.style.padding=25; title.style.align=picasso_core::TextAlign::Left;
+                    } else if look==picasso_core::TitleLook::Scroll {
+                       title.x=500;title.size=50;title.style.background=false;title.style.align=picasso_core::TextAlign::Center;
+                    }
+                }
+            }
+        });
+        if matches!(title.style.look,picasso_core::TitleLook::Neon|picasso_core::TitleLook::Karaoke|picasso_core::TitleLook::LowerThird) {
+            ui.horizontal(|ui|{ui.label("Accent");ui.color_edit_button_srgb(&mut title.style.accent);});
+        }
+        if title.style.look==picasso_core::TitleLook::Karaoke {ui.small("Words highlight in order over the clip duration; not automatic speech alignment.");}
+        if title.style.look==picasso_core::TitleLook::Scroll {ui.small("Credits travel from bottom to top over the full clip duration.");}
+        ui.horizontal(|ui|{ui.add(egui::Slider::new(&mut title.size, 10..=500).text("Size"));self.key_buttons(ui,id,KeyParam::Title(TitleParam::Size));});
         ui.horizontal(|ui| {
             ui.label("Color");
             ui.color_edit_button_srgb(&mut title.color);
             ui.checkbox(&mut title.bold, "Bold");
         });
-        ui.add(egui::Slider::new(&mut title.x, 0..=1000).text("Position X"));
-        ui.add(egui::Slider::new(&mut title.y, 0..=1000).text("Position Y"));
+        ui.horizontal(|ui|{ui.add(egui::Slider::new(&mut title.x, 0..=1000).text("Position X"));self.key_buttons(ui,id,KeyParam::Title(TitleParam::X));});
+        ui.horizontal(|ui|{ui.add(egui::Slider::new(&mut title.y, 0..=1000).text("Position Y"));self.key_buttons(ui,id,KeyParam::Title(TitleParam::Y));});
         text_plus_controls(ui, &mut title.style);
-        if title != before {
-            self.run_gesture(ctx, Command::SetTitle { media, title });
+        egui::CollapsingHeader::new("Animate typography").show(ui,|ui|{
+            ui.weak("Title keyframes apply only to this clip.");
+            for param in TitleParam::ALL.into_iter().skip(3){
+                let (lo,hi)=param.range();
+                let mut value=param.get(&title);
+                ui.horizontal(|ui|{
+                    ui.add(egui::Slider::new(&mut value,lo..=hi).text(param.label()).step_by(1.0));
+                    self.key_buttons(ui,id,KeyParam::Title(param));
+                });
+                param.put(&mut title,value);
+            }
+        });
+        let mut changes=Vec::new();
+        for param in TitleParam::ALL {
+            if self.project().clip(id).is_some_and(|(_,c)|c.keys(KeyParam::Title(param)).is_some()){
+                let next=param.get(&title);
+                if next!=param.get(&before){
+                    if let Some(at)=self.clip_frame(id){changes.push(Command::SetKeyframe{clip:id,param:KeyParam::Title(param),at,value:Some(next),ease:false});}
+                    else{self.fail("Put the playhead inside the title to change its animated property");}
+                }
+                param.put(&mut title,param.get(&base));
+            }
         }
+        if title!=base{changes.push(Command::SetTitle{media,title});}
+        if changes.len()==1{if let Some(command)=changes.pop(){self.run_gesture(ctx,command);}}else if !changes.is_empty(){self.run_all(changes);}
     }
 
     /// The clip's effects: each one on or off, its strength, its place in the order; and a
     /// list to add more.
     fn effect_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
         use picasso_core::EffectKind;
-        let Some(effects) = self.project().clip(id).map(|(_, c)| c.effects.clone()) else {
+        let Some(effects) = self.project().clip(id).map(|(_, c)| (0..c.effects.len()).filter_map(|i|c.effect_at(i,self.playhead)).collect::<Vec<_>>()) else {
             return;
         };
         heading(ui, "Effects");
@@ -1330,108 +1501,15 @@ impl StudioApp {
                     .on_hover_text("Earlier")
                     .clicked()
                 {
-                    command = Some(vec![
-                        Command::SetEffect {
-                            clip: id,
-                            index: index - 1,
-                            effect: e,
-                        },
-                        Command::SetEffect {
-                            clip: id,
-                            index,
-                            effect: effects[index - 1],
-                        },
-                    ]);
+                    command = Some(vec![Command::SwapEffects{clip:id,first:index-1,second:index}]);
                 }
                 if ui.small_button("x").on_hover_text("Remove").clicked() {
                     command = Some(vec![Command::RemoveEffect { clip: id, index }]);
                 }
             });
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Slider::new(&mut e.amount, 0.0..=100.0)
-                        .text("Amount"),
-                );
-                if ui.button("Reset").on_hover_text("Reset to defaults").clicked() {
-                    let mut reset = picasso_core::Effect::new(e.kind);
-                    reset.enabled = e.enabled;
-                    e = reset;
-                }
-            });
-
-            // Show param sliders for effects that need extra parameters.
-            match e.kind {
-                EffectKind::RgbMixer => {
-                    // The 3x3 matrix: 9 values, each 0..2 where 1.0 = passthrough.
-                    // Layout: row-major [R→R, R→G, R→B, G→R, G→G, G→B, B→R, B→G, B→B].
-                    ui.label(
-                        egui::RichText::new("RGB Mixer Matrix").size(14.0),
-                    );
-                    ui.label(egui::RichText::new(
-                        "Each cell is how much of that input channel goes into\nthat output channel. 1.00 = normal, 0.00 = none.",
-                    ).size(11.0));
-                    ui.horizontal(|ui| {
-                        for (i, label) in [
-                            "Red→Red", "Red→Green", "Red→Blue",
-                            "Green→Red", "Green→Green", "Green→Blue",
-                            "Blue→Red", "Blue→Green", "Blue→Blue",
-                        ].iter().enumerate() {
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(*label).size(13.0));
-                                ui.add(
-                                    egui::Slider::new(&mut e.params[i], 0.0..=2.0)
-                                        .show_value(true)
-                                        .max_decimals(2),
-                                );
-                            });
-                        }
-                        if ui.button("Identity").on_hover_text("Reset to identity matrix").clicked() {
-                            e.params = picasso_core::Effect::default_params(e.kind);
-                        }
-                    });
-                }
-                EffectKind::ColorTemperature => {
-                    ui.label(egui::RichText::new("Temperature").size(14.0));
-                    ui.label(egui::RichText::new(
-                        "-100 = cooler (~10000 K, bluer), 0 = neutral (~6600 K),\n+100 = warmer (~3200 K, oranger).",
-                    ).size(11.0));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut e.params[0], -100.0..=100.0)
-                                .text("Shift"),
-                        );
-                        if ui.button("Neutral").on_hover_text("Reset to 0 (neutral)").clicked() {
-                            e.params[0] = 0.0;
-                        }
-                    });
-                }
-                EffectKind::DirectionalBlur => {
-                    ui.label(egui::RichText::new("Direction").size(14.0));
-                    ui.label(egui::RichText::new(
-                        "Blur direction in degrees, 0 = to the right, 90 = down.\nAmount stretches it.",
-                    ).size(11.0));
-                    ui.add(
-                        egui::Slider::new(&mut e.params[0], 0.0..=359.0)
-                            .text("Angle"),
-                    );
-                }
-                EffectKind::Diffusion => {
-                    ui.label(egui::RichText::new("Diffusion").size(14.0));
-                    ui.label(egui::RichText::new(
-                        "Blurred duplicate, screen-blended back\nfor a soft glow look.",
-                    ).size(11.0));
-                }
-                _ => {}
-            }
+            self.built_in_effect_parameters(ui, id, index, &mut e);
             if e != before && command.is_none() {
-                self.run_gesture(
-                    ctx,
-                    Command::SetEffect {
-                        clip: id,
-                        index,
-                        effect: e,
-                    },
-                );
+                self.commit_animated_effect(ctx,id,index,before,e);
             }
         }
         if let Some(commands) = command {
@@ -1452,66 +1530,327 @@ impl StudioApp {
         if let Some(kind) = add {
             self.run(Command::AddEffect { clip: id, kind });
         }
+        self.openfx_controls(ui, ctx, id);
         // Effects presets.
-        let effects = self.project().clip(id).map(|(_, c)| c.effects.clone());
-        ui.separator();
-        ui.label(egui::RichText::new("Presets").size(14.0));
-        if ui.button("Save Current...").clicked() {
-            self.show_effect_preset_name_dialog = true;
-        }
-        let now = ctx.input(|i| i.time);
-        if now - self.preset_list.0 > 2.0 {
-            self.preset_list = (now, crate::effect_presets::list_presets());
-        }
-        let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt("effect_presets_list")
-            .max_height(160.0)
-            .show(ui, |ui| {
-                for name in &self.preset_list.1 {
-                    if ui.button(name).clicked() {
-                        chosen = Some(name.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let effects = self.project().clip(id).map(|(_, c)| c.effects.clone());
+            ui.separator();
+            ui.label(egui::RichText::new("Presets").size(14.0));
+            if ui.button("Save Current...").clicked() {
+                self.show_effect_preset_name_dialog = true;
+            }
+            let now = ctx.input(|i| i.time);
+            if now - self.preset_list.0 > 2.0 {
+                self.preset_list = (now, crate::effect_presets::list_presets());
+            }
+            let mut chosen = None;
+            egui::ScrollArea::vertical()
+                .id_salt("effect_presets_list")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for name in &self.preset_list.1 {
+                        if ui.button(name).on_hover_text("Replace the effect stack. Existing native effect animation is cleared unless the new stack is an unchanged append.").clicked() {
+                            chosen = Some(name.clone());
+                        }
                     }
+                });
+            if let Some(name) = chosen {
+                if let Some(preset) = crate::effect_presets::load_preset(&name) {
+                    let before=self.project().clip(id).map_or(0,|(_,c)|c.keyframes.iter().filter(|t|matches!(t.param,picasso_core::KeyParam::Effect{..})).count());
+                    self.run_gesture(
+                        ctx,
+                        Command::SetEffects {
+                            clip: id,
+                            effects: preset.effects,
+                        },
+                    );
+                    let after=self.project().clip(id).map_or(0,|(_,c)|c.keyframes.iter().filter(|t|matches!(t.param,picasso_core::KeyParam::Effect{..})).count());
+                    self.info(if after<before {format!("Applied preset: {name} (previous native effect keys cleared)")} else {format!("Applied preset: {name}")});
                 }
-            });
-        if let Some(name) = chosen {
-            if let Some(preset) = crate::effect_presets::load_preset(&name) {
-                self.run_gesture(
-                    ctx,
-                    Command::SetEffects {
-                        clip: id,
-                        effects: preset.effects,
-                    },
-                );
-                self.info(format!("Applied preset: {}", name));
+            }
+
+            // Save dialog popup.
+            if self.show_effect_preset_name_dialog {
+                egui::Window::new("Save Effects Preset")
+                    .id(egui::Id::new("save_preset_dialog"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.label("Enter a name for this preset:");
+                        ui.add(egui::TextEdit::singleline(&mut self.preset_name));
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() {
+                                self.save_effect_preset(effects.as_deref());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.show_effect_preset_name_dialog = false;
+                                self.preset_name.clear();
+                            }
+                        });
+                    });
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        ui.weak("Saving and loading effects presets needs the desktop app.");
+    }
 
-        // Save dialog popup.
-        if self.show_effect_preset_name_dialog {
-            egui::Window::new("Save Effects Preset")
-                .id(egui::Id::new("save_preset_dialog"))
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.label("Enter a name for this preset:");
-                    ui.add(egui::TextEdit::singleline(&mut self.preset_name));
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            self.save_effect_preset(effects.as_deref());
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.show_effect_preset_name_dialog = false;
-                            self.preset_name.clear();
-                        }
-                    });
-                });
+    /// Common controls for one built-in effect, shared by Edit and the Spectra node Inspector.
+    pub(crate) fn commit_animated_effect(&mut self,ctx:&Context,id:picasso_core::ClipId,index:usize,before:Effect,edited:Effect){
+        use picasso_core::{EffectProperty as P,KeyParam};
+        let Some((_,clip))=self.project().clip(id)else{return;};
+        let Some(mut base)=clip.effects.get(index).copied()else{return;};
+        let parameter=|property|KeyParam::Effect{index:index as u8,property};
+        if !P::ALL.iter().any(|p|clip.keys(parameter(*p)).is_some()){
+            self.run_gesture(ctx,Command::SetEffect{clip:id,index,effect:edited});return;
         }
+        let original=base;
+        let mut changes=Vec::new();
+        let mut outside=false;
+        base.enabled=edited.enabled;
+        base.warp_points=edited.warp_points;
+        for property in P::ALL.into_iter().filter(|p|p.descriptor(edited.kind).is_some()){
+            let (last,next)=(property.get(before),property.get(edited));
+            if last==next{continue;}
+            let key=parameter(property);
+            if clip.keys(key).is_some(){
+                if let Some(at)=self.clip_frame(id){
+                    changes.push(Command::SetKeyframe{clip:id,param:key,at,value:Some(next),ease:false});
+                }else{outside=true;}
+            }else{property.set(&mut base,next);}
+        }
+        if outside {self.fail("put the playhead inside the clip to edit an animated effect");}
+        if base!=original{changes.push(Command::SetEffect{clip:id,index,effect:base});}
+        if changes.len()==1{if let Some(c)=changes.pop(){self.run_gesture(ctx,c);}}else if !changes.is_empty(){self.run_all(changes);}
+    }
+    pub(crate) fn native_effect_animation_controls(&mut self,ui:&mut Ui,id:picasso_core::ClipId,index:usize,e:&mut Effect){
+        use picasso_core::{EffectProperty as P,KeyParam};
+        ui.push_id(("native_effect_animation",id.0,index),|ui|{
+            egui::CollapsingHeader::new("Animate effect parameters").show(ui,|ui|{
+                for p in P::ALL{
+                    let Some((label,lo,hi))=p.descriptor(e.kind)else{continue;};
+                    let mut value=p.get(*e);
+                    ui.horizontal(|ui|{
+                        if ui.add(egui::Slider::new(&mut value,lo..=hi).text(label)).changed(){p.set(e,value);}
+                        self.key_buttons(ui,id,KeyParam::Effect{index:index as u8,property:p});
+                    });
+                }
+                let keys=self.project().clip(id).map(|(_,c)|c.keyframes.iter().filter(|t|matches!(t.param,KeyParam::Effect{index:i,..} if usize::from(i)==index)).map(|t|Command::ClearKeyframes{clip:id,param:t.param}).collect::<Vec<_>>()).unwrap_or_default();
+                if ui.add_enabled(!keys.is_empty(),egui::Button::new("Clear effect keyframes")).clicked(){self.run_all(keys);}
+            });
+        });
+    }
+
+    pub(crate) fn built_in_effect_parameters(
+        &mut self, ui: &mut Ui, id: picasso_core::ClipId, index: usize, e: &mut Effect,
+    ) {
+        use picasso_core::EffectKind;
+        if let Some(mut p) = e.collage_params() {
+            let old=p;
+            ui.push_id(("collage",index), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Columns");
+                    ui.add(egui::DragValue::new(&mut p[0]).range(1.0..=8.0).speed(1.0).fixed_decimals(0));
+                    ui.label("Rows");
+                    ui.add(egui::DragValue::new(&mut p[1]).range(1.0..=8.0).speed(1.0).fixed_decimals(0));
+                });
+                ui.add(egui::Slider::new(&mut p[2],0.0..=160.0).text("Spacing").suffix(" px"));
+                ui.add(egui::Slider::new(&mut p[3],0.0..=160.0).text("Corner radius").suffix(" px"));
+                ui.horizontal(|ui| {
+                    ui.label("Fit");
+                    for (n,label) in ["Stretch","Contain","Cover"].into_iter().enumerate() {
+                        ui.selectable_value(&mut p[4],n as f32,label);
+                    }
+                });
+                if ui.button("Reset layout").clicked() {
+                    let mut reset=Effect::new(e.kind);reset.enabled=e.enabled;*e=reset;
+                    p=reset.collage_params().unwrap_or(old);
+                } else if old!=p {
+                    p[8]=1.0;e.params=p;e.amount=100.0;
+                }
+            });
+            self.native_effect_animation_controls(ui,id,index,e);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut e.amount, 0.0..=100.0).text(
+                if matches!(
+                    e.kind,
+                    EffectKind::CustomKeyColor
+                        | EffectKind::CustomHslKey
+                        | EffectKind::Custom3dKey
+                        | EffectKind::GreenScreen | EffectKind::BlueScreen
+                        | EffectKind::RedScreen | EffectKind::MagentaScreen | EffectKind::CyanScreen | EffectKind::YellowScreen
+                        | EffectKind::HslKeyRed | EffectKind::HslKeyYellow | EffectKind::HslKeyGreen
+                        | EffectKind::HslKeyCyan | EffectKind::HslKeyBlue | EffectKind::HslKeyMagenta
+                        | EffectKind::Keyer3dGreen | EffectKind::Keyer3dBlue | EffectKind::Keyer3dRed | EffectKind::Keyer3dGreenAndBlue
+                ) {
+                    "Tolerance"
+                } else if e.kind == EffectKind::MotionSmoothing {
+                    "Interpolation"
+                } else if e.kind == EffectKind::LumaKey {
+                    "Threshold"
+                } else {
+                    "Amount"
+                },
+            ));
+            if ui
+                .button("Reset")
+                .on_hover_text("Reset to defaults")
+                .clicked()
+            {
+                let mut reset = picasso_core::Effect::new(e.kind);
+                reset.enabled = e.enabled;
+                *e = reset;
+            }
+        });
+
+        // A backward-compatible parameter view: reading the controls does not modify the old
+        // project, only an actual edit opts into the expanded values.
+        if let Some(mut params)=e.expanded_params() {
+            let mut changed=false;
+            let controls=e.kind.parameter_specs();
+            let colors:&[(usize,&str)] = match e.kind {
+                EffectKind::Duotone => &[(0,"Shadows"),(3,"Highlights")],
+                EffectKind::Halftone => &[(3,"Ink color")],
+                EffectKind::ColoredBorder | EffectKind::ColoredBorderRounded => &[(2,"Border color")],
+                EffectKind::Stroke | EffectKind::StrokeInside => &[(1,"Stroke color")],
+                EffectKind::Halation => &[(3,"Halo tint")],
+                EffectKind::LightRays | EffectKind::LensFlare => &[(5,"Tint")],
+                EffectKind::LensReflections => &[(4,"Tint")],
+                _=>&[],
+            };
+            for &(start,label) in colors {
+                let mut color=[params[start],params[start+1],params[start+2]];
+                ui.horizontal(|ui|{
+                    ui.label(label);
+                    if ui.color_edit_button_rgb(&mut color).changed(){params[start..start+3].copy_from_slice(&color);changed=true;}
+                });
+            }
+            for (i,(name,min,max,_)) in controls.iter().enumerate() {
+                if colors.iter().any(|&(start,_)|(start..start+3).contains(&i)) || (e.kind==EffectKind::LumaKey&&i==1){continue;}
+                changed |= ui.add(egui::Slider::new(&mut params[i],*min..=*max).text(*name)).changed();
+            }
+            if e.kind==EffectKind::LumaKey {
+                let mut invert=params[1]>=0.5;
+                if ui.checkbox(&mut invert,"Key bright areas instead").changed() {params[1]=if invert{1.0}else{0.0};changed=true;}
+            }
+            if changed { params[8]=1.0; e.params=params; }
+        }
+
+        // Show param sliders for effects that need extra parameters.
+        match e.kind {
+            EffectKind::DropShadow=>{
+               for (i,label) in ["Offset X","Offset Y","Softness"].into_iter().enumerate(){
+                   ui.add(egui::Slider::new(&mut e.params[i],if i==2{0.0..=100.0}else{-100.0..=100.0}).text(label));
+               }
+               let mut color=[e.params[3],e.params[4],e.params[5]];
+               ui.horizontal(|ui|{ui.label("Shadow color");if ui.color_edit_button_rgb(&mut color).changed(){e.params[3..6].copy_from_slice(&color);}});
+               ui.small("Casts the shadow from the clip’s existing alpha silhouette");
+            }
+            EffectKind::AudioSpectrumBars | EffectKind::AudioWaveformLine => {
+                ui.weak("Uses a real 42.7 ms stereo window of the top-level timeline mix at the playhead, after clip gain and pan but before track effects. Desktop audio media only; no synthetic readings.");
+                ui.small("Amount adjusts overlay opacity. Place on a video, title or adjustment clip.");
+            }
+            EffectKind::MotionSmoothing => {
+                ui.weak("Resamples fractional source frames before the grade and effects. Set a non-integer clip speed to create intermediate pictures. Supports video, compounds and animated generators; no effect at whole source frames or on stills/freeze frames.");
+                ui.small("Local motion estimation; occlusions and large movements can produce artifacts.");
+            }
+            EffectKind::StopMotion=>{ui.small(format!("Hold {} source frames",(1+(e.amount*0.23).round() as u32)));}
+            EffectKind::RgbMixer => {
+                // The 3x3 matrix: 9 values, each 0..2 where 1.0 = passthrough.
+                // Layout: row-major [R→R, R→G, R→B, G→R, G→G, G→B, B→R, B→G, B→B].
+                ui.label(egui::RichText::new("RGB Mixer Matrix").size(14.0));
+                ui.label(egui::RichText::new(
+                    "Each cell is how much of that input channel goes into\nthat output channel. 1.00 = normal, 0.00 = none.",
+                ).size(11.0));
+                ui.horizontal(|ui| {
+                    for (i, label) in [
+                        "Red→Red",
+                        "Red→Green",
+                        "Red→Blue",
+                        "Green→Red",
+                        "Green→Green",
+                        "Green→Blue",
+                        "Blue→Red",
+                        "Blue→Green",
+                        "Blue→Blue",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(*label).size(13.0));
+                            ui.add(
+                                egui::Slider::new(&mut e.params[i], 0.0..=2.0)
+                                    .show_value(true)
+                                    .max_decimals(2),
+                            );
+                        });
+                    }
+                    if ui
+                        .button("Identity")
+                        .on_hover_text("Reset to identity matrix")
+                        .clicked()
+                    {
+                        e.params = picasso_core::Effect::default_params(e.kind);
+                    }
+                });
+            }
+            EffectKind::ColorTemperature => {
+                ui.label(egui::RichText::new("Temperature").size(14.0));
+                ui.label(egui::RichText::new(
+                    "-100 = cooler (~10000 K, bluer), 0 = neutral (~6600 K),\n+100 = warmer (~3200 K, oranger).",
+                ).size(11.0));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut e.params[0], -100.0..=100.0).text("Shift"));
+                    if ui
+                        .button("Neutral")
+                        .on_hover_text("Reset to 0 (neutral)")
+                        .clicked()
+                    {
+                        e.params[0] = 0.0;
+                    }
+                });
+            }
+            EffectKind::DirectionalBlur => {
+                ui.label(egui::RichText::new("Direction").size(14.0));
+                ui.label(egui::RichText::new(
+                    "Blur direction in degrees, 0 = to the right, 90 = down.\nAmount stretches it.",
+                ).size(11.0));
+                ui.add(egui::Slider::new(&mut e.params[0], 0.0..=359.0).text("Angle"));
+            }
+            EffectKind::FreeCornerPin | EffectKind::MeshWarper => {
+                self.warp_effect_controls(ui, id, index, e);
+            }
+            EffectKind::ColorPalette
+            | EffectKind::DustBuster
+            | EffectKind::PatchReplacer
+            | EffectKind::CustomKeyColor
+            | EffectKind::CustomHslKey
+            | EffectKind::Custom3dKey => {
+                ui.push_id(("advanced_effect", id.0, index), |ui| {
+                    self.advanced_effect_controls(ui, e)
+                });
+            }
+            EffectKind::Diffusion => {
+                ui.label(egui::RichText::new("Diffusion").size(14.0));
+                ui.label(
+                    egui::RichText::new(
+                        "Blurred duplicate, screen-blended back\nfor a soft glow look.",
+                    )
+                    .size(11.0),
+                );
+            }
+            _ => {}
+        }
+        self.native_effect_animation_controls(ui,id,index,e);
     }
 
     /// Saves the effects shown in the Inspector as a preset under the name in the save dialog,
     /// then closes the dialog. An empty name does nothing and leaves the dialog open, and a clip
     /// with no effects to read closes the dialog without writing a preset.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_effect_preset(&mut self, effects: Option<&[Effect]>) {
         let name = self.preset_name.trim().to_string();
         if name.is_empty() {
@@ -1527,6 +1866,141 @@ impl StudioApp {
         self.preset_name.clear();
     }
 
+    /// Controls shared by the region repair and selectable-colour key effects. Their parameters
+    /// go through the same SetEffect gesture as other effects, so draft changes are undoable and
+    /// saved with the clip. The sample comes from the actual displayed timeline picture.
+    fn advanced_effect_controls(&self, ui: &mut Ui, e: &mut Effect) {
+        use picasso_core::EffectKind;
+        let fraction = |ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, name| {
+            ui.add(egui::Slider::new(v, range).text(name).fixed_decimals(3));
+        };
+        match e.kind {
+            EffectKind::ColorPalette => {
+                ui.label(egui::RichText::new("Dominant colors").strong());
+                ui.add(
+                    egui::Slider::new(&mut e.params[0], 2.0..=8.0)
+                        .step_by(1.0)
+                        .text("Swatches"),
+                );
+                fraction(ui, &mut e.params[1], 0.03..=0.4, "Strip height");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut e.params[2], 0.0, "Bottom");
+                    ui.selectable_value(&mut e.params[2], 1.0, "Top");
+                });
+                ui.weak("Shows the most frequent colors in each frame.");
+            }
+            EffectKind::DustBuster | EffectKind::PatchReplacer => {
+                let patch = e.kind == EffectKind::PatchReplacer;
+                ui.label(egui::RichText::new("Repair region").strong());
+                fraction(ui, &mut e.params[0], 0.0..=1.0, "Center X");
+                fraction(ui, &mut e.params[1], 0.0..=1.0, "Center Y");
+                fraction(ui, &mut e.params[2], 0.005..=0.45, "Radius X");
+                fraction(ui, &mut e.params[3], 0.005..=0.45, "Radius Y");
+                fraction(ui, &mut e.params[4], 0.0..=1.0, "Feather");
+                if patch {
+                    ui.label(egui::RichText::new("Replacement source").strong());
+                    fraction(ui, &mut e.params[5], 0.0..=1.0, "Source X");
+                    fraction(ui, &mut e.params[6], 0.0..=1.0, "Source Y");
+                }
+                ui.collapsing("Place region on preview", |ui| {
+                    ui.weak(if patch { "Click to place the repair. Right-click to place its source." } else { "Click the center of the blemish. Choose a radius that covers it completely." });
+                    ui.weak("The picture is the timeline output; adjust coordinates manually for transformed clips.");
+                    if let Some((rect, response)) = self.effect_sample_preview(ui) {
+                        if let Some(pos) = response.interact_pointer_pos().filter(|p| rect.contains(*p)) {
+                            let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                            let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                            let offset = if patch && response.secondary_clicked() { Some(5) } else if response.clicked() || response.dragged() { Some(0) } else { None };
+                            if let Some(offset) = offset {
+                                e.params[offset] = x;
+                                e.params[offset + 1] = y;
+                            }
+                        }
+                        let painter = ui.painter_at(rect);
+                        let draw = |x: f32, y: f32, color| {
+                            let center = pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+                            let radius = vec2(e.params[2] * rect.width(), e.params[3] * rect.height());
+                            let points = (0..=48).map(|i| {
+                                let theta = i as f32 * std::f32::consts::TAU / 48.0;
+                                center + vec2(theta.cos() * radius.x, theta.sin() * radius.y)
+                            }).collect();
+                            painter.add(Shape::line(points, Stroke::new(1.25, color)));
+                            painter.line_segment([center - vec2(3.0, 0.0), center + vec2(3.0, 0.0)], Stroke::new(1.25, color));
+                            painter.line_segment([center - vec2(0.0, 3.0), center + vec2(0.0, 3.0)], Stroke::new(1.25, color));
+                        };
+                        draw(e.params[0], e.params[1], Color32::from_rgb(240, 98, 76));
+                        if patch {
+                            draw(e.params[5], e.params[6], Color32::from_rgb(60, 190, 245));
+                        }
+                    }
+                });
+            }
+            EffectKind::CustomKeyColor | EffectKind::CustomHslKey | EffectKind::Custom3dKey => {
+                ui.horizontal(|ui| {
+                    ui.label("Key color");
+                    let mut rgb = [e.params[0], e.params[1], e.params[2]];
+                    if ui.color_edit_button_rgb(&mut rgb).changed() {
+                        e.params[..3].copy_from_slice(&rgb);
+                    }
+                });
+                fraction(ui, &mut e.params[3], 0.0..=1.0, "Softness");
+                fraction(ui, &mut e.params[4], 0.0..=1.0, "Spill removal");
+                if e.kind == EffectKind::CustomHslKey {
+                    fraction(ui, &mut e.params[6], 0.0..=1.0, "Min. saturation");
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Output");
+                    ui.selectable_value(&mut e.params[5], 0.0, "Picture");
+                    ui.selectable_value(&mut e.params[5], 1.0, "Matte");
+                    ui.selectable_value(&mut e.params[5], 2.0, "Status");
+                });
+                if e.params[5] != 0.0 {
+                    ui.weak("Diagnostic output is rendered; switch to Picture before export.");
+                }
+                ui.collapsing("Pick color from preview", |ui| {
+                    ui.weak("Pause at the desired frame, disable this key if necessary, then click the screen color in the preview.");
+                    if let Some((rect, response)) = self.effect_sample_preview(ui) {
+                        if response.clicked() {
+                            if let (Some(pos), Some(frame)) = (response.interact_pointer_pos().filter(|p| rect.contains(*p)), self.viewer.frame.as_ref()) {
+                                let (w, h) = (frame.width as usize, frame.height as usize);
+                                let x = (((pos.x - rect.left()) / rect.width() * w as f32) as usize).min(w.saturating_sub(1));
+                                let y = (((pos.y - rect.top()) / rect.height() * h as f32) as usize).min(h.saturating_sub(1));
+                                if let Some(p) = frame.rgba.get((y * w + x) * 4..(y * w + x) * 4 + 3) {
+                                    for i in 0..3 {
+                                        e.params[i] = f32::from(p[i]) / 255.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn effect_sample_preview(&self, ui: &mut Ui) -> Option<(Rect, egui::Response)> {
+        let Some(frame) = self.viewer.frame.as_ref() else {
+            ui.weak("Show a timeline frame to sample it.");
+            return None;
+        };
+        if frame.width == 0 || frame.height == 0 {
+            return None;
+        }
+        let width = ui.available_width().clamp(1.0, 320.0);
+        let aspect = frame.width as f32 / frame.height as f32;
+        let height = (width / aspect).clamp(40.0, 180.0);
+        let (area, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        let rect = self.viewer.paint(
+            ui,
+            area,
+            aspect,
+            Color32::from_gray(22),
+            true,
+            crate::actions::Overlays::default(),
+        );
+        Some((rect, response.on_hover_cursor(egui::CursorIcon::Crosshair)))
+    }
+
     /// The clip's gain and fades.
     fn sound_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
         use picasso_core::{ClipAudio, MAX_GAIN_DB, MIN_GAIN_DB};
@@ -1534,7 +2008,11 @@ impl StudioApp {
             return;
         };
         let (mut audio, duration) = (clip.audio, clip.duration);
+        let mut source_sound=clip.sound;
+        let can_have_sound=self.project().media(clip.media).is_some_and(|m|matches!(m.source,picasso_core::MediaSource::Video{..}|picasso_core::MediaSource::Audio{..}|picasso_core::MediaSource::Compound{..}));
+        let compound=self.project().media(clip.media).is_some_and(|m| matches!(m.source,picasso_core::MediaSource::Compound{..}));
         heading(ui, "Sound");
+        if can_have_sound && ui.checkbox(&mut source_sound,"Source audio on this clip").on_hover_text("Enable or disable only this clip’s own audio. Linked picture/audio pairs cannot both reproduce the same source; disable the other clip first.").changed(){self.run(Command::SetClipSound{clip:id,sound:source_sound});}
         ui.horizontal(|ui| {
             if ui.button("Track EQ...").clicked() {
                 self.open_track_fx(crate::track_fx::FxTab::Eq);
@@ -1544,6 +2022,10 @@ impl StudioApp {
             }
         });
         let mut changed = false;
+        if compound {
+            changed |= ui.checkbox(&mut audio.compound_pitch_lock,"Preserve pitch when retimed")
+                .on_hover_text("Preserves each source file's pitch rather than tape speed. Compound track and bus inserts run in playback time; their automation follows the source timeline, including reverse. Legacy compounds use tape speed until enabled.").changed();
+        }
         let gain = ui.add(
             egui::Slider::new(&mut audio.gain_db, MIN_GAIN_DB..=MAX_GAIN_DB)
                 .suffix(" dB")
@@ -1627,15 +2109,11 @@ impl StudioApp {
     }
 
     /// Position, scale, rotation and crop of the clip's picture.
-    fn stabilization_controls(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        id: picasso_core::ClipId,
-    ) {
+    fn stabilization_controls(&mut self, ui: &mut Ui, ctx: &Context, id: picasso_core::ClipId) {
         let Some((_, clip)) = self.project().clip(id) else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let path = self
             .project()
             .media(clip.media)
@@ -1666,16 +2144,23 @@ impl StudioApp {
                     }
                 });
             if s.crop_mode == StabilizationCropMode::AutoZoom {
-                ui.add(
-                    egui::Slider::new(&mut s.crop_percent, 0.0..=50.0).text("Auto-zoom crop %"),
-                );
+                ui.add(egui::Slider::new(&mut s.crop_percent, 0.0..=50.0).text("Auto-zoom crop %"));
             }
-            let analysing = self.stab_rx.is_some();
-            if ui
-                .add_enabled(!analysing, egui::Button::new("Analyze"))
-                .clicked()
+            #[cfg(not(target_arch = "wasm32"))]
             {
-                self.start_stabilization_analysis(ctx, id, path, s.method);
+                let analysing = self.stab_rx.is_some();
+                if ui
+                    .add_enabled(!analysing, egui::Button::new("Analyze"))
+                    .clicked()
+                {
+                    self.start_stabilization_analysis(ctx, id, path, s.method);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = ctx;
+                ui.add_enabled(false, egui::Button::new("Analyze"))
+                    .on_disabled_hover_text("Video analysis needs the desktop app");
             }
         }
         if s != original {
@@ -1686,82 +2171,7 @@ impl StudioApp {
         }
     }
 
-    /// Match Move: track a point through the clip on a background thread and drive the clip'"'"'s
-    /// transform from the tracked data.
-    fn match_move_controls(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        id: picasso_core::ClipId,
-    ) {
-        let Some((_, clip)) = self.project().clip(id) else {
-            return;
-        };
-        let path = self
-            .project()
-            .media(clip.media)
-            .and_then(|m| match &m.source {
-                MediaSource::Video { path } | MediaSource::Image { path } => Some(path.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let existing_td = clip
-            .tracking_data
-            .iter()
-            .find(|td| td.tracker_type == picasso_core::TrackerType::Point)
-            .cloned()
-            .unwrap_or_default();
-        let mut td = clip
-            .tracking_data
-            .iter()
-            .find(|td| td.tracker_type == picasso_core::TrackerType::Point)
-            .cloned()
-            .unwrap_or_else(|| picasso_core::TrackData {
-                track_id: id.0,
-                tracker_type: picasso_core::TrackerType::Point,
-                points: vec![picasso_core::TrackPoint::default()],
-                analyzed_frames: Vec::new(),
-            });
-
-        heading(ui, "Match Move");
-        ui.horizontal(|ui| {
-            ui.label("Track point:");
-            ui.add(egui::DragValue::new(&mut td.points[0].x).range(0.0..=1.0).speed(0.01));
-            ui.label("x");
-            ui.add(egui::DragValue::new(&mut td.points[0].y).range(0.0..=1.0).speed(0.01));
-            ui.label("y");
-        });
-        let analysing = self.match_move_rx.is_some();
-        if ui
-            .add_enabled(!analysing, egui::Button::new("Track point"))
-            .clicked()
-        {
-            self.start_match_move_analysis(ctx, id, path, td.points[0].clone());
-        }
-        if !td.analyzed_frames.is_empty() {
-            ui.label(
-                RichText::new(format!("{} frames tracked", td.analyzed_frames.len())).small(),
-            );
-            if ui.button("Clear tracking data").clicked() {
-                self.run(Command::SetTrackingData {
-                    clip: id,
-                    tracking_data: vec![],
-                });
-            }
-        }
-        // The analysis is of the point it was run on: a point that has moved needs tracking again.
-        let first_point = |t: &picasso_core::TrackData| t.points.first().cloned().unwrap_or_default();
-        if first_point(&td) != first_point(&existing_td) {
-            td.analyzed_frames.clear();
-        }
-        if td != existing_td {
-            self.run(Command::SetTrackingData {
-                clip: id,
-                tracking_data: vec![td.clone()],
-            });
-        }
-    }
-    fn transform_controls(
+    pub(crate) fn transform_controls(
         &mut self,
         ui: &mut Ui,
         ctx: &Context,
@@ -1879,10 +2289,7 @@ impl StudioApp {
                 .on_hover_text("Take away every keyframe of this clip")
                 .clicked()
             {
-                let commands = KeyParam::ALL
-                    .iter()
-                    .map(|&param| Command::ClearKeyframes { clip: id, param })
-                    .collect();
+                let commands = self.project().clip(id).map(|(_,c)|c.keyframes.iter().map(|t|Command::ClearKeyframes{clip:id,param:t.param}).collect()).unwrap_or_default();
                 if let Err(e) = self.session.dispatch_all(commands) {
                     self.fail(e);
                 }
@@ -1919,7 +2326,7 @@ fn text_plus_controls(ui: &mut Ui, st: &mut picasso_core::TextStyle) {
                     .suffix(" %"),
             );
             ui.separator();
-            egui::ComboBox::from_label("Animation")
+            egui::ComboBox::from_label("Animation In")
                 .selected_text(st.animation.label())
                 .show_ui(ui, |ui| {
                     for kind in picasso_core::TitleAnimation::ALL {
@@ -1928,9 +2335,24 @@ fn text_plus_controls(ui: &mut Ui, st: &mut picasso_core::TextStyle) {
                 });
             ui.add_enabled(
                 st.animation != picasso_core::TitleAnimation::None,
-                egui::Slider::new(&mut st.animation_ms, picasso_core::title_animation::ANIMATION_MS)
-                    .text("Duration")
-                    .suffix(" ms"),
+                egui::Slider::new(
+                    &mut st.animation_ms,
+                    picasso_core::title_animation::ANIMATION_MS,
+                )
+                .text("Duration")
+                .suffix(" ms"),
+            );
+            egui::ComboBox::from_label("Animation Out")
+                .selected_text(st.animation_out.label())
+                .show_ui(ui, |ui| {
+                    for kind in picasso_core::TitleAnimation::ALL {
+                        ui.selectable_value(&mut st.animation_out, kind, kind.label());
+                    }
+                });
+            ui.add_enabled(
+                st.animation_out != picasso_core::TitleAnimation::None,
+                egui::Slider::new(&mut st.animation_out_ms, picasso_core::title_animation::ANIMATION_MS)
+                    .text("Out Duration").suffix(" ms"),
             );
             ui.separator();
             ui.horizontal(|ui| {
@@ -2222,6 +2644,36 @@ mod tests {
     }
 
     #[test]
+    fn title_look_selector_changes_real_saved_title_and_undo_restores_it() {
+        let _only=english();
+        let ctx=Context::default();
+        let mut frames=Frames{time:0.0};
+        let mut app=edit_app(&ctx,false);
+        app.add_title();
+        app.inspector_open=true;
+        let id=app.selection.unwrap();
+        let media=app.project().clip(id).unwrap().1.media;
+        let read=|app:&StudioApp| match &app.project().media(media).unwrap().source {
+            picasso_core::MediaSource::Title(t)=>t.style.look,
+            _=>panic!(),
+        };
+        let click=|app:&mut StudioApp,frames:&mut Frames,point:Pos2| {
+            let at=point+vec2(5.0,5.0);
+            let button=|pressed|Event::PointerButton{pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            frames.run(app,&ctx,vec![Event::PointerMoved(at),button(true)]);
+            frames.run(app,&ctx,vec![button(false)])
+        };
+        let texts=frames.settle(&mut app,&ctx);
+        let plain=at(&texts,"Plain").expect("visible title look selector");
+        let popup=click(&mut app,&mut frames,plain);
+        let neon=at(&popup,"Neon").or_else(||at(&frames.run(&mut app,&ctx,vec![]),"Neon")).expect("Neon in look menu");
+        click(&mut app,&mut frames,neon);
+        assert_eq!(read(&app),picasso_core::TitleLook::Neon);
+        assert!(app.session.undo());
+        assert_eq!(read(&app),picasso_core::TitleLook::Plain);
+    }
+
+    #[test]
     fn closing_the_inspector_brings_the_source_viewer_back_unchanged() {
         let _only = english();
         let ctx = Context::default();
@@ -2319,7 +2771,11 @@ mod tests {
             let mut app = edit_app(&ctx, true);
             app.inspector_open = inspector;
             frames.settle(&mut app, &ctx);
-            let column = if inspector { VIEWER_CENTER } else { VIEWER_RIGHT };
+            let column = if inspector {
+                VIEWER_CENTER
+            } else {
+                VIEWER_RIGHT
+            };
 
             for (x, tip) in buttons {
                 let p = edit_point(&app, &ctx, slot_x(x, column), 566.0);

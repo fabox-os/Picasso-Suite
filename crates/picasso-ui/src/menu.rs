@@ -18,6 +18,37 @@ use picasso_core::{AudioEffectKind, EffectKind, GeneratorKind, TransitionKind};
 pub(crate) enum Act {
     // File
     ProjectManager,
+    ImportPreconformedEdl,
+    ImportBin,
+    ExportBin,
+    TrimEditor,
+    TimelineWindow,
+    ShowCurrentFrame,
+    ShowToolbar,
+    ViewerTransformOverlay,
+    ToggleEffectsMemoryCache,
+    ShowCompositingNodes,
+    AddCompositingTool,
+    AddSplitterCombiner,
+    ToggleLightbox,
+    Adr,
+    AudioLinkGroup,
+    AudioBuses,
+    AudioLinkDecompose,
+    CacheAudioEffects,
+    LoopJog,
+    SoundLibrary,
+    DualScreen,
+    VideoCleanFeed,
+    Tutorials,
+    NewProjectLibrary,
+    OpenProjectLibrary,
+    RevealProjectLibrary,
+    RestoreArchive,
+    ImportMetadata,
+    EditMediaMetadata,
+    ExportMetadata,
+    SearchEffects,
     NewProject,
     OpenProject,
     SaveProject,
@@ -42,6 +73,7 @@ pub(crate) enum Act {
     SelectAll,
     DeselectAll,
     SelectForward,
+    FindClips,
     ShowShortcuts,
     FitToFill,
     PlaceOnTop,
@@ -148,6 +180,7 @@ pub(crate) enum Act {
     SaveLayout,
     LoadLayout,
     PageMedia,
+    PagePhoto,
     PageCut,
     PageEdit,
     PageColor,
@@ -198,6 +231,7 @@ pub(crate) enum Act {
     /// writes the same file).
     ExportXml(bool),
     ExportAaf,
+    ExportImf,
     ImportTimeline,
     ExportSubtitles,
     CreateSubtitleTrack,
@@ -206,6 +240,7 @@ pub(crate) enum Act {
     FolderAsBin,
     MatchFrame,
     TrimMode,
+    BladeMode,
     SelectionMode,
     SpeedRamp,
     AddTextPlus,
@@ -215,10 +250,13 @@ pub(crate) enum Act {
     AddGenerator(picasso_core::GeneratorKind),
     /// Adds the look at this place of `picasso_core::effect_looks::LOOKS` (a stack of effects) to the clip.
     ApplyLook(usize),
+    OpenLooks,
     /// Listens to the clip's sound and puts what is said on a new subtitle track.
     AutoSubtitles,
     /// Puts a marker on each beat of the sound of the clip being worked on.
     MarkBeats,
+    CutAtBeat,
+    CutOnBeats,
     /// Opens the video layout chooser (a platform, a template and a quality give the size).
     ChooseVideoLayout,
     TrackEq,
@@ -227,6 +265,7 @@ pub(crate) enum Act {
     AddAudioEffect(picasso_core::AudioEffectKind),
     Preferences,
     // Help
+    McpSetup,
     About,
     CheckForUpdates,
     /// Saves this session's log (see [`crate::session_log`]).
@@ -278,6 +317,7 @@ const fn item_shown(
 }
 
 /// An entry that is not built yet; `shown` is the key the spec gives it.
+#[allow(dead_code)]
 const fn planned(label: &'static str, shown: &'static str) -> Entry {
     Entry::Item {
         label,
@@ -292,16 +332,20 @@ const fn sub(label: &'static str, items: &'static [Entry]) -> Entry {
 }
 
 const FILE: &[Entry] = &[
-    planned("New Project Library...", ""),
-    planned("Open Project Library...", ""),
-    planned("Show Current Project Library in File Explorer", ""),
+    item("New Project Library...", &[], Act::NewProjectLibrary),
+    item("Open Project Library...", &[], Act::OpenProjectLibrary),
+    item(
+        "Show Current Project Library in File Explorer",
+        &[],
+        Act::RevealProjectLibrary,
+    ),
     SEP,
     item("Project Manager", &["Shift+1"], Act::ProjectManager),
     item("New Project", &["Ctrl+N"], Act::NewProject),
     item("Open Project...", &["Ctrl+O"], Act::OpenProject),
     item("Import Project...", &[], Act::OpenProject),
     item("Export Project...", &[], Act::SaveCopy),
-    planned("Restore Project Archive...", ""),
+    item("Restore Project Archive...", &[], Act::RestoreArchive),
     SEP,
     item("Save Project", &["Ctrl+S"], Act::SaveProject),
     item("Save Project As...", &["Ctrl+Shift+S"], Act::SaveProjectAs),
@@ -318,10 +362,10 @@ const FILE: &[Entry] = &[
                 &["Ctrl+Shift+I"],
                 Act::ImportTimeline,
             ),
-            planned("Timeline: Pre-conformed EDL...", ""),
+            item("Timeline: Pre-conformed EDL...", &[], Act::ImportPreconformedEdl),
             item("Subtitle...", &[], Act::ImportTimeline),
-            planned("Metadata to Media Pool...", ""),
-            planned("Bin...", ""),
+            item("Metadata to Media Pool...", &[], Act::ImportMetadata),
+            item("Bin...", &[], Act::ImportBin),
             item("Effect Bundle...", &[], Act::ImportEffectBundle),
         ],
     ),
@@ -332,12 +376,14 @@ const FILE: &[Entry] = &[
             item("Timeline: OpenTimelineIO...", &[], Act::ExportOtio),
             item("Timeline: XML...", &[], Act::ExportXml(false)),
             item("Timeline: AAF...", &[], Act::ExportAaf),
+            item("IMF Package (HD SDR)...", &[], Act::ExportImf),
             item("Subtitle...", &[], Act::ExportSubtitles),
-            planned("Bin...", ""),
-            planned("Metadata from Media Pool...", ""),
+            item("Bin...", &[], Act::ExportBin),
+            item("Metadata from Media Pool...", &[], Act::ExportMetadata),
         ],
     ),
     item("Media Management...", &["Ctrl+M"], Act::MediaManagement),
+    item("Edit Media Metadata...", &[], Act::EditMediaMetadata),
     SEP,
     item("Project Settings...", &["Shift+9"], Act::ProjectSettings),
     item("Choose Video Layout...", &[], Act::ChooseVideoLayout),
@@ -382,7 +428,7 @@ const EDIT: &[Entry] = &[
     item("Select All", &["Ctrl+A"], Act::SelectAll),
     item("Deselect All", &["Ctrl+Shift+A"], Act::DeselectAll),
     item("Select Clips Forward", &[], Act::SelectForward),
-    item("Find...", &[], Act::ShowMediaPool),
+    item("Find...", &[], Act::FindClips),
     SEP,
     // Filled with the projects last used when the menu is drawn.
     sub(
@@ -400,6 +446,7 @@ const TRIM: &[Entry] = &[
     item("Select Nearest Edit Point", &["V"], Act::SelectNearestEdit),
     item("Selection Mode", &["A"], Act::SelectionMode),
     item("Trim Mode", &["T"], Act::TrimMode),
+    item("Blade Edit Mode", &["B"], Act::BladeMode),
     item("Dynamic Trim Mode", &["Alt+W"], Act::DynamicTrim),
     item("Ripple Start", &["Ctrl+["], Act::RippleStart),
     item("Ripple End", &["Ctrl+]"], Act::RippleEnd),
@@ -434,7 +481,7 @@ const TRIM: &[Entry] = &[
     SEP,
     item("Loop Trim", &[], Act::LoopTrim),
     item("Asymmetric Trimming", &[], Act::AsymmetricTrim),
-    planned("Trim Editor", ""),
+    item("Trim Editor", &[], Act::TrimEditor),
 ];
 
 const TIMELINE: &[Entry] = &[
@@ -515,7 +562,7 @@ const TIMELINE: &[Entry] = &[
     ),
     SEP,
     item("Switch Timeline", &["Ctrl+Alt+."], Act::SwitchTimeline),
-    planned("Open Timeline in New Window", ""),
+    item("Open Timeline in New Window", &[], Act::TimelineWindow),
     item("Delete Timeline", &[], Act::DeleteTimeline),
 ];
 
@@ -590,6 +637,8 @@ const MARK: &[Entry] = &[
         Act::AddMarkerDialog,
     ),
     item("Add Markers on Beats", &[], Act::MarkBeats),
+    item("Cut at Nearest Beat", &[], Act::CutAtBeat),
+    item("Cut Selected Clips on Beats", &[], Act::CutOnBeats),
     item("Modify Marker...", &[], Act::ModifyMarker),
     item(
         "Delete Marker at Current Position",
@@ -626,18 +675,18 @@ const MARK: &[Entry] = &[
 ];
 
 const VIEW: &[Entry] = &[
-    planned("Show Current Frame on Playback", ""),
+    item("Show Current Frame on Playback", &[], Act::ShowCurrentFrame),
     item("Safe Area Overlay", &[], Act::OverlaySafeArea),
     item("Show Grid / Guides", &[], Act::OverlayGrid),
     SEP,
-    planned("Show Toolbar", ""),
+    item("Show Toolbar", &[], Act::ShowToolbar),
     item("Show Full Screen Viewer", &["P"], Act::FullScreenViewer),
     item("Show Cinema Viewer", &["Ctrl+F"], Act::CinemaViewer),
     SEP,
     sub(
         "Viewer Overlays",
         &[
-            planned("Transform / Crop / Dynamic Zoom", ""),
+            item("Transform / Crop / Dynamic Zoom", &[], Act::ViewerTransformOverlay),
             item("Safe Area", &[], Act::OverlaySafeArea),
             item("Center Crosshair", &[], Act::OverlayCrosshair),
             item(
@@ -683,7 +732,7 @@ const PLAYBACK: &[Entry] = &[
             item("Quarter", &[], Act::ProxyQuarter),
         ],
     ),
-    planned("Effects Memory Cache", ""),
+    item("Effects Memory Cache", &[], Act::ToggleEffectsMemoryCache),
     sub(
         "Timeline Proxy Mode",
         &[
@@ -1146,11 +1195,7 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddTransition(TransitionKind::InterferenceBlast),
                     ),
-                    item(
-                        "Bubbles",
-                        &[],
-                        Act::AddTransition(TransitionKind::Bubbles),
-                    ),
+                    item("Bubbles", &[], Act::AddTransition(TransitionKind::Bubbles)),
                     item(
                         "Zoom Swirl",
                         &[],
@@ -1221,16 +1266,8 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddTransition(TransitionKind::TriangleMosaic),
                     ),
-                    item(
-                        "VHS Roll",
-                        &[],
-                        Act::AddTransition(TransitionKind::VhsRoll),
-                    ),
-                    item(
-                        "Shatter",
-                        &[],
-                        Act::AddTransition(TransitionKind::Shatter),
-                    ),
+                    item("VHS Roll", &[], Act::AddTransition(TransitionKind::VhsRoll)),
+                    item("Shatter", &[], Act::AddTransition(TransitionKind::Shatter)),
                 ],
             ),
         ],
@@ -1279,31 +1316,15 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Space",
                 &[
-                    item(
-                        "Reverb",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Reverb),
-                    ),
-                    item(
-                        "Chorus",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Chorus),
-                    ),
+                    item("Reverb", &[], Act::AddAudioEffect(AudioEffectKind::Reverb)),
+                    item("Chorus", &[], Act::AddAudioEffect(AudioEffectKind::Chorus)),
                     item(
                         "Flanger",
                         &[],
                         Act::AddAudioEffect(AudioEffectKind::Flanger),
                     ),
-                    item(
-                        "Phaser",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Phaser),
-                    ),
-                    item(
-                        "Echo",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Echo),
-                    ),
+                    item("Phaser", &[], Act::AddAudioEffect(AudioEffectKind::Phaser)),
+                    item("Echo", &[], Act::AddAudioEffect(AudioEffectKind::Echo)),
                     item(
                         "Slapback",
                         &[],
@@ -1334,11 +1355,7 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddAudioEffect(AudioEffectKind::Bitcrush),
                     ),
-                    item(
-                        "8-Bit",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::EightBit),
-                    ),
+                    item("8-Bit", &[], Act::AddAudioEffect(AudioEffectKind::EightBit)),
                     item(
                         "Crystalizer",
                         &[],
@@ -1349,11 +1366,7 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddAudioEffect(AudioEffectKind::TapeSaturation),
                     ),
-                    item(
-                        "Vinyl",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Vinyl),
-                    ),
+                    item("Vinyl", &[], Act::AddAudioEffect(AudioEffectKind::Vinyl)),
                 ],
             ),
             sub(
@@ -1414,11 +1427,7 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Voice",
                 &[
-                    item(
-                        "Alien",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Alien),
-                    ),
+                    item("Alien", &[], Act::AddAudioEffect(AudioEffectKind::Alien)),
                     item(
                         "Chipmunk",
                         &[],
@@ -1429,21 +1438,13 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddAudioEffect(AudioEffectKind::DeepVoice),
                     ),
-                    item(
-                        "Robot",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Robot),
-                    ),
+                    item("Robot", &[], Act::AddAudioEffect(AudioEffectKind::Robot)),
                     item(
                         "Dark Lord",
                         &[],
                         Act::AddAudioEffect(AudioEffectKind::DarkLord),
                     ),
-                    item(
-                        "Wobble",
-                        &[],
-                        Act::AddAudioEffect(AudioEffectKind::Wobble),
-                    ),
+                    item("Wobble", &[], Act::AddAudioEffect(AudioEffectKind::Wobble)),
                 ],
             ),
         ],
@@ -1454,6 +1455,21 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Key",
                 &[
+                    item(
+                        "Custom Key Color",
+                        &[],
+                        Act::AddEffect(EffectKind::CustomKeyColor),
+                    ),
+                    item(
+                        "Custom HSL Key",
+                        &[],
+                        Act::AddEffect(EffectKind::CustomHslKey),
+                    ),
+                    item(
+                        "Custom 3D Key",
+                        &[],
+                        Act::AddEffect(EffectKind::Custom3dKey),
+                    ),
                     item("Green Screen", &[], Act::AddEffect(EffectKind::GreenScreen)),
                     item("Blue Screen", &[], Act::AddEffect(EffectKind::BlueScreen)),
                     item("Luma Key", &[], Act::AddEffect(EffectKind::LumaKey)),
@@ -1647,6 +1663,8 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddEffect(EffectKind::CornerPinBottom),
                     ),
+                    item("Corner Pin (Free)", &[], Act::AddEffect(EffectKind::FreeCornerPin)),
+                    item("Warper (3×3)", &[], Act::AddEffect(EffectKind::MeshWarper)),
                 ],
             ),
             sub(
@@ -1744,6 +1762,17 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddEffect(EffectKind::FalseColorRainbow),
                     ),
+                    item(
+                        "Color Palette",
+                        &[],
+                        Act::AddEffect(EffectKind::ColorPalette),
+                    ),
+                    item("Dust Buster", &[], Act::AddEffect(EffectKind::DustBuster)),
+                    item(
+                        "Patch Replacer",
+                        &[],
+                        Act::AddEffect(EffectKind::PatchReplacer),
+                    ),
                     item("Dehaze", &[], Act::AddEffect(EffectKind::Dehaze)),
                     item("Deband", &[], Act::AddEffect(EffectKind::Deband)),
                     item(
@@ -1762,6 +1791,9 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Time",
                 &[
+                    item("Motion Smoothing", &[], Act::AddEffect(EffectKind::MotionSmoothing)),
+                    item("Audio Spectrum Bars", &[], Act::AddEffect(EffectKind::AudioSpectrumBars)),
+                    item("Audio Waveform Line", &[], Act::AddEffect(EffectKind::AudioWaveformLine)),
                     item("Echo", &[], Act::AddEffect(EffectKind::Echo)),
                     item("Strobe", &[], Act::AddEffect(EffectKind::Strobe)),
                     item(
@@ -1868,11 +1900,7 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Glitch",
                 &[
-                    item(
-                        "Block Glitch",
-                        &[],
-                        Act::AddEffect(EffectKind::BlockGlitch),
-                    ),
+                    item("Block Glitch", &[], Act::AddEffect(EffectKind::BlockGlitch)),
                     item(
                         "Digital Glitch",
                         &[],
@@ -1883,56 +1911,20 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddEffect(EffectKind::ScanlineGlitch),
                     ),
-                    item(
-                        "RGB Split",
-                        &[],
-                        Act::AddEffect(EffectKind::RgbSplit),
-                    ),
+                    item("RGB Split", &[], Act::AddEffect(EffectKind::RgbSplit)),
                 ],
             ),
             sub(
                 "Film and Light",
                 &[
-                    item(
-                        "Film Burn",
-                        &[],
-                        Act::AddEffect(EffectKind::FilmBurn),
-                    ),
-                    item(
-                        "Light Leak",
-                        &[],
-                        Act::AddEffect(EffectKind::LightLeak),
-                    ),
-                    item(
-                        "Super 8",
-                        &[],
-                        Act::AddEffect(EffectKind::Super8),
-                    ),
-                    item(
-                        "VHS and CRT",
-                        &[],
-                        Act::AddEffect(EffectKind::VhsCrt),
-                    ),
-                    item(
-                        "Star Filter",
-                        &[],
-                        Act::AddEffect(EffectKind::StarFilter),
-                    ),
-                    item(
-                        "Bokeh Dream",
-                        &[],
-                        Act::AddEffect(EffectKind::BokehDream),
-                    ),
-                    item(
-                        "Sparkle",
-                        &[],
-                        Act::AddEffect(EffectKind::Sparkle),
-                    ),
-                    item(
-                        "Storm Flash",
-                        &[],
-                        Act::AddEffect(EffectKind::StormFlash),
-                    ),
+                    item("Film Burn", &[], Act::AddEffect(EffectKind::FilmBurn)),
+                    item("Light Leak", &[], Act::AddEffect(EffectKind::LightLeak)),
+                    item("Super 8", &[], Act::AddEffect(EffectKind::Super8)),
+                    item("VHS and CRT", &[], Act::AddEffect(EffectKind::VhsCrt)),
+                    item("Star Filter", &[], Act::AddEffect(EffectKind::StarFilter)),
+                    item("Bokeh Dream", &[], Act::AddEffect(EffectKind::BokehDream)),
+                    item("Sparkle", &[], Act::AddEffect(EffectKind::Sparkle)),
+                    item("Storm Flash", &[], Act::AddEffect(EffectKind::StormFlash)),
                 ],
             ),
             sub(
@@ -1943,16 +1935,8 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddEffect(EffectKind::InfiniteZoom),
                     ),
-                    item(
-                        "Shockwave",
-                        &[],
-                        Act::AddEffect(EffectKind::Shockwave),
-                    ),
-                    item(
-                        "Zoom Punch",
-                        &[],
-                        Act::AddEffect(EffectKind::ZoomPunch),
-                    ),
+                    item("Shockwave", &[], Act::AddEffect(EffectKind::Shockwave)),
+                    item("Zoom Punch", &[], Act::AddEffect(EffectKind::ZoomPunch)),
                     item(
                         "Downbeat Jolt",
                         &[],
@@ -1963,16 +1947,8 @@ pub(crate) const EFFECTS: &[Entry] = &[
             sub(
                 "Paint",
                 &[
-                    item(
-                        "Oil Paint",
-                        &[],
-                        Act::AddEffect(EffectKind::OilPaint),
-                    ),
-                    item(
-                        "Neon Edges",
-                        &[],
-                        Act::AddEffect(EffectKind::NeonEdges),
-                    ),
+                    item("Oil Paint", &[], Act::AddEffect(EffectKind::OilPaint)),
+                    item("Neon Edges", &[], Act::AddEffect(EffectKind::NeonEdges)),
                 ],
             ),
             sub(
@@ -1983,31 +1959,11 @@ pub(crate) const EFFECTS: &[Entry] = &[
                         &[],
                         Act::AddEffect(EffectKind::CinematicGrade),
                     ),
-                    item(
-                        "Hue Shift",
-                        &[],
-                        Act::AddEffect(EffectKind::HueShift),
-                    ),
-                    item(
-                        "Brightness",
-                        &[],
-                        Act::AddEffect(EffectKind::Brightness),
-                    ),
-                    item(
-                        "Contrast",
-                        &[],
-                        Act::AddEffect(EffectKind::Contrast),
-                    ),
-                    item(
-                        "Gamma",
-                        &[],
-                        Act::AddEffect(EffectKind::Gamma),
-                    ),
-                    item(
-                        "Saturation",
-                        &[],
-                        Act::AddEffect(EffectKind::Saturation),
-                    ),
+                    item("Hue Shift", &[], Act::AddEffect(EffectKind::HueShift)),
+                    item("Brightness", &[], Act::AddEffect(EffectKind::Brightness)),
+                    item("Contrast", &[], Act::AddEffect(EffectKind::Contrast)),
+                    item("Gamma", &[], Act::AddEffect(EffectKind::Gamma)),
+                    item("Saturation", &[], Act::AddEffect(EffectKind::Saturation)),
                 ],
             ),
             sub(
@@ -2029,7 +1985,12 @@ pub(crate) const EFFECTS: &[Entry] = &[
             ),
         ],
     ),
-    sub("Compositing Effects", &[planned("Nodes", "")]),
+    sub("Production Effects", &[
+        item("Drop Shadow", &[], Act::AddEffect(EffectKind::DropShadow)),
+        item("Stop Motion", &[], Act::AddEffect(EffectKind::StopMotion)),
+        item("Night Vision", &[], Act::AddEffect(EffectKind::NightVision)),
+    ]),
+    sub("Compositing Effects", &[item("Nodes", &[], Act::ShowCompositingNodes)]),
     sub(
         "Generators",
         &[
@@ -2117,10 +2078,20 @@ pub(crate) const EFFECTS: &[Entry] = &[
                     ),
                 ],
             ),
+            sub("Camera Overlays", &[
+                item("Night Vision Overlay", &[], Act::AddGenerator(GeneratorKind::NightVisionOverlay)),
+                item("Binoculars Overlay", &[], Act::AddGenerator(GeneratorKind::BinocularsOverlay)),
+                item("CCTV Overlay", &[], Act::AddGenerator(GeneratorKind::CctvOverlay)),
+                item("DSLR Overlay", &[], Act::AddGenerator(GeneratorKind::DslrOverlay)),
+                item("Video Camera Overlay", &[], Act::AddGenerator(GeneratorKind::VideoCameraOverlay)),
+                item("Video Call Overlay", &[], Act::AddGenerator(GeneratorKind::VideoCallOverlay)),
+                item("Drone Overlay", &[], Act::AddGenerator(GeneratorKind::DroneOverlay)),
+            ]),
             sub(
                 "Patterns and Utilities",
                 &[
                     item("Noise", &[], Act::AddGenerator(GeneratorKind::Noise)),
+                    item("Particles", &[], Act::AddGenerator(GeneratorKind::Particles)),
                     item(
                         "Color Noise",
                         &[],
@@ -2164,8 +2135,9 @@ pub(crate) const EFFECTS: &[Entry] = &[
         ],
     ),
     SEP,
-    planned("Effects Library Search", ""),
-    planned("Add Tool (Compositing)", ""),
+    item("Beat and Custom Looks...", &[], Act::OpenLooks),
+    item("Effects Library Search", &[], Act::SearchEffects),
+    item("Add Tool (Compositing)", &[], Act::AddCompositingTool),
 ];
 
 const COLOR: &[Entry] = &[
@@ -2186,7 +2158,7 @@ const COLOR: &[Entry] = &[
             item("Add Serial Before", &[], Act::AddNodeBefore),
             item("Add Parallel Node", &["Alt+P"], Act::AddParallelNode),
             item("Add Layer Mixer", &["Alt+L"], Act::AddLayerNode),
-            planned("Add Splitter / Combiner", ""),
+            item("Add Splitter / Combiner", &[], Act::AddSplitterCombiner),
             item("Add Outside Node", &[], Act::AddOutsideNode),
             item("Label Node", &[], Act::LabelNode),
         ],
@@ -2211,22 +2183,23 @@ const COLOR: &[Entry] = &[
     SEP,
     item("Scopes On/Off", &[], Act::ToggleScopes),
     item("Highlight", &[], Act::ToggleHighlight),
-    planned("Lightbox", ""),
+    item("Lightbox", &[], Act::ToggleLightbox),
 ];
 
 const AUDIO: &[Entry] = &[
-    sub("ADR", &[planned("Automated Dialogue Replacement", "")]),
+    item("Bus Format...", &[], Act::AudioBuses),
+    sub("ADR", &[item("Automated Dialogue Replacement", &[], Act::Adr)]),
     SEP,
     item("Bounce Mix to Track", &[], Act::BounceMix),
     item("Bounce Selected Tracks", &[], Act::BounceSelectedTracks),
     SEP,
-    planned("Cache Audio Effects", ""),
+    item("Cache Audio Effects", &[], Act::CacheAudioEffects),
     SEP,
     sub(
         "Audio Link",
-        &[planned("Link Group", ""), planned("Decompose", "")],
+        &[item("Link Group", &[], Act::AudioLinkGroup), item("Decompose", &[], Act::AudioLinkDecompose)],
     ),
-    planned("Loop Jog", ""),
+    item("Loop Jog", &[], Act::LoopJog),
     item("Show Audio Timeline / Mixer", &[], Act::ShowMixer),
 ];
 
@@ -2236,12 +2209,12 @@ const WORKSPACE: &[Entry] = &[
         "Show Panel in Workspace",
         &[
             item("Media Pool", &[], Act::ShowMediaPool),
-            item("Effects Library", &[], Act::PageEffects),
+            item("Effects Library", &[], Act::SearchEffects),
             item("Inspector", &[], Act::ShowInspector),
             item("Mixer", &[], Act::ShowMixer),
-            item("Metadata", &[], Act::ShowMediaPool),
+            item("Metadata", &[], Act::EditMediaMetadata),
             item("Edit Index", &[], Act::ShowEditIndex),
-            planned("Sound Library", ""),
+            item("Sound Library", &[], Act::SoundLibrary),
         ],
     ),
     sub(
@@ -2256,6 +2229,7 @@ const WORKSPACE: &[Entry] = &[
         "Switch to Page",
         &[
             item("Media", &["Shift+2"], Act::PageMedia),
+            item("Photo", &["Ctrl+Shift+P"], Act::PagePhoto),
             item("Cut", &["Shift+3"], Act::PageCut),
             item("Edit", &["Shift+4"], Act::PageEdit),
             item("Effects", &["Shift+5"], Act::PageEffects),
@@ -2264,8 +2238,8 @@ const WORKSPACE: &[Entry] = &[
             item("Deliver", &["Shift+8"], Act::PageDeliver),
         ],
     ),
-    planned("Dual Screen On/Off", ""),
-    planned("Video Clean Feed", ""),
+    item("Dual Screen On/Off", &[], Act::DualScreen),
+    item("Video Clean Feed", &[], Act::VideoCleanFeed),
 ];
 
 /// Help > Language: each language by its own name, English (the default) first.
@@ -2318,7 +2292,8 @@ const fn language(language: crate::i18n::Language) -> Entry {
 
 const HELP: &[Entry] = &[
     item("Picasso Suite Manual", &["F1"], Act::Manual),
-    planned("Picasso Suite Tutorials", ""),
+    item("Picasso Suite Tutorials", &[], Act::Tutorials),
+    item("AI Editing / MCP Setup...", &[], Act::McpSetup),
     item("Keyboard Customization", &[], Act::ShowShortcuts),
     SEP,
     sub("Language", LANGUAGES),
@@ -2747,8 +2722,9 @@ pub(crate) fn status_markdown() -> String {
         }
     }
     let (total, built) = counts();
+    let remainder = if built == total { "; all have actions (context and platform limitations still apply)" } else { "; the rest are planned and shown disabled" };
     let mut out = format!(
-        "# Menu status\n\nGenerated by `picasso-suite --menu-status` from the table the menus are drawn from.\n\n{built} of {total} entries work; the rest are planned and shown disabled.\n"
+        "# Menu status\n\nGenerated by `picasso-suite --menu-status` from the table the menus are drawn from.\n\n{built} of {total} entries work{remainder}.\n"
     );
     for (name, _, entries) in MENUS {
         out.push_str(&format!(
@@ -2955,7 +2931,8 @@ mod tests {
     #[test]
     fn the_status_report_counts_what_works() {
         let (total, built) = counts();
-        assert!(built > 80 && total > built, "{built} of {total}");
+        assert!(built > 80, "{built} of {total}");
+        assert_eq!(total, built, "All declared desktop menu actions must be connected");
         let report = status_markdown();
         assert!(report.contains(&format!("{built} of {total} entries work")));
         assert!(report.contains("| Ripple Start | `Ctrl+[` | works |"));
@@ -3017,9 +2994,7 @@ mod tests {
             && r.label == "Media Management..."
             && r.default == "Ctrl+M"
             && r.act == Some(Act::MediaManagement)));
-        // A planned entry with no key is no key binding, so it is not listed.
-        assert!(!list.iter().any(|r| r.label == "Restore Project Archive..."));
-        // The report still says it is planned.
-        assert!(status_markdown().contains("| Restore Project Archive... | - | planned |"));
+        assert!(status_markdown().contains("| Cache Audio Effects | - | works |"));
+        assert!(status_markdown().contains("| Trim Editor | - | works |"));
     }
 }

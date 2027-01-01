@@ -22,6 +22,7 @@ struct Frame<'a> {
     /// Pixels across and down.
     res: V2,
     t: f32,
+    settings: picasso_core::TransitionSettings,
 }
 
 pub(crate) fn handles(kind: K) -> bool {
@@ -82,6 +83,10 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
     let (t, aspect) = (f.t, f.aspect);
     let sq = v2(aspect, 1.0);
     let ends = (t * PI).sin();
+    let elements=|default: f32| f.settings.elements.map_or(default,f32::from);
+    let zoom=f.settings.zoom.map_or(1.0,|v|f32::from(v)/100.0);
+    let color=|preset:[f32;3]|f.settings.effect_color.map_or(preset,|c|c.map(|v|f32::from(v)/255.0));
+    let direction=|default:V2|f.settings.direction.map_or(default,|d|{let (x,y)=d.vector();v2(x,y)});
     match kind {
         // A ring of static runs out from the middle and pushes the picture apart as it passes.
         K::InterferenceBlast => {
@@ -106,7 +111,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // Soap bubbles rise and grow; where one is, the next picture shows, a little bent.
         K::Bubbles => {
-            let cells = 12.0;
+            let cells = elements(12.0);
             let g = v2(uv.x * aspect, uv.y) * cells;
             let (id, inside) = (floor2(g), fract2(g) - v2(0.5, 0.5));
             let (r1, r2) = (hash2(id), hash2(id + v2(11.3, 11.3)));
@@ -128,7 +133,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
             let r = d.length();
             let angle = d.y.atan2(d.x) + ends * 1.6 * (1.0 - smoothstep(0.0, 0.75, r));
             let dir = v2(angle.cos(), angle.sin());
-            let (zoom_a, zoom_b) = (1.0 + ends * 0.6, 1.0 - ends * 0.6 * 0.8);
+            let (zoom_a, zoom_b) = (1.0 + ends * 0.6*zoom, 1.0 - ends * 0.6 * 0.8*zoom);
             let m = smoothstep(0.35, 0.65, t);
             let mut sum = [0.0f32; 4];
             const TAPS: usize = 12;
@@ -146,7 +151,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // A hexagon grows in every cell of a honeycomb, cell after cell.
         K::Honeycomb => {
-            let p = v2(uv.x * aspect, uv.y) * 8.0;
+            let p = v2(uv.x * aspect, uv.y) * elements(8.0);
             let r = v2(1.0, 1.732_050_8);
             let h = r * 0.5;
             let modr = |q: V2| v2(q.x - r.x * (q.x / r.x).floor(), q.y - r.y * (q.y / r.y).floor());
@@ -169,7 +174,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
                 .iter()
                 .map(|c| (p - *c).length())
                 .fold(f32::MAX, f32::min);
-            let n = fbm(uv * 6.0) - 0.5;
+            let n = fbm(uv * elements(6.0)) - 0.5;
             let soft = 0.04;
             // The front is slow at first, then runs, so that half of the picture has changed
             // halfway; it is dry (the first picture) at the start for certain.
@@ -178,7 +183,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
             let c = cmix(f.a.tex(uv), f.b.tex(uv), m);
             let rim = smoothstep(soft * 3.0, 0.0, th.abs());
             let alive = 1.0 - smoothstep(0.9, 1.0, t);
-            let ink = [0.04, 0.04, 0.10];
+            let ink = color([0.04,0.04,0.10]);
             let k = rim * 0.7 * alive;
             [
                 mix(c[0], ink[0] * c[3], k),
@@ -192,32 +197,33 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
             let d = (uv - v2(0.5, 0.5)) * sq;
             let r = d.length();
             let angle = d.y.atan2(d.x);
-            let segment = TAU / 6.0;
+            let segment = TAU / elements(6.0);
             let turned = (angle + t * TAU).rem_euclid(segment);
             let folded = (turned - segment * 0.5).abs();
             let a2 = mix(angle, folded, ends);
-            let rr = r * (1.0 - 0.4 * ends);
+            let rr = r * (1.0 - 0.4 * ends*zoom);
             let p = v2(0.5, 0.5) + v2(a2.cos(), a2.sin()) * rr / sq;
             cmix(f.a.tex(p), f.b.tex(p), smoothstep(0.4, 0.6, t))
         }
         // A bright streak sweeps across; the pictures change behind it.
         K::LensFlareWipe => {
             let sweep = mix(-0.3, 1.3, t);
-            let d = uv.x - sweep;
+            let dir=direction(v2(1.0,0.0));
+            let d=(uv-v2(0.5,0.5)).dot(dir)+0.5-sweep;
             let width = 0.3f32;
             let core = (-d * d / (width * width * 0.02)).exp();
             let halo = (-d * d / (width * width * 0.4)).exp()
                 * (-((uv.y - 0.5).abs() * 2.0).powi(2) / 0.7).exp();
             let live = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(0.94, 1.0, t));
             let light = (core + halo * 0.55) * 1.4 * live;
-            let push = v2(core * 0.03 * 0.5 * live, 0.0);
+            let push = dir*(core * 0.03 * 0.5 * live);
             let m = smoothstep(-0.08, 0.08, -d);
             let c = cmix(f.a.tex(uv + push), f.b.tex(uv - push), m);
-            glow(c, [1.0, 0.85, 0.6], light)
+            glow(c,color([1.0,0.85,0.6]),light)
         }
         // The picture is smeared like wet paint, and the next comes through where it is smeared most.
         K::LiquidSmudge => {
-            let q = uv * 5.0;
+            let q = uv * elements(5.0);
             let w = v2(fbm(q) - 0.5, fbm(q + v2(17.3, 17.3)) - 0.5) * 2.0;
             let amt = ends * 0.25;
             let (a, b) = (f.a.tex(uv + w * amt), f.b.tex(uv - w * amt * 0.6));
@@ -236,7 +242,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // Green characters fall down the screen in columns and leave the next picture behind.
         K::DigitalRain => {
-            let cols = 48.0f32;
+            let cols = elements(48.0);
             let rows = (cols / aspect).floor().max(1.0);
             let (col, row) = ((uv.x * cols).floor(), (uv.y * rows).floor());
             let r = hash1(col);
@@ -252,30 +258,30 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
             let m = smoothstep(0.0, 0.06, dist);
             let c = cmix(f.a.tex(uv), f.b.tex(uv), m);
             let alive = smoothstep(0.0, 0.04, t) * (1.0 - smoothstep(0.85, 1.0, t));
-            let green = [0.2, 1.0, 0.4];
+            let green = color([0.2,1.0,0.4]);
             let white = [0.9, 1.0, 0.95];
             let rain = [0, 1, 2].map(|i| mix(green[i], white[i], spark));
             glow(c, rain, g * lit.max(spark) * 1.1 * alive)
         }
         // The first picture blows away as grains, in the wind, and the second is under it.
         K::ParticleWind => {
-            let grain = vnoise(uv * 30.0);
+            let grain = vnoise(uv * elements(30.0));
             let flow = v2(fbm(uv * 3.0) - 0.5, fbm(uv * 3.0 + v2(9.1, 9.1)) - 0.5) * 2.0;
-            let wind = v2(1.0, 0.0);
+            let wind = direction(v2(1.0,0.0));
             let tt = t * t;
             let off = (wind + flow * 0.5) * (tt * 0.45 * 0.6) / sq;
             let a = f.a.tex(uv - off);
             let lead = (uv - v2(0.5, 0.5)).dot(wind) * 0.5 + 0.5;
             let th = t * 1.6 - (grain * 0.7 + lead * 0.3) * 0.6 - 0.3;
             let a = cscale(a, 1.0 - smoothstep(0.0, 0.3, th));
-            let a = glow(a, [1.0; 3], smoothstep(0.8, 1.0, grain) * 0.12 * (4.0 * t * (1.0 - t)));
+            let a = glow(a,color([1.0;3]),smoothstep(0.8,1.0,grain) * 0.12 * (4.0 * t * (1.0 - t)));
             over(a, f.b.tex(uv))
         }
         // The picture turns to big blocks, and back to sharp: the colours swap in some of them.
         K::PixelSwap => {
             let amt = ends * 0.8;
             // Whole blocks only; at the ends they are single pixels.
-            let columns = mix(f.res.x, 6.0, amt).round().max(1.0);
+            let columns = mix(f.res.x, elements(6.0), amt).round().max(1.0);
             let grid = v2(columns, (columns / aspect).round().max(1.0));
             let cell = floor2(uv * grid);
             let p = (cell + v2(0.5, 0.5)) / grid;
@@ -290,7 +296,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // Noise burns the first picture away: a glowing front runs through it.
         K::PlasmaBurn => {
-            let n = fbm(uv * 5.0 + v2(t * 0.4, t * 0.25));
+            let n = fbm(uv * elements(5.0) + v2(t * 0.4, t * 0.25));
             let front = mix(-0.15, 1.15, t);
             let d = n - front;
             let m = 1.0 - smoothstep(0.0, 0.04, d);
@@ -298,13 +304,13 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
             let band = smoothstep(0.07, 0.0, d.abs());
             let alive = 1.0 - smoothstep(0.88, 1.0, t);
             let hot = smoothstep(0.07, 0.0, (d + 0.02).abs());
-            let (cool, warm) = ([0.9, 0.1, 0.05], [1.0, 0.75, 0.25]);
+            let (cool,warm)=([0.9,0.1,0.05],color([1.0,0.75,0.25]));
             let fire = [0, 1, 2].map(|i| mix(cool[i], warm[i], hot));
             glow(c, fire, band * alive)
         }
         // Both pictures are streaked towards the middle, most in the middle of the transition.
         K::RadialZoomBlur => {
-            let amt = ends * 0.6;
+            let amt = ends * 0.6*zoom;
             let centre = v2(0.5, 0.5);
             const TAPS: usize = 10;
             let (mut a, mut b) = ([0.0f32; 4], [0.0f32; 4]);
@@ -321,7 +327,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         // Rows tear sideways and the colours come apart, in steps.
         K::RgbDisplacement => {
             let tick = (t * 24.0).floor();
-            let band = (uv.y * 28.0).floor();
+            let band = (uv.y * elements(28.0)).floor();
             let h = hash2(v2(band, tick));
             let shift = (h - 0.5) * 2.0 * 0.12 * ends * step(0.45, h);
             let p = v2(uv.x + shift, uv.y);
@@ -330,7 +336,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // Little triangles flip over, one after the other, and show the next picture on the back.
         K::TriangleMosaic => {
-            let grid = v2(10.0, (10.0 / aspect).floor().max(1.0));
+            let count=elements(10.0);let grid=v2(count,(count/aspect).floor().max(1.0));
             let g = uv * grid;
             let (id, inside) = (floor2(g), fract2(g));
             let upper = step(inside.x + inside.y, 1.0);
@@ -367,7 +373,7 @@ fn shade(kind: K, f: &Frame, uv: V2) -> C4 {
         }
         // The first picture breaks into shards that fly off, turning, and fade.
         K::Shatter => {
-            let cells = 8.0;
+            let cells = elements(8.0);
             let g = v2(uv.x * aspect, uv.y) * cells;
             let base = floor2(g);
             let (mut best, mut id) = (f32::MAX, base);
@@ -410,6 +416,9 @@ pub(crate) fn mix_into(
     height: usize,
     t: f32,
 ) -> bool {
+    mix_configured(kind,first,second,width,height,t,Default::default())
+}
+pub(crate) fn mix_configured(kind:K,first:&[u8],second:&mut [u8],width:usize,height:usize,t:f32,settings:picasso_core::TransitionSettings)->bool {
     if !handles(kind) {
         return false;
     }
@@ -442,6 +451,7 @@ pub(crate) fn mix_into(
         aspect: width as f32 / height as f32,
         res: v2(width as f32, height as f32),
         t,
+        settings: settings.sanitized(),
     };
     let frame = &frame;
     picasso_color::par::par_rows(&mut second[..len], width * 4, height, &|first_row, out| {

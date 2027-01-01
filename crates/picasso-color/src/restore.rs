@@ -357,10 +357,10 @@ fn dehaze(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 /// Smooths the visible steps in skies and gradients and dithers them away: where a pixel is close
 /// to a wide tent-weighted average the area is a gradient and the average is used; real edges
 /// and texture are kept.
-fn deband(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
+fn deband(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, p: [f32; 9]) {
     let k = a * 2.0;
-    let threshold = (8.0 / 255.0 * k).max(1e-5);
-    let radius = (16.0 * unit(h)).max(1.0);
+    let threshold = (p[0] * k).max(1e-5);
+    let radius = (p[1] * unit(h)).max(1.);
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
     let (wf, hf) = (w as f32, h as f32);
@@ -392,7 +392,7 @@ fn deband(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
             .map(|i| hash2(x as i32, y as i32, fr.wrapping_mul(3).wrapping_add(i)) - 0.5);
         set_rgb(
             px,
-            [0, 1, 2].map(|i| mix(c[i], b[i], m) + n[i] * (2.0 / 255.0) * 0.4 * m),
+            [0, 1, 2].map(|i| mix(c[i], b[i], m) + n[i] * (2. / 255.) * p[2] * m),
         );
     });
 }
@@ -400,9 +400,9 @@ fn deband(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
 // ---- Dead Pixel Fixer ----
 
 /// Replaces pixels much brighter or darker than all eight around them by the mean of the eight.
-fn dead_pixels(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let threshold = 0.25 / (a * 2.0).max(1e-3);
-    let d = unit(h).max(1.0);
+fn dead_pixels(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let threshold = p[0] / (a * 2.).max(1e-3);
+    let d = (p[1] * unit(h)).max(1.);
     let r = std::f32::consts::FRAC_1_SQRT_2 * d;
     let offsets = [
         (d, 0.0),
@@ -443,12 +443,12 @@ fn dead_pixels(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 /// Smooths blotchy skin and noise with a bilateral filter (neighbours count by distance and by
 /// how close their colour is, so edges are not crossed) and gives back a share of the fine
 /// texture. With `skin_only` only skin-coloured areas are smoothed.
-fn beauty(rgba: &mut [u8], w: usize, h: usize, a: f32, skin_only: bool) {
+fn beauty(rgba: &mut [u8], w: usize, h: usize, a: f32, skin_only: bool, p: [f32; 9]) {
     let smoothing = a.clamp(0.0, 1.0);
-    let spacing = (6.0 * unit(h) / 3.0).max(0.5);
-    let sigma = 0.05f32;
-    let inv2s = 1.0 / (2.0 * sigma * sigma);
-    let recover = 0.2;
+    let spacing = (p[0] * unit(h) / 3.).max(0.5);
+    let sigma = p[1];
+    let inv2s = 1. / (2. * sigma * sigma);
+    let recover = p[2];
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
     par_pixels(rgba, w, h, &|x, y, px| {
@@ -491,7 +491,15 @@ fn beauty(rgba: &mut [u8], w: usize, h: usize, a: f32, skin_only: bool) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, frame: u64) {
+pub(crate) fn apply(
+    kind: EffectKind,
+    a: f32,
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    frame: u64,
+    p: [f32; 9],
+) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
@@ -509,10 +517,10 @@ pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usiz
         EffectKind::FalseColorThermal => false_color(rgba, w, h, a, Palette::Thermal),
         EffectKind::FalseColorRainbow => false_color(rgba, w, h, a, Palette::Rainbow),
         EffectKind::Dehaze => dehaze(rgba, w, h, a),
-        EffectKind::Deband => deband(rgba, w, h, a, frame),
-        EffectKind::DeadPixelFixer => dead_pixels(rgba, w, h, a),
-        EffectKind::Beauty => beauty(rgba, w, h, a, false),
-        EffectKind::BeautySkin => beauty(rgba, w, h, a, true),
+        EffectKind::Deband => deband(rgba, w, h, a, frame, p),
+        EffectKind::DeadPixelFixer => dead_pixels(rgba, w, h, a, p),
+        EffectKind::Beauty => beauty(rgba, w, h, a, false, p),
+        EffectKind::BeautySkin => beauty(rgba, w, h, a, true, p),
         _ => {}
     }
 }

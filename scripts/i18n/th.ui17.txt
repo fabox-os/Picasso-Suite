@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|ตัดต่อด้วย AI / MCP
+Connect an MCP-compatible AI client|เชื่อมต่อไคลเอนต์ AI ที่รองรับ MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|การตัดต่อบนคลาวด์ใช้คีย์ API และโมเดลในไคลเอนต์ MCP ของคุณ บริดจ์ Picasso ไม่ต้องใช้ข้อมูลเข้าสู่ระบบหรือพอร์ตเครือข่าย
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|คำบรรยายบนคลาวด์ใช้บริการเสริมแยกต่างหากในสร้างคำบรรยายจากเสียง โมเดลในเครื่องเป็นตัวเลือกและไม่ได้แถมมา
+1. Dedicated project workspace|1. โฟลเดอร์ทำงานของโปรเจกต์
+Choose workspace…|เลือกโฟลเดอร์…
+Not selected|ยังไม่เลือก
+Copy your saved project and media into this folder to scope the client's access.|คัดลอกโปรเจกต์ที่บันทึกและสื่อไปไว้ในโฟลเดอร์นี้ เพื่อจำกัดการเข้าถึงของไคลเอนต์
+2. Picasso bridge executable|2. โปรแกรมบริดจ์ Picasso
+Choose executable…|เลือกโปรแกรม…
+Select an installed bridge|เลือกบริดจ์ที่ติดตั้งแล้ว
+3. Client connection|3. การเชื่อมต่อไคลเอนต์
+Copy MCP configuration|คัดลอกค่า MCP
+Show configuration|แสดงค่า
+4. Open an AI-edited snapshot|4. เปิดสำเนาที่ AI ตัดต่อ
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|ไคลเอนต์แก้ไขโปรเจกต์แยกต่างหาก คุณต้องเปิดสำเนาที่บันทึกเอง โปรเจกต์ของคุณจะไม่เปลี่ยนเอง
+Save the current project first.|บันทึกโปรเจกต์ก่อน
+Open saved snapshot…|เปิดสำเนาที่บันทึก…
+5. Review and apply to this project|5. ตรวจสอบและใช้กับโปรเจกต์นี้
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|ส่งออกสำเนาตั้งต้น ขอคำขอแก้ไข (.picasso-edit.json) จากไคลเอนต์ ตรวจสอบแล้วใช้เป็นขั้นเลิกทำขั้นเดียว
+Export review base…|ส่งออกตั้งต้น…
+Review edit request…|ตรวจคำขอ…
+Color Keyframes|คีย์เฟรมสี
+Parameter|พารามิเตอร์
+Value|ค่า
+Exposure (stops)|ค่ารับแสง (สต็อป)
+Linear|เส้นตรง
+Smooth|นุ่มนวล
+◆ Update key|◆ อัปเดตคีย์
+◇ Add key|◇ เพิ่มคีย์
+← Previous|← ก่อนหน้า
+Next →|ถัดไป →
+Frame {} / {}|เฟรม {} / {}
+{} key(s) · click graph to scrub|{} คีย์ · คลิกกราฟเพื่อเลื่อน
+Audio output buses|บัสเสียงออก
+Stereo submixes → Main|ซับมิกซ์สเตอริโอ → หลัก
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|แต่ละแทร็กมีเอาต์พุตเดียว ระดับ สมดุล ปิดเสียง และอินเสิร์ตของบัสมีผลตอนเล่นและส่งออก เสียงจริงยังออกที่อุปกรณ์สเตอริโอที่เลือก
+Buses|บัส
++ Add bus|+ เพิ่มบัส
+Name|ชื่อ
+Output|เอาต์พุต
+Main|หลัก
+Balance|สมดุล
+Mute bus|ปิดเสียงบัส
+Bus equalizer|อีควอไลเซอร์บัส
+Bus dynamics|ไดนามิกส์บัส
+Bus inserts ({})|อินเสิร์ตบัส ({})
+Add sound effect|เพิ่มเอฟเฟกต์
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|อินเสิร์ตประมวลผลทั้งบัสก่อนระดับและสมดุล กดใช้เพื่อฟังและบันทึก คลิปรวมที่ 1× เก็บอินเสิร์ตของตัวเอง คลิปเร่งหรือย้อนให้รวมเสียงก่อน
+Apply|ใช้
+Remove bus|ลบบัส
+Track outputs|เอาต์พุตแทร็ก
+{} track(s) → {}|{} แทร็ก → {}
+Ring out after last clip (extend timeline)|ปล่อยหางเสียงหลังคลิปสุดท้าย
+Up|ขึ้น
+Down|ลง
+Drive|ไดรฟ์
+Ceiling|เพดาน
+Search for a menu command|ค้นหาคำสั่งในเมนู
+Matching menu commands|คำสั่งที่พบ
+No commands match your search|ไม่พบคำสั่ง
+Source Tape|เทปต้นฉบับ
+Pool order · picture and audio|ลำดับสื่อ · ภาพและเสียง
+Play tape|เล่น
+Previous clip|คลิปก่อน
+Next clip|คลิปถัดไป
+In|เข้า
+Out|ออก
+Clear|ล้าง
+Full source|ทั้งคลิป
+Shot Match - Reference Still|จับคู่ช็อต - ภาพอ้างอิง
+Match a shot to a gallery reference|จับคู่ช็อตกับภาพในแกลเลอรี
+Robust dark/light and median channel matching, applied in a new editable node.|ปรับเงา ส่วนสว่าง และค่ากลางของแต่ละช่องสีในโหนดใหม่
+Choose a still with comparable lighting and framing; not a colour chart calibration.|เลือกภาพที่แสงและกรอบภาพคล้ายกัน ไม่ใช่การคาลิเบรตด้วยชาร์ตสี
+Reference still|ภาพอ้างอิง
+Grab current frame as reference|ใช้เฟรมปัจจุบัน
+Match strength|ความแรง
+Add match node|เพิ่มโหนด
+Color Warper - Hue / Saturation|บิดสี - เฉดสี / ความอิ่มสี
+HUE / SATURATION MESH|ตาข่ายเฉดสี / ความอิ่มสี
+Move a point to change nearby colours; the centre stays neutral.|ลากจุดเพื่อเปลี่ยนสีใกล้เคียง ตรงกลางยังคงเป็นกลาง
+Preserve luminance|รักษาความสว่าง
+Hue (degrees)|เฉดสี (องศา)
+Saturation|ความอิ่มสี
+Reset selected|รีเซ็ตจุด
+Double-click any point to restore its original colour.|ดับเบิลคลิกจุดเพื่อคืนสีเดิม
+BRANCHED COMPOSITION|คอมโพสแบบแยกกิ่ง
+SERIAL COMPOSITION|คอมโพสแบบอนุกรม
++ Add tool…|+ เครื่องมือ…
+Edit merge…|แก้การรวม…
++ Split / Merge|+ แยก / รวม
+{} effect(s) · select a node to edit|{} เอฟเฟกต์ · เลือกโหนดที่จะแก้
+Clip Blur Effects|เบลอคลิป
+Clip-level native effects. Order and composition routing are available in Spectra.|เอฟเฟกต์ในตัวของคลิป เปลี่ยนลำดับและเส้นทางใน Spectra
+Add effect|เพิ่ม
+Open Spectra|เปิด Spectra
+Enable effect|เปิดใช้เอฟเฟกต์
+Remove this effect|ลบเอฟเฟกต์
+Optional local speech recognition|รู้จำเสียงในเครื่อง (ตัวเลือก)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|คีย์ที่ {} วิ · ◇ เพิ่ม / ◆ ลบ ที่หัวเล่น ระหว่างคีย์เป็นเส้นตรง
+Selected: {}° / {}%|จุดที่เลือก: {}° / {}%
+Primaries|สีหลัก

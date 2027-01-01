@@ -194,11 +194,19 @@ impl Driver {
         found
     }
 
+    /// Bounds of actually visible text, accounting for its clip rectangle and alignment.
+    fn find_visible(&self,label:&str)->Option<Pos2>{
+        fn walk(s:&Shape,clip:Rect,label:&str,out:&mut Option<Pos2>){match s{
+            Shape::Text(t) if t.galley.job.text.trim()==label=>{let r=t.visual_bounding_rect();if r.is_positive()&&clip.intersects(r){*out=Some(r.intersect(clip).center());}},
+            Shape::Vec(items)=>{for s in items{walk(s,clip,label,out);}},_=>{}}}
+        let mut result=None;for clipped in &self.last.as_ref()?.shapes{walk(&clipped.shape,clipped.clip_rect,label,&mut result);}result
+    }
+
     /// The last frame as pixels (premultiplied RGBA over the dark window colour).
     fn pixels(&self) -> (usize, usize, Vec<u8>) {
         let out = self.last.as_ref().expect("a frame");
         let ppp = out.pixels_per_point;
-        let (w, h) = ((self.size.x * ppp) as usize, (self.size.y * ppp) as usize);
+        let (w, h) = ((self.size.x * ppp).round() as usize, (self.size.y * ppp).round() as usize);
         let mut img = vec![0u8; w * h * 4];
         for px in img.chunks_exact_mut(4) {
             px.copy_from_slice(&[12, 12, 14, 255]);
@@ -432,3 +440,161 @@ fn responsive_shots() {
     }
 }
 
+
+/// All eight real egui pages at a compact window and a 4K logical viewport. This uses the
+/// same rendering/layout/input code as the running editor; no hand-drawn mockups.
+#[test]
+#[ignore = "captures 16 full-size images; run with SHOT_DIR explicitly"]
+fn professional_layout_shots() {
+    use crate::app::Page;
+    let dir = PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));
+    std::fs::create_dir_all(&dir).expect("screenshot directory");
+    for (size, tag) in [(egui::vec2(960.0, 540.0), "compact"), (egui::vec2(3840.0, 2160.0), "4k")] {
+        let mut d = Driver::sized(size, 1.0);
+        for (page, name) in [(Page::Media, "media"), (Page::Capture, "photo"), (Page::Cut, "cut"),
+            (Page::Edit, "edit"), (Page::Effects, "spectra"), (Page::Color, "color"),
+            (Page::Audio, "decibel"), (Page::Deliver, "deliver")] {
+            d.app.set_page(page);
+            // eframe supplies a logical rect derived from the actual physical framebuffer
+            // on each frame. Emulate that feedback as the app re-scales its interface.
+            for _ in 0..10 {
+                d.size = size / d.ctx.pixels_per_point().max(0.1);
+                d.frame(vec![]);
+            }
+            assert_eq!(d.app.page, page);
+            let (w, h, px) = d.pixels();
+            assert_eq!((w, h), (size.x as usize, size.y as usize));
+            assert!(px.chunks_exact(4).any(|p| p[0] > 170 && p[1] > 170 && p[2] > 170), "{name} rendered blank");
+            let file = dir.join(format!("{tag}-{name}.png"));
+            image::RgbaImage::from_raw(w as u32, h as u32, px).unwrap().save(&file).unwrap();
+            eprintln!("wrote {}", file.display());
+        }
+    }
+}
+
+#[test]
+#[ignore = "captures real professional tool windows; run with SHOT_DIR explicitly"]
+fn advanced_workflow_shots() {
+    use crate::{app::Page,menu::Act};
+    use picasso_core::Command;
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let size=egui::vec2(1920.0,1080.0);
+    let save=|d:&mut Driver,name:&str|{
+        for _ in 0..10{d.size=size/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}
+        let(w,h,px)=d.pixels();assert_eq!((w,h),(1920,1080));
+        image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join(format!("tool-{name}.png"))).unwrap();
+    };
+    let mut d=Driver::sized(size,1.0);d.app.set_page(Page::Audio);
+    d.app.run(Command::AddAudioBus{name:"Dialogue".into()});d.app.run(Command::AddAudioBus{name:"Music and effects".into()});
+    d.app.do_act(&d.ctx,Act::AudioBuses);save(&mut d,"audio-buses");
+    let mut d=Driver::sized(size,1.0);d.app.set_page(Page::Color);d.app.do_act(&d.ctx,Act::ToggleLightbox);save(&mut d,"graded-lightbox");
+    let mut d=Driver::sized(size,1.0);d.app.set_page(Page::Edit);
+    let clip=d.app.project().tracks.iter().flat_map(|t|t.clips.iter()).next().unwrap().id;d.app.select_only(clip);
+    d.app.do_act(&d.ctx,Act::EditMediaMetadata);save(&mut d,"editorial-metadata");
+    let mut d=Driver::sized(size,1.0);d.app.set_page(Page::Edit);
+    d.app.run(Command::SetMarker{frame:12,name:"Bar 1".into(),color:3});d.app.run(Command::SetMarker{frame:24,name:"Bar 1 · Beat 2".into(),color:0});
+    d.app.do_act(&d.ctx,Act::OpenLooks);save(&mut d,"beat-looks");
+    let mut d=Driver::sized(size,1.0);d.app.set_page(Page::Effects);d.app.do_act(&d.ctx,Act::AddCompositingTool);save(&mut d,"spectra-tools");
+}
+
+#[test]
+#[ignore = "captures the six real grading palettes at two screen sizes"]
+fn professional_color_shots() {
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));
+    std::fs::create_dir_all(&dest).unwrap();
+    for (size, tag) in [(egui::vec2(960.,540.),"compact"),(egui::vec2(1920.,1080.),"full")] {
+        for (n,title) in ["log","tonal","rgb-mixer","hue-warper","key-output","color-transform"].into_iter().enumerate() {
+            let mut d=Driver::sized(size,1.0);
+            d.app.set_page(crate::app::Page::Color);
+            d.app.set_professional_color_shot(n);
+            for _ in 0..15 { d.size=size/d.ctx.pixels_per_point().max(0.1); d.frame(vec![]); }
+            let(w,h,px)=d.pixels(); assert_eq!((w,h),(size.x as usize,size.y as usize));
+            image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join(format!("{tag}-{title}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "captures real Spectra branching graph"]
+fn professional_spectra_branch_shot() {
+    use picasso_core::{Command,EffectKind,SpectraBranch,SpectraMergeMode};
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let size=egui::vec2(1920.,1080.);
+    let mut d=Driver::sized(size,1.0);d.app.set_page(crate::app::Page::Effects);d.app.go_to(2);
+    let id=d.app.current_clip().unwrap();
+    d.app.run(Command::SetEffects{clip:id,effects:vec![picasso_core::Effect::new(EffectKind::Invert),picasso_core::Effect::new(EffectKind::Brightness)]});
+    d.app.run(Command::SetSpectraBranch{clip:id,branch:Some(SpectraBranch{start:0,split:1,end:2,mode:SpectraMergeMode::Screen,mix:50.})});
+    for _ in 0..15{d.size=size/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}
+    let(w,h,px)=d.pixels();assert_eq!((w,h),(1920,1080));
+    image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join("full-spectra-branches.png")).unwrap();
+}
+
+#[test]
+fn color_keyframe_controls_and_precision_toggle_are_live() {
+    use picasso_color::GradeParam;
+    let _guard=crate::i18n::CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);crate::i18n::set(crate::i18n::Language::English);
+    let physical=egui::vec2(1920.,1080.);let mut d=Driver::sized(physical,1.);for _ in 0..15 {d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}d.app.set_page(crate::app::Page::Color);d.app.go_to(2);let id=d.app.current_clip().unwrap();
+    d.frames(5,vec![]);let p=d.find_visible("High precision").expect("precision control");d.click(p);assert!(d.app.project().clip(id).unwrap().1.high_precision_grade,"precision click {p:?}; app playhead {} and revision {}",d.app.playhead,d.app.session.revision());
+    d.app.set_color_keyframe_window_for_test(true);d.frames(6,vec![]);let p=d.find_visible("◇ Add key").expect("real keyframe control");d.click(p);
+    assert_eq!(d.app.project().clip(id).unwrap().1.grade.animation.keys(GradeParam::Exposure)[0].at,2);
+    d.app.go_to(7);d.frames(4,vec![]);let p=d.find_visible("◇ Add key").unwrap();d.click(p);assert_eq!(d.app.project().clip(id).unwrap().1.grade.animation.keys(GradeParam::Exposure).len(),2);
+    let p=d.find_visible("Remove").unwrap();d.click(p);assert_eq!(d.app.project().clip(id).unwrap().1.grade.animation.keys(GradeParam::Exposure).len(),1);
+}
+
+#[test]
+fn shot_match_button_adds_editable_node_from_real_gallery_still() {
+    let _guard=crate::i18n::CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);crate::i18n::set(crate::i18n::Language::English);
+    let physical=egui::vec2(1920.,1080.);let mut d=Driver::sized(physical,1.);for _ in 0..15 {d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}d.app.set_page(crate::app::Page::Color);d.app.go_to(2);d.app.grab_still();assert_eq!(d.app.project().stills.len(),1);
+    let first=d.app.current_clip().unwrap();let next=d.app.project().tracks.iter().flat_map(|t|t.clips.iter()).find(|c|c.id!=first&&c.start>2).unwrap().start;d.app.go_to(next+1);let id=d.app.current_clip().unwrap();assert_ne!(id,first);
+    d.app.open_shot_match_for_test();d.frames(6,vec![]);let p=d.find_visible("Add match node").expect("actual reference match button");d.click(p);
+    let clip=d.app.project().clip(id).unwrap().1;assert_eq!(clip.node_count(),2);assert_eq!(clip.nodes[0].label,"Shot Match");assert!(!clip.nodes[0].is_identity());
+    d.app.undo();assert_eq!(d.app.project().clip(id).unwrap().1.node_count(),1);
+}
+
+#[test]
+fn color_clip_tools_add_real_blur_effect() {
+    let _guard=crate::i18n::CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);crate::i18n::set(crate::i18n::Language::English);
+    let physical=egui::vec2(1920.,1080.);let mut d=Driver::sized(physical,1.);for _ in 0..15 {d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}d.app.set_page(crate::app::Page::Color);d.app.go_to(2);let id=d.app.current_clip().unwrap();
+    d.app.set_clip_color_tool_for_test(true);d.frames(6,vec![]);let p=d.find_visible("Add effect").expect("real Color blur effect button");d.click(p);
+    assert_eq!(d.app.project().clip(id).unwrap().1.effects[0].kind,picasso_core::EffectKind::GaussianBlur);
+    d.app.undo();assert!(d.app.project().clip(id).unwrap().1.effects.is_empty());
+}
+
+#[test]
+#[ignore = "captures real keyframe, reference match and clip tool workflows"]
+fn professional_color_extended_shots(){
+    use picasso_color::{GradeParam,GradeCurve};use picasso_core::Command;
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));std::fs::create_dir_all(&dest).unwrap();let physical=egui::vec2(1920.,1080.);
+    let mut d=Driver::sized(physical,1.);d.app.set_page(crate::app::Page::Color);d.app.go_to(2);let id=d.app.current_clip().unwrap();
+    d.app.run(Command::SetGradePrecision{clip:id,high_precision:true});for(at,value,curve)in [(0,0.,GradeCurve::Smooth),(25,0.65,GradeCurve::Linear),(50,-0.25,GradeCurve::Smooth),(75,0.15,GradeCurve::Linear)]{d.app.run(Command::SetGradeKey{clip:id,node:0,param:GradeParam::Exposure,at,value:Some(value),curve});}
+    d.app.go_to(25);d.app.set_color_keyframe_window_for_test(true);
+    let save=|d:&mut Driver,name:&str|{for _ in 0..15{d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}let(w,h,px)=d.pixels();assert_eq!((w,h),(1920,1080));image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join(format!("full-{name}.png"))).unwrap();};
+    save(&mut d,"color-keyframes");d.app.set_color_keyframe_window_for_test(false);d.app.grab_still();let next=d.app.project().tracks.iter().flat_map(|t|t.clips.iter()).find(|c|c.id!=id&&c.start>25).unwrap().start;d.app.go_to(next+1);d.app.open_shot_match_for_test();save(&mut d,"shot-match");d.app.set_clip_color_tool_for_test(true);save(&mut d,"color-clip-blur");
+}
+
+#[test]
+#[ignore = "captures real Cut Source Tape and Decibel bus DSP editor"]
+fn professional_workspaces_followup_shots(){
+    use picasso_core::{Command,audio_effect::{AudioEffect,AudioEffectKind}};
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));std::fs::create_dir_all(&dest).unwrap();let physical=egui::vec2(1920.,1080.);
+    let save=|d:&mut Driver,name:&str|{for _ in 0..15{d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}let(w,h,px)=d.pixels();assert_eq!((w,h),(1920,1080));image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join(format!("full-{name}.png"))).unwrap();};
+    let mut d=Driver::sized(physical,1.);d.app.set_page(crate::app::Page::Cut);for _ in 0..15{d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}let p=d.find_visible("Source Tape").expect("real source tape selector");d.click(p);save(&mut d,"cut-source-tape");
+    let mut d=Driver::sized(physical,1.);d.app.set_page(crate::app::Page::Audio);d.app.run(Command::AddAudioBus{name:"Dialogue".into()});d.app.run(Command::AddAudioBus{name:"Music and effects".into()});let mut bus=d.app.project().audio_buses[0].clone();bus.fx.dynamics.enabled=true;bus.fx.chain.push(AudioEffect::new(AudioEffectKind::Limiter));d.app.run(Command::SetAudioBus{bus});d.app.open_audio_buses();for _ in 0..15{d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}let p=d.find_visible("Dialogue").expect("real bus selector");d.click(p);let p=d.find_visible("Bus inserts (1)").expect("real bus inserts");d.click(p);save(&mut d,"decibel-bus-inserts");
+}
+
+#[cfg(not(target_arch="wasm32"))]
+#[test]
+#[ignore="captures actual MCP setup and high-precision Deliver controls"]
+fn advanced_1_0_workflow_shots(){
+    let dest=PathBuf::from(std::env::var("SHOT_DIR").expect("set SHOT_DIR"));std::fs::create_dir_all(&dest).unwrap();
+    let physical=egui::vec2(1920.,1080.);
+    let save=|d:&mut Driver,name:&str|{for _ in 0..15{d.size=physical/d.ctx.pixels_per_point().max(0.1);d.frame(vec![]);}let(w,h,px)=d.pixels();assert_eq!((w,h),(1920,1080));image::RgbaImage::from_raw(w as u32,h as u32,px).unwrap().save(dest.join(format!("full-{name}.png"))).unwrap();};
+    let bridge=PathBuf::from(std::env::var("PICASSO_MCP_SHOT_BRIDGE").expect("bridge executable")).canonicalize().unwrap();
+    let workspace=dest.canonicalize().unwrap();let mut d=Driver::sized(physical,1.);d.app.set_mcp_shot_paths(bridge,workspace);d.frames(8,vec![]);save(&mut d,"mcp-setup-overview");
+    for _ in 0..5 {if d.find_visible("Copy MCP configuration").is_some(){break;} let at=d.find_visible("3. Client connection").or_else(||d.find_visible("1. Dedicated project workspace")).or_else(||d.find_visible("2. Picasso bridge executable")).unwrap_or(d.ctx.content_rect().center());d.frame(vec![Event::PointerMoved(at),Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.,-300.),phase:egui::TouchPhase::Move,modifiers:Default::default()}]);d.frames(8,vec![]);}
+    assert!(d.find_visible("Copy MCP configuration").is_some());save(&mut d,"mcp-setup");
+    let mut d=Driver::sized(physical,1.);d.app.set_page(crate::app::Page::Deliver);d.app.deliver.preset=picasso_export::Preset::PngSequence;d.app.deliver.options.png_16_bit=true;d.frames(8,vec![]);assert!(d.find_visible("16-bit PNG (native stills)").is_some());save(&mut d,"deliver-png16");
+    let mut d=Driver::sized(physical,1.);d.app.set_page(crate::app::Page::Cut);d.app.set_tutorial_search_shot("edit mode");d.frames(8,vec![]);assert!(d.find_visible("Edit › Blade Edit Mode").is_some()||d.find_visible("Trim › Blade Edit Mode").is_some());save(&mut d,"command-finder");
+}

@@ -30,9 +30,10 @@ pub(crate) fn draw(
         MediaSource::Solid { rgb } => fill(out, [rgb[0], rgb[1], rgb[2], 255]),
         MediaSource::Gradient { from, to } => gradient(out, w, *from, *to),
         MediaSource::ColorBars => bars(out, w, h),
-        MediaSource::Generator { pattern, colors } => crate::generators::draw(
+        MediaSource::Generator { pattern, colors, settings } => crate::generators::draw(
             *pattern,
             colors,
+            *settings,
             (w, h),
             crate::generators::Moment { time_us, fps },
             out,

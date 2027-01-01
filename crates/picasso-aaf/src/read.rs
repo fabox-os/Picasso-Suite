@@ -10,21 +10,22 @@
 //! it out, and becomes a dissolve on the cut at its cut point.
 //!
 //! The file is untrusted: the objects read, how deep they nest and the size of a stream are
-//! capped, and nothing here panics. Left out (counted in `skipped`): nested compositions,
-//! effects other than the clip inside them, and markers.
+//! capped, and nothing here panics. Normal-speed picture-slot references to composition mobs
+//! are reconstructed as editable nested timelines. Unsupported source/effect forms are skipped.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
-use picasso_core::otio::{path_of_url, OtioClip, OtioMedia, OtioTimeline, OtioTrack, MAX_ITEMS};
-use picasso_core::{Fps, TrackKind, Transition, TransitionKind};
+use picasso_core::otio::{MAX_ITEMS, OtioClip, OtioMedia, OtioTimeline, OtioTrack, path_of_url};
+use picasso_core::{Fps, Marker, TrackKind, Transition, TransitionKind};
 use uuid::Uuid;
 
-use crate::{class, data, id, pid, SF_DATA, SF_STRONG, SF_STRONG_SET, SF_STRONG_VECTOR, SF_WEAK};
+use crate::{SF_DATA, SF_STRONG, SF_STRONG_SET, SF_STRONG_VECTOR, SF_WEAK, class, data, id, pid};
 
 /// Objects read from one file at most, how deep they may nest, and the most bytes of one stream.
-const MAX_OBJECTS: usize = 500_000;
+const MAX_OBJECTS: usize = 100_000;
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_STREAM: u64 = 16 * 1024 * 1024;
 
@@ -94,11 +95,15 @@ impl Object {
     }
 
     fn i64(&self, pid: u16) -> Option<i64> {
-        Some(i64::from_le_bytes(self.data(pid)?.get(..8)?.try_into().ok()?))
+        Some(i64::from_le_bytes(
+            self.data(pid)?.get(..8)?.try_into().ok()?,
+        ))
     }
 
     fn u32(&self, pid: u16) -> Option<u32> {
-        Some(u32::from_le_bytes(self.data(pid)?.get(..4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            self.data(pid)?.get(..4)?.try_into().ok()?,
+        ))
     }
 
     fn auid(&self, pid: u16) -> Option<Uuid> {
@@ -158,6 +163,7 @@ fn child(parent: &str, value: &[u8]) -> Result<(String, String), String> {
 struct Reader<'a> {
     cf: CompoundFile<Cursor<&'a [u8]>>,
     objects: usize,
+    read_bytes: u64,
 }
 
 impl Reader<'_> {
@@ -166,6 +172,13 @@ impl Reader<'_> {
             .cf
             .open_stream(path)
             .map_err(|e| format!("the AAF file is damaged ({e})"))?;
+        self.read_bytes = self
+            .read_bytes
+            .checked_add(s.len())
+            .ok_or("AAF metadata byte budget exceeded")?;
+        if self.read_bytes > MAX_READ_BYTES {
+            return Err("AAF metadata byte budget exceeded".into());
+        }
         if s.len() > MAX_STREAM {
             return Err("the AAF file has a property stream too large to read".into());
         }
@@ -251,11 +264,23 @@ impl Reader<'_> {
                     let size = usize::from(*index.get(14).ok_or("the AAF file is damaged")?);
                     (15, 8 + size)
                 };
+                if count > MAX_OBJECTS
+                    || count
+                        .checked_mul(step)
+                        .and_then(|n| n.checked_add(first))
+                        .is_none_or(|n| n > index.len())
+                {
+                    return Err("Invalid or excessive AAF collection size".into());
+                }
                 let mut items = Vec::new();
-                for i in 0..count.min(MAX_OBJECTS) {
+                let mut locals = HashSet::new();
+                for i in 0..count {
                     let Some(local) = u32_at(&index, first + i * step) else {
                         return Err("the AAF file is damaged".into());
                     };
+                    if !locals.insert(local) {
+                        return Err("Duplicate AAF collection reference".into());
+                    }
                     let at = join(path, &format!("{name}{{{local:x}}}"));
                     items.push(self.object(&at, depth + 1)?);
                 }
@@ -263,7 +288,12 @@ impl Reader<'_> {
             }
             SF_WEAK => {
                 let size = usize::from(*value.get(4).ok_or("the AAF file is damaged")?);
-                Prop::Weak(value.get(5..5 + size).ok_or("the AAF file is damaged")?.to_vec())
+                Prop::Weak(
+                    value
+                        .get(5..5 + size)
+                        .ok_or("the AAF file is damaged")?
+                        .to_vec(),
+                )
             }
             // Weak reference vectors and sets, and forms this reader has no use for.
             _ => return Ok(None),
@@ -303,15 +333,123 @@ fn kind_of(obj: &Object) -> Option<TrackKind> {
 fn source_clip_of(seg: &Object) -> Option<&Object> {
     match seg.class {
         c if c == class::SOURCE_CLIP => Some(seg),
-        c if c == class::OPERATION_GROUP => seg.list(INPUT_SEGMENTS).first().and_then(source_clip_of),
+        c if c == class::OPERATION_GROUP => {
+            seg.list(INPUT_SEGMENTS).first().and_then(source_clip_of)
+        }
         c if c == SELECTOR => seg.strong(SELECTED).and_then(source_clip_of),
         c if c == ESSENCE_GROUP => seg.list(CHOICES).first().and_then(source_clip_of),
-        c if c == class::SEQUENCE => seg
-            .list(pid::COMPONENTS)
-            .iter()
-            .find_map(source_clip_of),
+        c if c == class::SEQUENCE => seg.list(pid::COMPONENTS).iter().find_map(source_clip_of),
         _ => None,
     }
+}
+
+/// AMWA AS-01 §12.3–12.4: a constant SpeedRatio is output length / input length;
+/// the negative value reverses that input span. Repeat is a separate one-frame effect.
+/// Unsupported varying/invalid ratios must not silently become normal-speed clips.
+fn video_retime(seg: &Object) -> Result<(f32, bool, bool), ()> {
+    const SPEED: Uuid = super::id("9d2ea890-0968-11d3-8a38-0050040ef7d2");
+    const REPEAT: Uuid = super::id("9d2ea891-0968-11d3-8a38-0050040ef7d2");
+    const SPEED_RATIO: Uuid = super::id("72559a80-24d7-11d3-8a50-0050040ef7d2");
+    const CONSTANT_VALUE: Uuid = super::id("0d010101-0101-3d00-060e-2b3402060101");
+    const RATIONAL: Uuid = super::id("03010100-0000-0000-060e-2b3401040101");
+    if seg.class != class::OPERATION_GROUP {
+        return Ok((1.0, false, false));
+    }
+    let op = seg.weak_auid(pid::OPERATION);
+    if op != Some(SPEED) && op != Some(REPEAT) {
+        return Ok((1.0, false, false));
+    }
+    let [input] = seg.list(INPUT_SEGMENTS) else {
+        return Err(());
+    };
+    if input.class != class::SOURCE_CLIP {
+        return Err(());
+    }
+    if op == Some(REPEAT) {
+        return if input.i64(pid::LENGTH) == Some(1) {
+            Ok((1.0, false, true))
+        } else {
+            Err(())
+        };
+    }
+    let parameter = seg
+        .list(0x0b03)
+        .iter()
+        .find(|p| p.auid(0x4c01) == Some(SPEED_RATIO))
+        .ok_or(())?;
+    if parameter.class != CONSTANT_VALUE {
+        return Err(());
+    }
+    let value = parameter.data(0x4d01).ok_or(())?;
+    if value.len() != 25
+        || value[0] != 0x4c
+        || Uuid::from_slice_le(&value[1..17]).ok() != Some(RATIONAL)
+    {
+        return Err(());
+    }
+    let numerator = i32::from_le_bytes(value[17..21].try_into().map_err(|_| ())?);
+    let denominator = i32::from_le_bytes(value[21..25].try_into().map_err(|_| ())?);
+    if numerator == 0 || denominator == 0 {
+        return Err(());
+    }
+    let ratio = denominator as f64 / numerator as f64;
+    let speed = ratio.abs() as f32;
+    if !(picasso_core::MIN_SPEED..=picasso_core::MAX_SPEED).contains(&speed) {
+        return Err(());
+    }
+    Ok((speed, ratio < 0.0, false))
+}
+
+/// Constant mono/stereo AudioGain, normalized to the exact native gain domain. Zero is
+/// native silence; negative, out-of-range, varying, malformed or extra parameters never guess.
+fn audio_gain(seg: &Object) -> Result<Option<f32>, ()> {
+    const MONO: Uuid = super::id("9d2ea894-0968-11d3-8a38-0050040ef7d2");
+    const STEREO: Uuid = super::id("9d2ea895-0968-11d3-8a38-0050040ef7d2");
+    const AMP: Uuid = super::id("e4962321-2267-11d3-8a4c-0050040ef7d2");
+    const CONSTANT: Uuid = super::id("0d010101-0101-3d00-060e-2b3402060101");
+    const RATIONAL: Uuid = super::id("03010100-0000-0000-060e-2b3401040101");
+    if seg.class != class::OPERATION_GROUP {
+        return Ok(None);
+    }
+    if !matches!(seg.weak_auid(pid::OPERATION), Some(MONO | STEREO)) {
+        return Err(());
+    }
+    let [input] = seg.list(INPUT_SEGMENTS) else {
+        return Err(());
+    };
+    if input.class != class::SOURCE_CLIP || input.i64(pid::LENGTH) != seg.i64(pid::LENGTH) {
+        return Err(());
+    }
+    let [param] = seg.list(0x0b03) else {
+        return Err(());
+    };
+    if param.class != CONSTANT || param.auid(0x4c01) != Some(AMP) {
+        return Err(());
+    }
+    let value = param.data(0x4d01).ok_or(())?;
+    if value.len() != 25
+        || value[0] != 0x4c
+        || Uuid::from_slice_le(&value[1..17]).ok() != Some(RATIONAL)
+    {
+        return Err(());
+    }
+    let n = i32::from_le_bytes(value[17..21].try_into().map_err(|_| ())?);
+    let d = i32::from_le_bytes(value[21..25].try_into().map_err(|_| ())?);
+    if d == 0 {
+        return Err(());
+    }
+    let amplitude = f64::from(n) / f64::from(d);
+    if amplitude == 0.0 {
+        return Ok(Some(picasso_core::MIN_GAIN_DB));
+    }
+    if amplitude < 0.0 {
+        return Err(());
+    }
+    let db = (20.0 * amplitude.log10()) as f32;
+    if !(picasso_core::MIN_GAIN_DB < db && db <= picasso_core::MAX_GAIN_DB) {
+        return Err(());
+    }
+    Ok(Some(db))
 }
 
 /// Frames of the project in `value` units of `rate` (numerator, denominator).
@@ -379,7 +517,7 @@ impl<'a> Timeline<'a> {
 
     /// What a composition's source clip plays, following master mobs to the file source mob.
     /// `None` for a nested composition (a compound clip), which is not read.
-    fn source(&self, clip: &Object) -> Option<Source> {
+    fn source(&self, clip: &Object, kind: TrackKind) -> Option<Source> {
         let mut mob = self.mob(clip.data(pid::SOURCE_ID)?)?;
         let mut slot_id = clip.u32(pid::SOURCE_MOB_SLOT_ID);
         let mut clip_name = String::new();
@@ -391,9 +529,26 @@ impl<'a> Timeline<'a> {
             if clip_name.is_empty() {
                 clip_name = mob.text(pid::MOB_NAME).unwrap_or_default();
             }
+            // A SourceClip names a particular media slot; never substitute the first slot
+            // when an explicit slot ID is invalid or names picture instead of sound.
+            let slots = mob.list(pid::SLOTS);
+            let chosen = match slot_id {
+                Some(id) => slots.iter().find(|s| s.u32(pid::SLOT_ID) == Some(id)),
+                None => None,
+            };
+            if !slots.is_empty()
+                && chosen
+                    .and_then(|s| s.strong(pid::SEGMENT))
+                    .and_then(kind_of)
+                    != Some(kind)
+            {
+                return None;
+            }
             if mob.class == class::SOURCE_MOB {
                 let descriptor = mob.strong(pid::ESSENCE_DESCRIPTION);
-                let path = descriptor.and_then(locator_of).and_then(|u| path_of_url(&u));
+                let path = descriptor
+                    .and_then(locator_of)
+                    .and_then(|u| path_of_url(&u));
                 let name = path
                     .as_deref()
                     .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string())
@@ -411,11 +566,7 @@ impl<'a> Timeline<'a> {
                 }
             }
             // A master (or a source without a locator): through the slot the clip names.
-            let slots = mob.list(pid::SLOTS);
-            let slot = slots
-                .iter()
-                .find(|s| slot_id.is_some_and(|id| s.u32(pid::SLOT_ID) == Some(id)))
-                .or_else(|| slots.first())?;
+            let slot = chosen?;
             rate = rate.or_else(|| slot.rate(pid::EDIT_RATE));
             let next = slot.strong(pid::SEGMENT).and_then(source_clip_of)?;
             offset = offset.saturating_add(next.i64(pid::START_TIME).unwrap_or(0));
@@ -437,7 +588,95 @@ impl<'a> Timeline<'a> {
         None
     }
 
-    fn track(&self, slot: &Object, skipped: &mut usize) -> Option<(TrackKind, u32, OtioTrack)> {
+    /// A SourceClip names *one slot* of a composition. Import only that referenced picture
+    /// track, not unrelated slots; combining multiple source slots would change AAF semantics.
+    fn nested_source(
+        &self,
+        clip: &Object,
+        kind: TrackKind,
+        depth: usize,
+        active: &mut Vec<Vec<u8>>,
+        budget: &mut usize,
+        skipped: &mut usize,
+    ) -> Option<Source> {
+        if depth >= picasso_core::otio::MAX_NESTING || *budget == 0 {
+            return None;
+        }
+        let id = clip.data(pid::SOURCE_ID)?;
+        let mob = self.mob(id)?;
+        if mob.class != class::COMPOSITION_MOB || active.iter().any(|a| a.as_slice() == id) {
+            return None;
+        }
+        let slot_id = clip.u32(pid::SOURCE_MOB_SLOT_ID)?;
+        let slot = mob.list(pid::SLOTS).iter().find(|s| {
+            s.class == class::TIMELINE_MOB_SLOT && s.u32(pid::SLOT_ID) == Some(slot_id)
+        })?;
+        let segment = slot.strong(pid::SEGMENT)?;
+        if kind_of(segment) != Some(kind) || slot.i64(pid::ORIGIN).unwrap_or(0) != 0 {
+            return None;
+        }
+        let rate = slot.rate(pid::EDIT_RATE)?;
+        // Some real AAF producers leave Sequence.Length at zero while writing all components.
+        // Reconstruct its duration, including fillers and transition overlap, as AAF defines it.
+        let declared = segment.i64(pid::LENGTH).unwrap_or(0);
+        let computed = if segment.class == class::SEQUENCE {
+            segment.list(pid::COMPONENTS).iter().fold(0i64, |acc, c| {
+                let n = c.i64(pid::LENGTH).unwrap_or(0).max(0);
+                if c.class == class::TRANSITION {
+                    acc.saturating_sub(n)
+                } else {
+                    acc.saturating_add(n)
+                }
+            })
+        } else {
+            0
+        };
+        let length = frames(declared.max(computed), rate, self.fps);
+        if length == 0 {
+            return None;
+        }
+        active.push(id.to_vec());
+        let result = self.track(slot, skipped, depth + 1, active, budget);
+        active.pop();
+        let (_, _, track) = result?;
+        if track.clips.is_empty()
+            || track
+                .clips
+                .iter()
+                .any(|c| c.record.saturating_add(c.duration) > length)
+        {
+            return None;
+        }
+        let name = mob
+            .text(pid::MOB_NAME)
+            .unwrap_or_else(|| "Nested AAF".into());
+        let nested = OtioTimeline {
+            name: name.clone(),
+            tracks: vec![track],
+            markers: markers_of(mob, self.fps)
+                .into_iter()
+                .filter(|m| m.frame < length)
+                .collect(),
+            skipped: 0,
+        };
+        Some(Source {
+            media: OtioMedia::Nested(Box::new(nested)),
+            name: name.clone(),
+            clip_name: name,
+            available: Some(length),
+            offset: 0,
+            rate: Some(rate),
+        })
+    }
+
+    fn track(
+        &self,
+        slot: &Object,
+        skipped: &mut usize,
+        depth: usize,
+        active: &mut Vec<Vec<u8>>,
+        budget: &mut usize,
+    ) -> Option<(TrackKind, u32, OtioTrack)> {
         let rate = slot.rate(pid::EDIT_RATE)?;
         let segment = slot.strong(pid::SEGMENT)?;
         let kind = kind_of(segment)?;
@@ -449,23 +688,57 @@ impl<'a> Timeline<'a> {
         // The slot's pieces in its own units: clips (start, length), and transitions (start,
         // length, cut point), which overlap the clips on either side.
         enum Piece<'o> {
-            Clip(i64, i64, &'o Object),
-            Transition(i64, i64, i64),
+            Clip(i64, i64, &'o Object, (f32, bool, bool), Option<f32>),
+            Transition(i64, i64, i64, bool),
             Gap,
         }
         let mut pieces = Vec::new();
         let mut cursor = 0_i64;
         for c in components.iter().take(MAX_ITEMS) {
+            if *budget == 0 {
+                *skipped += 1;
+                break;
+            }
+            *budget -= 1;
             let length = c.i64(pid::LENGTH).unwrap_or(0).max(0);
             if c.class == class::TRANSITION {
                 let cut = c.i64(pid::CUT_POINT).unwrap_or(length / 2).clamp(0, length);
                 cursor = cursor.saturating_sub(length);
-                pieces.push(Piece::Transition(cursor, length, cut));
+                let operation = c
+                    .strong(pid::OPERATION_GROUP)
+                    .and_then(|g| g.weak_auid(pid::OPERATION));
+                // No unknown transform or custom level curve is converted to a generic dissolve.
+                let supported = c
+                    .strong(pid::OPERATION_GROUP)
+                    .is_some_and(|g| g.list(0x0b03).is_empty())
+                    && if kind == TrackKind::Video {
+                        operation == Some(super::VIDEO_DISSOLVE)
+                    } else {
+                        operation == Some(super::AUDIO_DISSOLVE)
+                            || operation == Some(super::id("0c3bea42-fc05-11d2-8a29-0050040ef7d2"))
+                    };
+                if !supported {
+                    *skipped += 1;
+                }
+                pieces.push(Piece::Transition(cursor, length, cut, supported));
                 continue;
             }
             match source_clip_of(c) {
                 Some(clip) if c.class != class::SEQUENCE => {
-                    pieces.push(Piece::Clip(cursor, length, clip));
+                    let retime = if kind == TrackKind::Video {
+                        video_retime(c).map(|r| (r, None))
+                    } else {
+                        audio_gain(c).map(|gain| ((1.0, false, false), gain))
+                    };
+                    match retime {
+                        Ok((retime, gain)) => {
+                            pieces.push(Piece::Clip(cursor, length, clip, retime, gain))
+                        }
+                        Err(()) => {
+                            *skipped += 1;
+                            pieces.push(Piece::Gap);
+                        }
+                    }
                 }
                 _ => {
                     if c.class != class::FILLER {
@@ -478,10 +751,38 @@ impl<'a> Timeline<'a> {
         }
         let mut clips = Vec::new();
         for (i, piece) in pieces.iter().enumerate() {
-            let Piece::Clip(start, length, clip) = piece else {
+            let Piece::Clip(start, length, clip, (speed, reverse, freeze), gain) = piece else {
                 continue;
             };
-            let Some(source) = self.source(clip) else {
+            let nonstandard = *speed != 1.0 || *reverse || *freeze;
+            if nonstandard
+                && (i
+                    .checked_sub(1)
+                    .and_then(|j| pieces.get(j))
+                    .is_some_and(|p| matches!(p, Piece::Transition(..)))
+                    || pieces
+                        .get(i + 1)
+                        .is_some_and(|p| matches!(p, Piece::Transition(..))))
+            {
+                // The input handles of a transition adjoining a retimed effect have different
+                // timing; only simple isolated time-warps are currently representable.
+                *skipped += 1;
+                continue;
+            }
+            let nested = clip
+                .data(pid::SOURCE_ID)
+                .and_then(|id| self.mob(id))
+                .is_some_and(|m| m.class == class::COMPOSITION_MOB);
+            let source = if nested {
+                if nonstandard && kind == TrackKind::Audio {
+                    None
+                } else {
+                    self.nested_source(clip, kind, depth, active, budget, skipped)
+                }
+            } else {
+                self.source(clip, kind)
+            };
+            let Some(source) = source else {
                 *skipped += 1;
                 continue;
             };
@@ -490,20 +791,21 @@ impl<'a> Timeline<'a> {
             // A transition before: the clip starts at its cut, the frames before are handles.
             let before = i.checked_sub(1).and_then(|j| pieces.get(j));
             let transition = match before {
-                Some(Piece::Transition(t, len, cut)) if *len > 0 => {
+                Some(Piece::Transition(t, len, cut, supported)) if *len > 0 => {
                     let into = (t + cut).saturating_sub(start).max(0);
                     start += into;
                     length -= into;
                     source_in += into;
-                    Some(Transition {
+                    supported.then_some(Transition {
                         kind: TransitionKind::CrossDissolve,
                         frames: frames(*len, rate, self.fps),
+                        settings: Default::default(),
                     })
                 }
                 _ => None,
             };
             // A transition after: the clip ends at that one's cut.
-            if let Some(Piece::Transition(t, len, cut)) = pieces.get(i + 1) {
+            if let Some(Piece::Transition(t, len, cut, _)) = pieces.get(i + 1) {
                 if *len > 0 {
                     length = length.min((t + cut).saturating_sub(start));
                 }
@@ -515,6 +817,20 @@ impl<'a> Timeline<'a> {
             let source_rate = source.rate.unwrap_or(rate);
             let in_source = source_in.saturating_add(source.offset);
             let source_in = frames(in_source, source_rate, self.fps);
+            let duration = frames(length, rate, self.fps).max(1);
+            let span = if *freeze {
+                1
+            } else {
+                (duration as f64 * f64::from(*speed)).ceil() as u64
+            };
+            if nested
+                && source
+                    .available
+                    .is_none_or(|n| source_in.checked_add(span).is_none_or(|end| end > n))
+            {
+                *skipped += 1;
+                continue;
+            }
             clips.push(OtioClip {
                 name: source.clip_name.clone(),
                 media_name: source.name,
@@ -522,11 +838,13 @@ impl<'a> Timeline<'a> {
                 available: source.available,
                 record: frames(start, rate, self.fps),
                 source_in,
-                duration: frames(length, rate, self.fps).max(1),
-                speed: 1.0,
-                reverse: false,
-                freeze: false,
+                duration,
+                speed: *speed,
+                reverse: *reverse,
+                freeze: *freeze,
                 enabled: true,
+                picture_only: kind == TrackKind::Video,
+                audio_gain_db: *gain,
                 transition: transition.filter(|t| t.frames > 0),
             });
         }
@@ -543,12 +861,118 @@ impl<'a> Timeline<'a> {
     }
 }
 
+fn marker_color(event: &Object) -> u8 {
+    event
+        .list(0x0204)
+        .iter()
+        .find_map(|tag| {
+            if tag.class != class::TAGGED_VALUE
+                || tag.text(0x5001).as_deref() != Some(super::MARKER_COLOR_TAG)
+            {
+                return None;
+            }
+            let value = tag.data(0x5003)?;
+            if value.len() != 21
+                || value[0] != 0x4c
+                || Uuid::from_slice_le(&value[1..17]).ok() != Some(super::INT32_TYPE)
+            {
+                return None;
+            }
+            let index = u8::try_from(i32::from_le_bytes(value[17..21].try_into().ok()?)).ok()?;
+            (index < picasso_core::project::MARKER_COLORS).then_some(index)
+        })
+        .unwrap_or(0)
+}
+
+/// Timeline events are not picture or sound tracks. Their position is in the event slot's own
+/// edit units, so a marker copied from a 25 fps AAF also lands correctly in a 24 fps project.
+fn markers_of(composition: &Object, fps: f64) -> Vec<Marker> {
+    let mut result = Vec::new();
+    for slot in composition
+        .list(pid::SLOTS)
+        .iter()
+        .filter(|s| s.class == class::EVENT_MOB_SLOT)
+    {
+        let Some(rate) = slot.rate(pid::EVENT_EDIT_RATE) else {
+            continue;
+        };
+        let Some(segment) = slot.strong(pid::SEGMENT) else {
+            continue;
+        };
+        let events: Vec<&Object> = if segment.class == class::SEQUENCE {
+            segment.list(pid::COMPONENTS).iter().collect()
+        } else {
+            vec![segment]
+        };
+        let origin = slot.i64(pid::EVENT_ORIGIN).unwrap_or(0);
+        for event in events {
+            if !matches!(
+                event.class,
+                class::COMMENT_MARKER | class::DESCRIPTIVE_MARKER
+            ) {
+                continue;
+            }
+            let Some(position) = event
+                .i64(pid::EVENT_POSITION)
+                .and_then(|p| p.checked_sub(origin))
+                .filter(|&p| p >= 0)
+            else {
+                continue;
+            };
+            let name = event.text(pid::EVENT_COMMENT).unwrap_or_default();
+            if result.len() >= picasso_core::project::MAX_MARKERS {
+                break;
+            }
+            let frame = frames(position, rate, fps);
+            if frame < picasso_core::project::MAX_FRAMES {
+                result.push(Marker {
+                    frame,
+                    name,
+                    color: marker_color(event),
+                });
+            }
+        }
+        if result.len() >= picasso_core::project::MAX_MARKERS {
+            break;
+        }
+    }
+    result.sort_by_key(|m| m.frame);
+    result.dedup_by_key(|m| m.frame);
+    result
+}
+
 /// Reads the timeline of an AAF file (its top-level composition), with every time in frames of
 /// `fps`. Errors when the bytes are not an AAF file or hold no composition.
 pub fn read_aaf(bytes: &[u8], fps: Fps) -> Result<OtioTimeline, String> {
+    if !fps.is_valid() {
+        return Err("Invalid target frame rate".into());
+    }
+    if bytes.len() > picasso_core::otio::MAX_INTERCHANGE_BYTES || bytes.len() < 512 {
+        return Err("AAF metadata length outside supported bounds".into());
+    }
+    // CFB storage header counts must fit inside the bounded actual file before the library
+    // allocates or follows sector chains. The general CFB reader still validates structure.
+    let shift = u16_at(bytes, 30).ok_or("Missing CFB sector size")?;
+    if !matches!(shift, 9 | 12) {
+        return Err("Invalid CFB sector size".into());
+    }
+    let sector = 1usize << shift;
+    if bytes.len() < sector || !bytes.len().is_multiple_of(sector) {
+        return Err("Truncated CFB storage".into());
+    }
+    let sectors = bytes.len() / sector - 1;
+    for offset in [40, 44, 64, 72] {
+        if u32_at(bytes, offset).is_none_or(|n| n as usize > sectors) {
+            return Err("Invalid CFB sector count".into());
+        }
+    }
     let cf = CompoundFile::open(Cursor::new(bytes))
         .map_err(|e| format!("this is not an AAF file ({e})"))?;
-    let mut reader = Reader { cf, objects: 0 };
+    let mut reader = Reader {
+        cf,
+        objects: 0,
+        read_bytes: 0,
+    };
     // Only the header is read from the root: the meta-dictionary describes classes, which the
     // baseline ones read here do not need.
     let header_entry = reader
@@ -595,22 +1019,32 @@ pub fn read_aaf(bytes: &[u8], fps: Fps) -> Result<OtioTimeline, String> {
         fps: fps.as_f64(),
     };
     let mut skipped = 0;
+    let mut budget = MAX_ITEMS;
+    let mut active = top
+        .data(pid::MOB_ID)
+        .map(|id| vec![id.to_vec()])
+        .unwrap_or_default();
     let mut tracks: Vec<(TrackKind, u32, usize, OtioTrack)> = top
         .list(pid::SLOTS)
         .iter()
         .filter(|s| s.class == class::TIMELINE_MOB_SLOT)
         .enumerate()
         .filter_map(|(i, s)| {
-            let (kind, number, track) = timeline.track(s, &mut skipped)?;
+            let (kind, number, track) =
+                timeline.track(s, &mut skipped, 0, &mut active, &mut budget)?;
             Some((kind, number, i, track))
         })
         .collect();
     // Pictures first, then sound, each in the order of their track numbers.
     tracks.sort_by_key(|(kind, number, i, _)| (*kind == TrackKind::Audio, *number, *i));
     Ok(OtioTimeline {
-        name: top.text(pid::MOB_NAME).unwrap_or_default().trim().to_string(),
+        name: top
+            .text(pid::MOB_NAME)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
         tracks: tracks.into_iter().map(|(_, _, _, t)| t).collect(),
-        markers: Vec::new(),
+        markers: markers_of(top, fps.as_f64()),
         skipped,
     })
 }
@@ -656,7 +1090,15 @@ mod tests {
         let video = |path: &str| MediaSource::Video { path: path.into() };
         let a = add(video(r"C:\Media\a.mov"), v1, 0, 48, 24);
         add(video("/media/b & c.mov"), v1, 48, 48, 30);
-        add(MediaSource::Audio { path: "/media/m.wav".into() }, a1, 12, 36, 0);
+        add(
+            MediaSource::Audio {
+                path: "/media/m.wav".into(),
+            },
+            a1,
+            12,
+            36,
+            0,
+        );
         Command::AddClip {
             track: a1,
             media: a,
@@ -669,6 +1111,7 @@ mod tests {
         p.tracks[0].clips[1].transition = Some(Transition {
             kind: TransitionKind::CrossDissolve,
             frames: 12,
+            settings: Default::default(),
         });
         p
     }
@@ -679,6 +1122,41 @@ mod tests {
             .iter()
             .map(|c| (c.record, c.duration, c.source_in))
             .collect()
+    }
+
+    #[test]
+    fn markers_keep_comment_and_time_across_frame_rates() {
+        let mut p = project();
+        p.fps = Fps { num: 25, den: 1 };
+        p.markers = vec![
+            Marker {
+                frame: 75,
+                name: "Cut & check — café".into(),
+                color: 2,
+            },
+            Marker {
+                frame: 0,
+                name: "Start".into(),
+                color: 0,
+            },
+        ];
+        let written = crate::to_aaf(&p).unwrap();
+        let imported = read_aaf(&written.bytes, Fps::FPS_24).unwrap();
+        assert_eq!(
+            imported.markers,
+            [
+                Marker {
+                    frame: 0,
+                    name: "Start".into(),
+                    color: 0
+                },
+                Marker {
+                    frame: 72,
+                    name: "Cut & check — café".into(),
+                    color: 2
+                }
+            ]
+        );
     }
 
     #[test]
@@ -703,7 +1181,8 @@ mod tests {
             v1.clips[1].transition,
             Some(Transition {
                 kind: TransitionKind::CrossDissolve,
-                frames: 12
+                frames: 12,
+                settings: Default::default()
             })
         );
         assert_eq!(v1.clips[0].transition, None);
@@ -735,7 +1214,8 @@ mod tests {
     #[test]
     fn other_rates_are_converted_and_other_files_refused() {
         let p = project();
-        let written = crate::to_aaf_at(&p, crate::Stamp::from_unix(0)).unwrap_or_else(|e| panic!("{e}"));
+        let written =
+            crate::to_aaf_at(&p, crate::Stamp::from_unix(0)).unwrap_or_else(|e| panic!("{e}"));
         // A 24 fps timeline read into a 48 fps project: twice the frames.
         let t = read_aaf(&written.bytes, Fps { num: 48, den: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(places(&t.tracks[0])[0], (0, 96, 48));
@@ -743,7 +1223,8 @@ mod tests {
         assert!(read_aaf(b"not a compound file", fps).is_err());
         assert!(read_aaf(&[], fps).is_err());
         // A compound file that is not an AAF file.
-        let mut cf = CompoundFile::create(Cursor::new(Vec::new())).unwrap_or_else(|e| panic!("{e}"));
+        let mut cf =
+            CompoundFile::create(Cursor::new(Vec::new())).unwrap_or_else(|e| panic!("{e}"));
         cf.create_stream("/other").unwrap_or_else(|e| panic!("{e}"));
         let bytes = cf.into_inner().into_inner();
         assert!(read_aaf(&bytes, fps).is_err());

@@ -1,0 +1,10 @@
+Shortcut preset|快捷键预设
+Custom shortcuts|自定义快捷键
+Picasso default|Picasso 默认
+Resolve-style essentials|Resolve 风格基础
+Beginner-safe|新手安全模式
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete 留空隙；Shift+Delete 闭合空隙。
+Apply preset and replace current shortcuts?|应用预设并替换当前快捷键？
+Apply preset|应用预设
+Current page|当前页面
+Open workspace|打开工作区

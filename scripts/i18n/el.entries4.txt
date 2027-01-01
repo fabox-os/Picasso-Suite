@@ -1,0 +1,25 @@
+Edit Media Metadata...|Επεξεργασία μεταδεδομένων...
+Cut at Nearest Beat|Κοπή στον κοντινό χτύπο
+Cut Selected Clips on Beats|Κοπή κλιπ στους χτύπους
+Beat and Custom Looks...|Ρυθμός και προσαρμ. όψεις...
+Corner Pin (Free)|Ελεύθερες γωνίες
+Warper (3×3)|Παραμόρφωση (3×3)
+Production Effects|Εφέ παραγωγής
+Drop Shadow|Σκιά
+Stop Motion|Στοπ μόσιον
+Night Vision|Νυχτερινή όραση
+Camera Overlays|Επιστρώσεις κάμερας
+Night Vision Overlay|Επίστρωση νυχτερινής όρασης
+Binoculars Overlay|Επίστρωση κιαλιών
+CCTV Overlay|Επίστρωση CCTV
+DSLR Overlay|Επίστρωση DSLR
+Video Camera Overlay|Επίστρωση βιντεοκάμερας
+Video Call Overlay|Επίστρωση βιντεοκλήσης
+Drone Overlay|Επίστρωση drone
+Motion Smoothing|Εξομάλυνση κίνησης
+Audio Spectrum Bars|Μπάρες φάσματος ήχου
+Audio Waveform Line|Γραμμή κυματομορφής
+Particles|Σωματίδια
+Bus Format...|Μορφή διαύλου...
+AI Editing / MCP Setup...|Μοντάζ AI / Ρύθμιση MCP...
+IMF Package (HD SDR)...|Πακέτο IMF (HD SDR)...

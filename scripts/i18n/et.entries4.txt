@@ -1,0 +1,25 @@
+Edit Media Metadata...|Muuda meedia metaandmeid...
+Cut at Nearest Beat|Lõika lähimal löögil
+Cut Selected Clips on Beats|Lõika klipid löökidel
+Beat and Custom Looks...|Löögid ja kohandatud ilmed...
+Corner Pin (Free)|Vabad nurgad
+Warper (3×3)|Moonutus (3×3)
+Production Effects|Tootmisefektid
+Drop Shadow|Heitvari
+Stop Motion|Nukufilm
+Night Vision|Öönägemine
+Camera Overlays|Kaamera ülekatted
+Night Vision Overlay|Öönägemise ülekate
+Binoculars Overlay|Binokli ülekate
+CCTV Overlay|CCTV ülekate
+DSLR Overlay|DSLR ülekate
+Video Camera Overlay|Videokaamera ülekate
+Video Call Overlay|Videokõne ülekate
+Drone Overlay|Drooni ülekate
+Motion Smoothing|Liikumise silumine
+Audio Spectrum Bars|Helispektri ribad
+Audio Waveform Line|Helilaine joon
+Particles|Osakesed
+Bus Format...|Siini vorming...
+AI Editing / MCP Setup...|AI-töötlus / MCP seadistus...
+IMF Package (HD SDR)...|IMF-pakett (HD SDR)...

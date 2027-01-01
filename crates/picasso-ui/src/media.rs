@@ -72,9 +72,51 @@ pub(crate) struct MediaPage {
     open: HashSet<PathBuf>,
     folders: HashMap<PathBuf, Vec<(PathBuf, String)>>,
     chosen: Option<PathBuf>,
+    storage_back: Vec<PathBuf>,
+    storage_forward: Vec<PathBuf>,
+    storage_hidden: bool,
+    storage_zoom: f32,
+    storage_list: bool,
+    storage_descending: bool,
+    storage_searching: bool,
+    storage_search: String,
+    bins_hidden: bool,
     files: Option<(PathBuf, Vec<PathBuf>)>,
     chosen_file: Option<PathBuf>,
     tab: MeterTab,
+}
+
+impl MediaPage {
+    #[cfg(not(target_arch="wasm32"))]
+    pub(crate) fn clone_source(&self)->Option<PathBuf>{self.chosen_file.clone()}
+    pub(crate) fn toggle_storage(&mut self) { self.storage_hidden = !self.storage_hidden; }
+    pub(crate) fn toggle_audio_display(&mut self) { self.tab = match self.tab { MeterTab::Meters => MeterTab::Waveform, MeterTab::Waveform => MeterTab::Meters }; }
+
+    fn show_folder(&mut self, path: PathBuf) {
+        self.files = Some((path.clone(), read_files(&path)));
+        self.chosen_file = None;
+        self.chosen = Some(path);
+    }
+
+    fn choose_folder(&mut self, path: PathBuf) {
+        if self.chosen.as_ref() == Some(&path) { return; }
+        if let Some(old) = self.chosen.take() {
+            if self.storage_back.len() >= 128 { self.storage_back.remove(0); }
+            self.storage_back.push(old);
+        }
+        self.storage_forward.clear();
+        self.show_folder(path);
+    }
+
+    fn navigate_folder(&mut self, forward: bool) {
+        let next = if forward { self.storage_forward.pop() } else { self.storage_back.pop() };
+        if let Some(path) = next {
+            if let Some(old) = self.chosen.take() {
+                if forward { self.storage_back.push(old); } else { self.storage_forward.push(old); }
+            }
+            self.show_folder(path);
+        }
+    }
 }
 
 /// What a file is, for the media storage listing.
@@ -403,11 +445,11 @@ impl StudioApp {
         );
 
         self.media_bars(ui, s, top, middle);
-        self.storage_tree(ui, s, top + BAR, middle);
+        if !self.media.storage_hidden { self.storage_tree(ui, s, top + BAR, middle); }
         self.storage_files(ui, ctx, s, top + BAR, middle);
         self.source_viewer(ui, s, top + BAR, middle);
         self.embedded_audio(ui, s, top + BAR, middle);
-        self.bins_panel(ui, s, middle + BAR, bottom);
+        if !self.media.bins_hidden { self.bins_panel(ui, s, middle + BAR, bottom); }
         self.pool_area(ui, ctx, s, middle + BAR, bottom);
         self.metadata_panel(ui, s, middle + BAR, bottom);
         self.dividers(ui, s, &splits);
@@ -491,7 +533,11 @@ impl StudioApp {
                 .tool(ui, s.p(x, y), icon, s.squeezed(tool, x, y))
                 .clicked()
             {
-                planned = Some(hint);
+                match hint {
+                    "Back" => self.media.navigate_folder(false),
+                    "Forward" => self.media.navigate_folder(true),
+                    _ => self.media.storage_hidden = !self.media.storage_hidden,
+                }
             }
         }
         // The size of the thumbnails.
@@ -501,7 +547,7 @@ impl StudioApp {
             .interact_pointer_pos()
             .filter(|_| slide.dragged() || slide.clicked())
         {
-            self.pool.zoom = ((p.x - track.left() - 6.0) / (track.width() - 12.0)).clamp(0.0, 1.0);
+            self.media.storage_zoom = ((p.x - track.left() - 6.0) / (track.width() - 12.0)).clamp(0.0, 1.0);
         }
         painter.line_segment(
             [pos2(track.left() + 6.0, y), pos2(track.right() - 6.0, y)],
@@ -509,7 +555,7 @@ impl StudioApp {
         );
         painter.circle_filled(
             pos2(
-                track.left() + 6.0 + (track.width() - 12.0) * self.pool.zoom,
+                track.left() + 6.0 + (track.width() - 12.0) * self.media.storage_zoom,
                 y,
             ),
             rx(4.0),
@@ -527,19 +573,33 @@ impl StudioApp {
             } else {
                 t(hint).wide(36.0)
             };
-            if self
-                .tool(ui, s.p(x, y), icon, s.squeezed(tool, x, y))
-                .clicked()
-                && !self.pool_tool(hint)
-            {
-                planned = Some(hint);
+            let response = self.tool(ui, s.p(x, y), icon, s.squeezed(tool, x, y));
+            if hint == "More" {
+                egui::Popup::menu(&response).show(|ui| {
+                    if ui.button("Refresh files and folders").clicked() {
+                        self.media.folders.clear();
+                        if let Some(path) = self.media.chosen.clone() { self.media.show_folder(path); }
+                        ui.close();
+                    }
+                });
+            } else if response.clicked() {
+                match hint {
+                    "Sort" => self.media.storage_descending = !self.media.storage_descending,
+                    "Thumbnails" => self.media.storage_list = false,
+                    "List" => self.media.storage_list = true,
+                    "Search" => {
+                        self.media.storage_searching = !self.media.storage_searching;
+                        if !self.media.storage_searching { self.media.storage_search.clear(); }
+                    }
+                    _ => {}
+                }
             }
         }
         // The viewer: the size of the picture, the clip, the time and the size.
         crate::i18n::paint_text(&painter,
             s.p(rx(1125.0), y),
             Align2::LEFT_CENTER,
-            "32%",
+            self.source_zoom_label(),
             regular(rx(10.5)),
             theme::ICON_BRIGHT,
         );
@@ -557,37 +617,24 @@ impl StudioApp {
         crate::i18n::paint_text(&painter,
             box_rect.right_center(),
             Align2::RIGHT_CENTER,
-            self.source_timecode(),
+            self.project().fps.timecode(self.source.frame),
             regular(rx(10.5)),
             theme::TIMECODE_TEXT,
         );
-        if self
-            .tool(
-                ui,
-                s.p(rx(1427.0), y),
-                Icon::FitView,
-                s.squeezed(t("Viewer size").chev(rx(21.0)), rx(1427.0), y),
-            )
-            .clicked()
-        {
-            planned = Some("Viewer zoom");
-        }
-        if self
-            .tool(
-                ui,
-                s.p(rx(1480.0), y),
-                Icon::Menu,
-                s.squeezed(t("More").wide(34.0), rx(1480.0), y),
-            )
-            .clicked()
-        {
-            planned = Some("The viewer menu");
-        }
+        let zoom_label = ui.interact(s.r(rx(1120.0), top, rx(1180.0), top + BAR),
+            ui.id().with("media_source_zoom_label"), Sense::click());
+        egui::Popup::menu(&zoom_label).show(|ui| self.source_zoom_menu(ui));
+        let zoom = self.tool(ui, s.p(rx(1427.0), y), Icon::FitView,
+            s.squeezed(t("Viewer size").chev(rx(21.0)), rx(1427.0), y));
+        egui::Popup::menu(&zoom).show(|ui| self.source_zoom_menu(ui));
+        let options = self.tool(ui, s.p(rx(1480.0), y), Icon::Menu,
+            s.squeezed(t("Source viewer options").wide(34.0), rx(1480.0), y));
+        egui::Popup::menu(&options).show(|ui| self.source_options_menu(ui));
         // The meters.
         crate::i18n::paint_text(&painter,
             s.p(rx(1507.0), y),
             Align2::LEFT_CENTER,
-            "Embedded Audio",
+            "Audio Monitor / Waveform",
             semibold(rx(10.5)),
             FILE_TEXT,
         );
@@ -621,15 +668,21 @@ impl StudioApp {
                     self.import_dialog(&self.ctx.clone());
                 } else if hint == "Link" {
                     self.do_act(&self.ctx.clone(), crate::menu::Act::LinkClips);
+                } else if hint == "Back" {
+                    self.previous_media_bin();
+                } else if hint == "Forward" {
+                    self.next_bin();
+                } else if hint == "Sync" {
+                    self.do_act(&self.ctx.clone(), crate::menu::Act::AutoAlignWaveform);
                 } else {
-                    planned = Some(hint);
+                    self.media.bins_hidden = !self.media.bins_hidden;
                 }
             }
         }
         crate::i18n::paint_text(&painter,
             s.p(rx(272.0), y),
             Align2::LEFT_CENTER,
-            "Master",
+            self.pool_bin_title(),
             semibold(rx(10.5)),
             FILE_TEXT,
         );
@@ -661,7 +714,11 @@ impl StudioApp {
             FILE_TEXT,
         );
         if let Some(what) = planned {
-            self.planned(what);
+            match what {
+                "Clip details" => self.pool.view = crate::pool::PoolView::List,
+                "More" => { self.workspace_toolbar_action("Media pool options"); },
+                _ => {},
+            }
         }
     }
 
@@ -781,16 +838,15 @@ impl StudioApp {
                 }
             }
             if let Some(path) = picked {
-                self.media.files = Some((path.clone(), read_files(&path)));
-                self.media.chosen_file = None;
-                self.media.chosen = Some(path);
+                self.media.choose_folder(path);
             }
         }
     }
 
     /// The media files of the folder chosen: a click chooses one, two clicks import it.
     fn storage_files(&mut self, ui: &mut Ui, _ctx: &Context, s: &Screen, y0: f32, y1: f32) {
-        let area = s.r(STORAGE_RIGHT + 1.0, y0, FILES_RIGHT - 1.0, y1);
+        let left = if self.media.storage_hidden { LEFT } else { STORAGE_RIGHT + 1.0 };
+        let area = s.r(left, y0, FILES_RIGHT - 1.0, y1);
         // Borrowed, not copied, and only the tiles in view are drawn: a folder can hold
         // thousands of files.
         let Some((folder, files)) = &self.media.files else {
@@ -822,17 +878,34 @@ impl StudioApp {
             return;
         }
         let mut import: Option<PathBuf> = None;
+        let needle = self.media.storage_search.to_lowercase();
+        let mut visible: Vec<&PathBuf> = files.iter().filter(|p| needle.is_empty() || name_of(p).to_lowercase().contains(&needle)).collect();
+        if self.media.storage_descending { visible.reverse(); }
+        let tile = TILE * (0.7 + self.media.storage_zoom.clamp(0.0, 1.0));
         let mut pick: Option<PathBuf> = None;
         ui.scope_builder(UiBuilder::new().max_rect(area.shrink(6.0)), |ui| {
+            if self.media.storage_searching {
+                ui.add(egui::TextEdit::singleline(&mut self.media.storage_search).hint_text("Search files"));
+            }
             egui::ScrollArea::vertical()
                 .id_salt("storage_files")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if self.media.storage_list {
+                        for path in &visible {
+                            let name = name_of(path);
+                            let response = ui.selectable_label(self.media.chosen_file.as_ref() == Some(*path), name);
+                            if response.clicked() { pick = Some((*path).clone()); }
+                            if response.double_clicked() { import = Some((*path).clone()); }
+                            response.on_hover_text(format!("{}\nDouble-click to add to the media pool", path.display()));
+                        }
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        for path in files {
+                        for path in visible {
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(TILE, TILE * 0.62 + 30.0),
+                                vec2(tile, tile * 0.62 + 30.0),
                                 Sense::click(),
                             );
                             if !ui.is_rect_visible(rect) {
@@ -847,7 +920,7 @@ impl StudioApp {
                             }
                             let picture = Rect::from_min_size(
                                 rect.min + vec2(4.0, 4.0),
-                                vec2(TILE - 8.0, TILE * 0.62 - 4.0),
+                                vec2(tile - 8.0, tile * 0.62 - 4.0),
                             );
                             p.rect_filled(picture, 0.0, Color32::from_rgb(22, 22, 25));
                             let audio = crate::platform::is_audio_name(&path.to_string_lossy());
@@ -892,30 +965,19 @@ impl StudioApp {
     /// The picture of the clip chosen, a scrub line and the transport.
     fn source_viewer(&mut self, ui: &mut Ui, s: &Screen, y0: f32, y1: f32) {
         let painter = ui.painter().clone();
+        let ctx = self.ctx.clone();
+        self.tick_source(&ctx);
         let area = s.r(QUEUE_RIGHT + 1.0, y0, VIEWER_RIGHT - 1.0, y1);
         let pic_area = Rect::from_min_max(
             pos2(area.left() + 8.0, area.top() + 8.0),
             pos2(area.right() - 8.0, area.bottom() - 108.0),
         );
         let aspect = self.project().width as f32 / self.project().height.max(1) as f32;
-        let picture = self.viewer.paint(
-            ui,
-            pic_area.expand2(vec2(8.0, 8.0)),
-            aspect,
-            theme::POOL_BG,
-            true,
-            self.overlays,
-        );
-        if let Some(id) = self.selected_media {
-            let ctx = self.ctx.clone();
-            if let Some(texture) = self.media_thumb(&ctx, id) {
-                painter.image(
-                    texture,
-                    picture,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
+        let picture = self.source_picture_rect(pic_area, aspect);
+        let clipped = ui.painter_at(pic_area);
+        clipped.rect_filled(pic_area, 0.0, Color32::BLACK);
+        if let Some(texture) = self.source_texture(&ctx) {
+            clipped.image(texture, picture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         // The scrub line with the playhead.
         let line_y = pic_area.bottom() + 40.0;
@@ -924,8 +986,8 @@ impl StudioApp {
             [pos2(x0, line_y), pos2(x1, line_y)],
             Stroke::new(1.5, Color32::from_rgb(86, 86, 92)),
         );
-        let duration = self.project().duration().max(1);
-        let share = (self.playhead as f32 / duration as f32).clamp(0.0, 1.0);
+        let duration = self.source_length().saturating_sub(1).max(1);
+        let share = (self.source.frame as f32 / duration as f32).clamp(0.0, 1.0);
         let at = x0 + (x1 - x0) * share;
         painter.rect_filled(
             Rect::from_center_size(pos2(at, line_y), vec2(4.0, 14.0)),
@@ -942,12 +1004,12 @@ impl StudioApp {
             .filter(|_| scrub.clicked() || scrub.dragged())
         {
             let share = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
-            self.go_to((share * duration as f32) as u64);
+            self.source_go_to((share * duration as f32).round() as u64);
         }
 
         // The transport.
         let y = line_y + 44.0;
-        let mut planned: Option<&str> = None;
+
         let wide = Tool::new("").wide(46.0).color(theme::TRANSPORT_ICON);
         let (cx, step) = ((area.left() + area.right()) / 2.0, 52.0);
         let mut button = |app: &mut Self, n: f32, icon: Icon, hint: &'static str, color| {
@@ -967,59 +1029,45 @@ impl StudioApp {
             self,
             -2.5,
             Icon::ToStart,
-            "Go to the start (Home)",
+            "Go to the source start",
             theme::TRANSPORT_ICON,
         ) {
-            self.playing = false;
-            self.go_to(0);
+            self.source.playing = false;
+            self.source_go_to(0);
         }
-        if button(
-            self,
-            -1.5,
-            Icon::PlayReverse,
-            "Play backwards",
-            theme::TRANSPORT_ICON,
-        ) {
-            planned = Some("Playing backwards");
+        let reverse_color = if self.source.playing && self.source.reverse { theme::ICON_BRIGHT } else { theme::TRANSPORT_ICON };
+        if button(self, -1.5, Icon::PlayReverse, "Play source backwards", reverse_color) {
+            self.source_play_direction(true);
         }
         if button(self, -0.5, Icon::Stop, "Stop", theme::TRANSPORT_ICON) {
-            self.playing = false;
+            self.source.playing = false;
         }
-        let color = if self.playing {
+        let color = if self.source.playing && !self.source.reverse {
             theme::ICON_BRIGHT
         } else {
             theme::TRANSPORT_ICON
         };
-        if button(
-            self,
-            0.5,
-            Icon::Play,
-            if self.playing {
-                "Pause (Space)"
-            } else {
-                "Play (Space)"
-            },
-            color,
-        ) {
-            self.toggle_play();
+        let play_hint = if self.source.playing && !self.source.reverse { "Pause source" } else { "Play source" };
+        if button(self, 0.5, Icon::Play, play_hint, color) {
+            self.source_toggle_play();
         }
         if button(
             self,
             1.5,
             Icon::ToEnd,
-            "Go to the end (End)",
+            "Go to the source end",
             theme::TRANSPORT_ICON,
         ) {
-            self.playing = false;
-            self.go_to(u64::MAX);
+            self.source.playing = false;
+            self.source_go_to(u64::MAX);
         }
-        let color = if self.looping {
+        let color = if self.source.looping {
             theme::ICON_BRIGHT
         } else {
             theme::TRANSPORT_ICON
         };
         if button(self, 2.5, Icon::Loop, "Loop", color) {
-            self.looping = !self.looping;
+            self.source.looping = !self.source.looping;
         }
         // The size of the picture, and the sound.
         if self
@@ -1031,22 +1079,11 @@ impl StudioApp {
             )
             .clicked()
         {
-            planned = Some("Viewer zoom");
+            self.cycle_source_zoom();
         }
-        if self
-            .tool(
-                ui,
-                pos2(area.left() + 124.0, y),
-                Icon::Speaker,
-                Tool::new("Audio").wide(44.0),
-            )
-            .clicked()
-        {
-            planned = Some("Audio");
-        }
-        if let Some(what) = planned {
-            self.planned(what);
-        }
+        self.tool(ui, pos2(area.left() + 124.0, y), Icon::Speaker,
+            Tool::new("Silent source preview").wide(44.0).dim())
+            .on_hover_text("Source preview is silent; timeline audio is unaffected");
     }
 
     /// The Meters and Waveform tabs of the sound.
@@ -1213,129 +1250,48 @@ impl StudioApp {
     }
 
     /// Bins and smart bins.
+    pub(crate) fn previous_media_bin(&mut self) {
+        use crate::pool::BinView;
+        let mut bins = vec![BinView::Master];
+        bins.extend(self.project().bins.iter().map(|b| BinView::Bin(b.id)));
+        bins.extend(self.project().smart_bins.iter().map(|b| BinView::Smart(b.id)));
+        let index = bins.iter().position(|b| *b == self.pool.bin).unwrap_or(0);
+        self.pool.bin = bins[(index + bins.len() - 1) % bins.len()];
+    }
+
     fn bins_panel(&mut self, ui: &mut Ui, s: &Screen, y0: f32, y1: f32) {
-        let painter = ui.painter().clone();
+        use crate::pool::BinView;
         let area = s.r(LEFT, y0, STORAGE_RIGHT - 1.0, y1);
-        let mut planned: Option<&str> = None;
-        let smart_top = (y1 - 190.0).max(y0 + 120.0);
-        // Bins.
-        paint(
-            &painter,
-            pos2(area.left() + 28.0, y0 + 22.0),
-            Icon::Sidebar,
-            theme::ICON,
-        );
-        crate::i18n::paint_text(&painter,
-            pos2(area.left() + 56.0, y0 + 22.0),
-            Align2::LEFT_CENTER,
-            "Bins",
-            regular(rx(10.5)),
-            FILE_TEXT,
-        );
-        if self
-            .plus_button(ui, pos2(area.right() - 24.0, y0 + 22.0), "New bin")
-            .clicked()
-        {
-            planned = Some("Bins");
-        }
-        let master = Rect::from_min_max(
-            pos2(area.left(), y0 + 44.0),
-            pos2(area.right(), y0 + 44.0 + ROW + 6.0),
-        );
-        painter.rect_filled(master, 0.0, Color32::from_rgb(20, 20, 23));
-        crate::i18n::paint_text(&painter,
-            pos2(master.left() + 40.0, master.center().y),
-            Align2::LEFT_CENTER,
-            "Master",
-            regular(rx(10.5)),
-            theme::WHITE,
-        );
-        // Smart bins.
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(area.left(), smart_top),
-                pos2(area.right(), smart_top + 1.0),
-            ),
-            0.0,
-            Color32::from_rgb(14, 14, 18),
-        );
-        paint(
-            &painter,
-            pos2(area.left() + 28.0, smart_top + 26.0),
-            Icon::PanelStack,
-            theme::ICON,
-        );
-        crate::i18n::paint_text(&painter,
-            pos2(area.left() + 56.0, smart_top + 26.0),
-            Align2::LEFT_CENTER,
-            "Smart Bins",
-            regular(rx(10.5)),
-            FILE_TEXT,
-        );
-        if self
-            .plus_button(
-                ui,
-                pos2(area.right() - 24.0, smart_top + 26.0),
-                "New smart bin",
-            )
-            .clicked()
-        {
-            planned = Some("Smart bins");
-        }
-        for (n, (name, branch)) in [("Keywords", false), ("Collections", true)]
-            .into_iter()
-            .enumerate()
-        {
-            let y = smart_top + 52.0 + n as f32 * (ROW + 2.0);
-            let rect = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + ROW));
-            let response = ui.interact(rect, ui.id().with(("smart", name)), Sense::click());
-            if response.hovered() {
-                painter.rect_filled(rect, 0.0, Color32::from_white_alpha(8));
-            }
-            if branch {
-                paint(
-                    &painter,
-                    pos2(area.left() + 24.0, rect.center().y),
-                    Icon::ChevRight,
-                    theme::ICON,
-                );
-            }
-            crate::i18n::paint_text(&painter,
-                pos2(area.left() + 40.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                name,
-                regular(rx(10.5)),
-                DIM_TEXT,
-            );
-            if response.clicked() {
-                planned = Some(name);
-            }
-        }
-        if let Some(what) = planned {
-            self.planned(what);
-        }
+        let bins = self.project().bins.iter().map(|b| (BinView::Bin(b.id), b.name.clone())).collect::<Vec<_>>();
+        let smart = self.project().smart_bins.iter().map(|b| (BinView::Smart(b.id), b.name.clone())).collect::<Vec<_>>();
+        ui.scope_builder(UiBuilder::new().max_rect(area.shrink(5.0)), |ui| {
+            egui::ScrollArea::vertical().id_salt("media_real_bins").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(crate::i18n::tr_ui("Bins"));
+                    ui.add_space(18.0);
+                    if ui.small_button("+").on_hover_text("New bin").clicked() { self.new_bin(); }
+                });
+                if ui.selectable_label(self.pool.bin == BinView::Master, "Master").clicked() {
+                    self.pool.bin = BinView::Master;
+                }
+                for (id, name) in bins {
+                    if ui.selectable_label(self.pool.bin == id, name).clicked() { self.pool.bin = id; }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.strong(crate::i18n::tr_ui("Smart Bins"));
+                    ui.add_space(18.0);
+                    if ui.small_button("+").on_hover_text("New smart bin").clicked() {
+                        self.extra.smart_bin = Some((String::new(), String::new(), 0));
+                    }
+                });
+                for (id, name) in smart {
+                    if ui.selectable_label(self.pool.bin == id, name).clicked() { self.pool.bin = id; }
+                }
+            });
+        });
     }
 
-    /// A small "+" button.
-    fn plus_button(&self, ui: &mut Ui, c: egui::Pos2, hint: &'static str) -> egui::Response {
-        let rect = Rect::from_center_size(c, vec2(30.0, 30.0));
-        let response = ui
-            .interact(rect, ui.id().with(("plus", hint)), Sense::click())
-            .on_hover_text(hint);
-        let color = if response.hovered() {
-            theme::ICON_HOVER
-        } else {
-            theme::ICON
-        };
-        let stroke = Stroke::new(1.5, color);
-        ui.painter()
-            .line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], stroke);
-        ui.painter()
-            .line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], stroke);
-        response
-    }
-
-    /// The clips of the project, or the empty pool.
     fn pool_area(&mut self, ui: &mut Ui, ctx: &Context, s: &Screen, y0: f32, y1: f32) {
         // The row under the bar names the bin shown.
         let crumb = s.r(STORAGE_RIGHT + 1.0, y0, VIEWER_RIGHT - 1.0, y0 + rx(30.0));
@@ -1355,7 +1311,8 @@ impl StudioApp {
             regular(rx(9.0)),
             FILE_TEXT,
         );
-        let area = s.r(STORAGE_RIGHT + 1.0, y0 + rx(31.0), VIEWER_RIGHT - 1.0, y1);
+        let left = if self.media.bins_hidden { LEFT } else { STORAGE_RIGHT + 1.0 };
+        let area = s.r(left, y0 + rx(31.0), VIEWER_RIGHT - 1.0, y1);
         if self.project().media.is_empty() {
             // Shown in the file browser above while it has no folder open,
             // in the pool when the browser lists a folder's files.
@@ -1401,9 +1358,20 @@ impl StudioApp {
             );
             return;
         };
+        let button_area = Rect::from_min_size(area.min + vec2(10.0, 7.0), vec2((area.width() - 20.0).max(5.0), 30.0));
+        let changed = ui.scope_builder(UiBuilder::new().max_rect(button_area), |ui| {
+            ui.add_sized(button_area.size(), egui::Button::new("Edit Metadata…")).clicked()
+        }).inner;
+        if changed { self.open_media_notes(); }
         let facts = self.media_facts.get(&item.id).cloned();
         let fps = self.project().fps;
         let mut rows: Vec<(&str, String)> = vec![("Clip Name", item.name.clone())];
+        if let Some(notes) = self.project().media_notes.get(&item.id) {
+            for (name, value) in [("Reel", &notes.reel), ("Scene", &notes.scene), ("Take", &notes.take),
+                ("Camera", &notes.camera), ("Keywords", &notes.keywords), ("Description", &notes.description)] {
+                if !value.is_empty() { rows.push((name, value.clone())); }
+            }
+        }
         rows.push((
             "Type",
             match &item.source {
@@ -1444,30 +1412,43 @@ impl StudioApp {
                 rows.push(("File Path", f.path.clone()));
             }
         }
-        let mut y = area.top() + 8.0;
-        for (name, value) in rows {
-            let row = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + ROW));
-            crate::i18n::paint_text(&painter,
-                pos2(row.left() + 16.0, row.center().y),
-                Align2::LEFT_CENTER,
-                name,
-                regular(rx(10.0)),
-                DIM_TEXT,
-            );
-            let galley = painter.layout_no_wrap(value, regular(rx(10.0)), FILE_TEXT);
-            let clip = painter.with_clip_rect(Rect::from_min_max(
-                pos2(row.left() + 170.0, row.top()),
-                row.max,
-            ));
-            clip.galley(
-                pos2(row.left() + 170.0, row.center().y - galley.size().y / 2.0),
-                galley,
-                FILE_TEXT,
-            );
-            y += ROW;
-            if y > area.bottom() {
-                break;
-            }
-        }
+        let content = Rect::from_min_max(pos2(area.left() + 10.0, button_area.bottom() + 8.0), area.right_bottom() - vec2(8.0, 4.0));
+        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+            egui::ScrollArea::vertical().id_salt("media_metadata_rows").show(ui, |ui| {
+                ui.set_min_width(content.width());
+                egui::Grid::new("media_metadata_grid").num_columns(2).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
+                    for (name, value) in rows {
+                        ui.label(egui::RichText::new(name).color(DIM_TEXT));
+                        ui.add(egui::Label::new(value).wrap());
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod button_audit_tests {
+    use super::*;
+
+    #[test]
+    fn media_storage_back_forward_and_new_branch() {
+        let mut page = MediaPage::default();
+        let a = PathBuf::from("Alpha");
+        let b = PathBuf::from("Beta");
+        let c = PathBuf::from("Gamma");
+        page.choose_folder(a.clone());
+        page.choose_folder(b.clone());
+        page.choose_folder(b.clone());
+        page.navigate_folder(false);
+        assert_eq!(page.chosen, Some(a.clone()));
+        page.navigate_folder(true);
+        assert_eq!(page.chosen, Some(b));
+        page.navigate_folder(false);
+        page.choose_folder(c.clone());
+        page.navigate_folder(true);
+        assert_eq!(page.chosen, Some(c));
+        assert!(page.storage_forward.is_empty());
     }
 }

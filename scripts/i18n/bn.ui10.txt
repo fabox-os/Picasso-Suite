@@ -1,0 +1,19 @@
+Optimised Media|অপ্টিমাইজ করা মিডিয়া
+Use optimised media|অপ্টিমাইজ করা মিডিয়া ব্যবহার
+Optimised|অপ্টিমাইজ করা হয়েছে
+Waiting|অপেক্ষমাণ
+Not optimised|অপ্টিমাইজ করা হয়নি
+Read as it is|মূল ফাইল ব্যবহার
+Optimise All|সব অপ্টিমাইজ করুন
+Cancel|বাতিল
+Delete Copies|কপিগুলি মুছুন
+Delete All|সব মুছুন
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|মিডিয়া পুলের ভিডিও ফাইলগুলির ছোট কপি দ্রুত ডিকোড হয়, ফলে টাইমলাইন ও ভিউয়ার সাবলীল থাকে. এগুলি ডেটা ফোল্ডারে রাখা হয় এবং সব প্রকল্পে ব্যবহার করা যায়; ডেলিভার পৃষ্ঠায় অন্য কিছু নির্ধারিত না হলে রপ্তানিতে মূল ফাইল ব্যবহার হয়.
+The viewer plays the copies when there are any|কপি থাকলে ভিউয়ারে সেগুলি চলে
+The media pool has no video files.|মিডিয়া পুলে কোনো ভিডিও ফাইল নেই.
+Optimising... {}%|অপ্টিমাইজ হচ্ছে... {}%
+Makes a copy of every video in the media pool|মিডিয়া পুলের প্রতিটি ভিডিওর কপি তৈরি করে
+Stops making copies; the ones already made are kept|কপি তৈরি বন্ধ করে; তৈরি হওয়া কপিগুলি থাকে
+Deletes the copies of this project's video files|এই প্রকল্পের ভিডিও ফাইলের কপি মুছে দেয়
+Deletes every optimised copy, for every project|সব প্রকল্পের সব অপ্টিমাইজ করা কপি মুছে দেয়
+Kept in {}|{}-এ রাখা হয়েছে

@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Dựng bằng AI / MCP
+Connect an MCP-compatible AI client|Kết nối ứng dụng AI hỗ trợ MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Dựng trên đám mây dùng khóa API và mô hình trong ứng dụng MCP của bạn. Cầu nối Picasso không cần thông tin đăng nhập hay cổng mạng.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Phụ đề đám mây dùng dịch vụ riêng, tùy chọn trong Tạo phụ đề từ âm thanh. Mô hình cục bộ là tùy chọn và không đi kèm.
+1. Dedicated project workspace|1. Thư mục làm việc của dự án
+Choose workspace…|Chọn thư mục…
+Not selected|Chưa chọn
+Copy your saved project and media into this folder to scope the client's access.|Chép dự án đã lưu và tệp phương tiện vào thư mục này để giới hạn quyền truy cập.
+2. Picasso bridge executable|2. Chương trình cầu nối Picasso
+Choose executable…|Chọn chương trình…
+Select an installed bridge|Chọn cầu nối đã cài
+3. Client connection|3. Kết nối ứng dụng
+Copy MCP configuration|Chép cấu hình MCP
+Show configuration|Xem cấu hình
+4. Open an AI-edited snapshot|4. Mở bản sao do AI chỉnh sửa
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Ứng dụng sửa một dự án riêng. Bạn tự mở bản sao đã lưu; dự án của bạn không bao giờ tự thay đổi.
+Save the current project first.|Hãy lưu dự án trước.
+Open saved snapshot…|Mở bản sao đã lưu…
+5. Review and apply to this project|5. Xem lại và áp dụng vào dự án này
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Xuất bản sao gốc. Yêu cầu ứng dụng gửi đề nghị chỉnh sửa (.picasso-edit.json), xem lại rồi áp dụng thành một bước Hoàn tác.
+Export review base…|Xuất bản gốc…
+Review edit request…|Xem đề nghị…
+Color Keyframes|Khung hình khóa màu
+Parameter|Thông số
+Value|Giá trị
+Exposure (stops)|Phơi sáng (stop)
+Linear|Tuyến tính
+Smooth|Mượt
+◆ Update key|◆ Cập nhật khóa
+◇ Add key|◇ Thêm khóa
+← Previous|← Trước
+Next →|Sau →
+Frame {} / {}|Khung {} / {}
+{} key(s) · click graph to scrub|{} khóa · bấm vào đồ thị để tua
+Audio output buses|Bus đầu ra âm thanh
+Stereo submixes → Main|Trộn phụ stereo → Chính
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Mỗi rãnh có một đầu ra. Mức, cân bằng, tắt tiếng và insert của bus áp dụng khi phát và xuất. Đầu ra vật lý vẫn là thiết bị stereo đã chọn.
+Buses|Bus
++ Add bus|+ Thêm bus
+Name|Tên
+Output|Đầu ra
+Main|Chính
+Balance|Cân bằng
+Mute bus|Tắt tiếng bus
+Bus equalizer|EQ của bus
+Bus dynamics|Dynamics của bus
+Bus inserts ({})|Insert của bus ({})
+Add sound effect|Thêm hiệu ứng
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Insert xử lý toàn bộ bus trước mức và cân bằng. Bấm Áp dụng để nghe và lưu. Clip ghép ở 1× giữ insert bên trong. Clip tăng tốc hoặc đảo ngược cần trộn xuống trước.
+Apply|Áp dụng
+Remove bus|Xóa bus
+Track outputs|Đầu ra của rãnh
+{} track(s) → {}|{} rãnh → {}
+Ring out after last clip (extend timeline)|Giữ đuôi âm sau clip cuối
+Up|Lên
+Down|Xuống
+Drive|Drive
+Ceiling|Trần
+Search for a menu command|Tìm lệnh trong menu
+Matching menu commands|Lệnh tìm thấy
+No commands match your search|Không có lệnh phù hợp
+Source Tape|Băng nguồn
+Pool order · picture and audio|Thứ tự tệp · hình và tiếng
+Play tape|Phát
+Previous clip|Clip trước
+Next clip|Clip sau
+In|Đầu
+Out|Cuối
+Clear|Xóa
+Full source|Cả clip
+Shot Match - Reference Still|Khớp cảnh - Ảnh tham chiếu
+Match a shot to a gallery reference|Khớp cảnh với ảnh trong thư viện
+Robust dark/light and median channel matching, applied in a new editable node.|Khớp vùng tối, vùng sáng và trung vị từng kênh trong một nút mới.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Chọn ảnh có ánh sáng và khung hình tương tự; đây không phải hiệu chỉnh bằng bảng màu.
+Reference still|Ảnh tham chiếu
+Grab current frame as reference|Lấy khung hiện tại
+Match strength|Độ mạnh
+Add match node|Thêm nút
+Color Warper - Hue / Saturation|Bẻ màu - Sắc độ / Bão hòa
+HUE / SATURATION MESH|LƯỚI SẮC ĐỘ / BÃO HÒA
+Move a point to change nearby colours; the centre stays neutral.|Kéo một điểm để đổi các màu lân cận; tâm giữ trung tính.
+Preserve luminance|Giữ độ sáng
+Hue (degrees)|Sắc độ (độ)
+Saturation|Độ bão hòa
+Reset selected|Đặt lại điểm
+Double-click any point to restore its original colour.|Bấm đúp vào điểm để trả lại màu gốc.
+BRANCHED COMPOSITION|TỔ HỢP PHÂN NHÁNH
+SERIAL COMPOSITION|TỔ HỢP NỐI TIẾP
++ Add tool…|+ Công cụ…
+Edit merge…|Sửa phép trộn…
++ Split / Merge|+ Tách / Gộp
+{} effect(s) · select a node to edit|{} hiệu ứng · chọn nút để sửa
+Clip Blur Effects|Làm mờ clip
+Clip-level native effects. Order and composition routing are available in Spectra.|Hiệu ứng sẵn có của clip. Đổi thứ tự và định tuyến trong Spectra.
+Add effect|Thêm
+Open Spectra|Mở Spectra
+Enable effect|Bật hiệu ứng
+Remove this effect|Xóa hiệu ứng
+Optional local speech recognition|Giọng nói cục bộ (tùy chọn)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Khóa tại {} s · ◇ thêm / ◆ xóa ở đầu phát; giữa các khóa là tuyến tính.
+Selected: {}° / {}%|Điểm: {}° / {}%
+Primaries|Cơ bản

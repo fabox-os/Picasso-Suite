@@ -126,7 +126,7 @@ pub(crate) fn animate(layer: &mut [u8], w: usize, h: usize, title: &TitleText, k
     let centre = (title.x.min(1000) as f32 / 1000.0 * w as f32, title.y.min(1000) as f32 / 1000.0 * h as f32);
     let (wf, hf) = (w as f32, h as f32);
     let pose = match kind {
-        A::None => return,
+        A::None | A::StaggerLetters | A::StaggerWords => return,
         A::Fade => Pose { alpha: e, ..Pose::REST },
         A::SlideLeft => Pose { dx: -(1.0 - e) * 0.3 * wf, alpha: e, ..Pose::REST },
         A::SlideRight => Pose { dx: (1.0 - e) * 0.3 * wf, alpha: e, ..Pose::REST },

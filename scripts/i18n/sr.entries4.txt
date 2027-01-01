@@ -1,0 +1,25 @@
+Edit Media Metadata...|Уреди метаподатке медија...
+Cut at Nearest Beat|Сеци на најближем такту
+Cut Selected Clips on Beats|Сеци изабране клипове на такт
+Beat and Custom Looks...|Такт и сопствени изгледи...
+Corner Pin (Free)|Слободни углови
+Warper (3×3)|Деформација (3×3)
+Production Effects|Продукцијски ефекти
+Drop Shadow|Бачена сенка
+Stop Motion|Стоп анимација
+Night Vision|Ноћни вид
+Camera Overlays|Преклопи камере
+Night Vision Overlay|Преклоп ноћног вида
+Binoculars Overlay|Преклоп двогледа
+CCTV Overlay|CCTV преклоп
+DSLR Overlay|DSLR преклоп
+Video Camera Overlay|Преклоп видеокамере
+Video Call Overlay|Преклоп видеопозива
+Drone Overlay|Преклоп дрона
+Motion Smoothing|Углађивање покрета
+Audio Spectrum Bars|Траке звучног спектра
+Audio Waveform Line|Линија звучног таласа
+Particles|Честице
+Bus Format...|Формат магистрале...
+AI Editing / MCP Setup...|AI монтажа / MCP подешавање...
+IMF Package (HD SDR)...|IMF пакет (HD SDR)...

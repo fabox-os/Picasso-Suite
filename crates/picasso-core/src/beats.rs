@@ -32,6 +32,43 @@ pub struct Beats {
     pub beats: Vec<f64>,
 }
 
+impl Beats {
+    /// A likely downbeat phase in a four-beat bar, when the same phase has a clearly stronger
+    /// onset across multiple bars. This is intentionally a heuristic, not a metre classifier:
+    /// ambiguous/unaccented recordings return `None` and can use a first-beat grid instead.
+    pub fn downbeat_phase(&self) -> Option<usize> {
+        let bpm = self.bpm.filter(|b| b.is_finite() && *b > 0.0)?;
+        if self.beats.len() < 8 {
+            return None;
+        }
+        let tolerance = (60.0 / bpm * 0.22).clamp(0.045, 0.15);
+        let mut totals = [0.0f64; 4];
+        let mut counts = [0usize; 4];
+        // Both the beat and onset lists produced by `analyze` are chronological. A moving
+        // index avoids doing a quadratic search through long recordings.
+        let mut first = 0;
+        for (i, &beat) in self.beats.iter().enumerate() {
+            while first < self.onsets.len() && self.onsets[first].seconds < beat - tolerance {
+                first += 1;
+            }
+            let strength = self.onsets[first..]
+                .iter()
+                .take_while(|onset| onset.seconds <= beat + tolerance)
+                .map(|o| f64::from(o.strength))
+                .fold(0.0f64, f64::max);
+            totals[i % 4] += strength;
+            counts[i % 4] += 1;
+        }
+        let mut phases = [0, 1, 2, 3];
+        let means = std::array::from_fn::<_, 4, _>(|i| totals[i] / counts[i].max(1) as f64);
+        phases.sort_by(|&a, &b| means[b].total_cmp(&means[a]));
+        let best = means[phases[0]];
+        let other = means[phases[1]];
+        (counts[phases[0]] >= 2 && best > 0.25 && best - other >= 0.12 && best >= other * 1.25)
+            .then_some(phases[0])
+    }
+}
+
 /// The size of the window the spectrum is taken over, in samples, and how far it moves.
 const WINDOW: usize = 512;
 const HOP: usize = 128;
@@ -191,7 +228,9 @@ pub fn analyze(samples: &[f32], rate: u32) -> Beats {
     let (min_lag, max_lag) = ((60.0 / 180.0 / step) as usize, (1.0 / step) as usize);
     let mut scores: Vec<f64> = vec![0.0; max_lag + 2];
     for lag in min_lag.max(1)..=max_lag.min(centred.len() / 2) {
-        let sum: f32 = (lag..centred.len()).map(|i| centred[i] * centred[i - lag]).sum();
+        let sum: f32 = (lag..centred.len())
+            .map(|i| centred[i] * centred[i - lag])
+            .sum();
         scores[lag] = f64::from(sum) / (centred.len() - lag) as f64;
     }
     let weight = |lag: usize| {
@@ -292,7 +331,8 @@ mod tests {
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let hiss = (noise >> 16) as f32 / 65_535.0 - 0.5;
                 let decay = (-(k as f32) / (0.012 * RATE as f32)).exp();
-                v[at + k] += decay * (0.7 * (2.0 * PI * 1000.0 * k as f32 / RATE as f32).sin() + 0.3 * hiss);
+                v[at + k] +=
+                    decay * (0.7 * (2.0 * PI * 1000.0 * k as f32 / RATE as f32).sin() + 0.3 * hiss);
             }
             t += period;
         }
@@ -312,7 +352,10 @@ mod tests {
             let at = 0.25 + 0.5 * k as f64;
             assert!(near(&times, at, 0.06), "no onset near {at}: {times:?}");
         }
-        assert!(found.onsets.iter().all(|o| (0.0..=1.0).contains(&o.strength)));
+        assert!(found
+            .onsets
+            .iter()
+            .all(|o| (0.0..=1.0).contains(&o.strength)));
     }
 
     #[test]
@@ -325,11 +368,20 @@ mod tests {
             assert!(found.confidence > 0.3);
             // Every beat of the grid is on a click, and the first is the first click.
             assert!(
-                found.beats.iter().take(20).all(|b| near(&(0..).map(|k| first + k as f64 * period).take(80).collect::<Vec<_>>(), *b, 0.06)),
+                found.beats.iter().take(20).all(|b| near(
+                    &(0..)
+                        .map(|k| first + k as f64 * period)
+                        .take(80)
+                        .collect::<Vec<_>>(),
+                    *b,
+                    0.06
+                )),
                 "{bpm}: {:?}",
                 &found.beats[..4.min(found.beats.len())]
             );
-            assert!((found.beats[0] - first).abs() < 0.06 || (found.beats[0] - first) % period < 0.06);
+            assert!(
+                (found.beats[0] - first).abs() < 0.06 || (found.beats[0] - first) % period < 0.06
+            );
         }
     }
 
@@ -343,19 +395,67 @@ mod tests {
         assert_eq!(analyze(&[], RATE).bpm, None);
         assert_eq!(analyze(&clicks(0.5, 0.2, 10.0), 1000).bpm, None);
         // A steady hum has no hits.
-        let hum: Vec<f32> = (0..8000 * 10).map(|i| 0.3 * (2.0 * PI * 220.0 * i as f32 / 8000.0).sin()).collect();
+        let hum: Vec<f32> = (0..8000 * 10)
+            .map(|i| 0.3 * (2.0 * PI * 220.0 * i as f32 / 8000.0).sin())
+            .collect();
         assert!(analyze(&hum, RATE).bpm.is_none());
     }
 
     #[test]
     fn the_fft_finds_a_tone() {
         let n = 512;
-        let mut re: Vec<f32> = (0..n).map(|i| (2.0 * PI * 32.0 * i as f32 / n as f32).sin()).collect();
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| (2.0 * PI * 32.0 * i as f32 / n as f32).sin())
+            .collect();
         let mut im = vec![0.0f32; n];
         fft(&mut re, &mut im);
         let mags: Vec<f32> = (0..n / 2).map(|k| re[k].hypot(im[k])).collect();
-        let top = mags.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap().0;
+        let top = mags
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .unwrap()
+            .0;
         assert_eq!(top, 32);
         assert!((mags[32] - 256.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn accent_phase_is_detected_or_left_unknown() {
+        let beats: Vec<f64> = (0..24).map(|i| 0.2 + i as f64 * 0.5).collect();
+        let make = |accent: Option<usize>| Beats {
+            bpm: Some(120.0),
+            confidence: 0.9,
+            beats: beats.clone(),
+            onsets: beats
+                .iter()
+                .enumerate()
+                .map(|(i, &seconds)| Onset {
+                    seconds,
+                    strength: if accent == Some(i % 4) { 1.0 } else { 0.3 },
+                })
+                .collect(),
+        };
+        assert_eq!(make(Some(2)).downbeat_phase(), Some(2));
+        assert_eq!(make(None).downbeat_phase(), None);
+        let mut audio = clicks(0.5, 0.2, 16.0);
+        for (i, sample) in audio.iter_mut().enumerate() {
+            let t = i as f64 / f64::from(RATE);
+            let beat = ((t - 0.2) / 0.5).floor().max(0.0) as usize;
+            if beat % 4 != 2 {
+                *sample *= 0.22;
+            }
+        }
+        let found = analyze(&audio, RATE);
+        assert!(found.bpm.is_some());
+        if let Some(phase) = found.downbeat_phase() {
+            // The chosen phase must coincide with the accented source beat, not merely the
+            // analyzer's arbitrary first beat.
+            let t = found.beats[phase];
+            assert!(
+                (((t - 0.2) / 0.5).round() as i64).rem_euclid(4) == 2,
+                "phase {phase}, time {t}"
+            );
+        }
     }
 }

@@ -30,7 +30,16 @@ use crate::panels::Split;
 use crate::theme;
 use crate::wheel::{color_wheel, master, set_master};
 
+mod grading;
+mod native_hdr;
+mod grade_keys;
+mod clip_tools;
+mod lightbox;
+mod shot_match;
+mod subject_matte;
+mod depth;
 mod secondary;
+use lightbox::Lightbox;
 use secondary::{Palette, WindowDrag};
 
 /// Points per reference pixel.
@@ -60,6 +69,7 @@ enum ScopeKind {
     #[default]
     Parade,
     Waveform,
+    RgbWaveform,
     Histogram,
     Vectorscope,
 }
@@ -69,18 +79,59 @@ impl ScopeKind {
         match self {
             ScopeKind::Parade => "Parade",
             ScopeKind::Waveform => "Waveform",
+            ScopeKind::RgbWaveform => "RGB Waveform",
             ScopeKind::Histogram => "Histogram",
             ScopeKind::Vectorscope => "Vectorscope",
         }
     }
-    fn next(self) -> Self {
+    const ALL: [Self; 5] = [
+        Self::Parade,
+        Self::Waveform,
+        Self::RgbWaveform,
+        Self::Histogram,
+        Self::Vectorscope,
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum GallerySort {
+    #[default]
+    Oldest,
+    Newest,
+    Name,
+    Timeline,
+}
+
+impl GallerySort {
+    const ALL: [Self; 4] = [Self::Oldest, Self::Newest, Self::Name, Self::Timeline];
+    fn label(self) -> &'static str {
         match self {
-            ScopeKind::Parade => ScopeKind::Waveform,
-            ScopeKind::Waveform => ScopeKind::Histogram,
-            ScopeKind::Histogram => ScopeKind::Vectorscope,
-            ScopeKind::Vectorscope => ScopeKind::Parade,
+            Self::Oldest => "Oldest first",
+            Self::Newest => "Newest first",
+            Self::Name => "Name",
+            Self::Timeline => "Timeline position",
         }
     }
+}
+
+fn gallery_entries(
+    stills: &[picasso_core::Still],
+    query: &str,
+    sort: GallerySort,
+) -> Vec<(u64, String, u64)> {
+    let query = query.trim().to_lowercase();
+    let mut entries: Vec<_> = stills
+        .iter()
+        .filter(|s| s.name.to_lowercase().contains(&query))
+        .map(|s| (s.id, s.name.clone(), s.frame))
+        .collect();
+    match sort {
+        GallerySort::Oldest => entries.sort_by_key(|e| e.0),
+        GallerySort::Newest => entries.sort_by_key(|e| std::cmp::Reverse(e.0)),
+        GallerySort::Name => entries.sort_by_key(|e| (e.1.to_lowercase(), e.0)),
+        GallerySort::Timeline => entries.sort_by_key(|e| (e.2, e.0)),
+    }
+    entries
 }
 
 /// What a click in the viewer samples, after one of the pickers was chosen.
@@ -96,9 +147,82 @@ enum Picker {
     Qualify,
 }
 
+/// A gallery reference comparison is display-only, never included in the exported picture.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum StillCompare {
+    #[default]
+    Vertical,
+    Horizontal,
+    Split,
+}
+
+/// The destination region and texture coordinates for a gallery wipe.
+fn wipe_region(shown: Rect, fraction: f32, mode: StillCompare) -> (Rect, Rect) {
+    let f = fraction.clamp(0.0, 1.0);
+    if mode == StillCompare::Horizontal {
+        (
+            Rect::from_min_max(
+                pos2(shown.left(), shown.top() + shown.height() * f),
+                shown.max,
+            ),
+            Rect::from_min_max(pos2(0.0, f), pos2(1.0, 1.0)),
+        )
+    } else {
+        (
+            Rect::from_min_max(
+                pos2(shown.left() + shown.width() * f, shown.top()),
+                shown.max,
+            ),
+            Rect::from_min_max(pos2(f, 0.0), pos2(1.0, 1.0)),
+        )
+    }
+}
+
+/// A complete RGB triplet occupies one column in the node graph. Other nodes retain their
+/// separate columns, including individual channel nodes after a branch is deleted.
+fn node_groups(modes: &[picasso_color::NodeMode]) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < modes.len() {
+        if modes.get(i..i + 3) == Some(&picasso_color::NodeMode::RGB_BRANCHES[..]) {
+            groups.push(vec![i, i + 1, i + 2]);
+            i += 3;
+        } else {
+            groups.push(vec![i]);
+            i += 1;
+        }
+    }
+    groups
+}
+
 /// The scope shown, what it measured last, and a picker waiting for a click.
 pub(crate) struct ColorPage {
     kind: ScopeKind,
+    scope_grid: bool,
+    scope_8bit: bool,
+    scope_ire: bool,
+    scope_targets: bool,
+    scope_skin: bool,
+    scope_expanded: bool,
+    scope_linear_histogram: bool,
+    primary_bars: bool,
+    clip_tool: Option<usize>,
+    clip_tool_kind: picasso_color::EffectKind,
+    subject_matte: subject_matte::SubjectMatte,
+    depth: depth::DepthState,
+    grade_keyframes: bool,
+    native_hdr_panel: Option<native_hdr::NativeHdrPanel>,
+    grade_param: picasso_color::GradeParam,
+    grade_curve: picasso_color::GradeCurve,
+    match_strength: f32,
+    warp_point: Option<(usize, usize)>,
+    gallery_search: String,
+    gallery_search_visible: bool,
+    gallery_sidebar: bool,
+    gallery_list: bool,
+    gallery_large: bool,
+    gallery_sort: GallerySort,
+    gallery_page: usize,
     /// The viewer picture and scope kind the data below was measured from.
     measured: Option<(u64, ScopeKind)>,
     texture: Option<TextureHandle>,
@@ -107,6 +231,9 @@ pub(crate) struct ColorPage {
     /// The still chosen in the gallery, and whether it is shown beside the picture.
     still: Option<u64>,
     pub(crate) playing_still: bool,
+    still_compare: StillCompare,
+    wipe_fraction: f32,
+    lightbox: Lightbox,
     /// The gallery's pictures, made from the stills' PNGs.
     still_textures: std::collections::HashMap<u64, TextureHandle>,
     /// The palette under the clips: the wheels, the qualifier or the windows.
@@ -304,12 +431,40 @@ impl Default for ColorPage {
     fn default() -> Self {
         Self {
             kind: ScopeKind::default(),
+            scope_grid: true,
+            scope_8bit: false,
+            scope_ire: false,
+            scope_targets: true,
+            scope_skin: true,
+            scope_expanded: false,
+            scope_linear_histogram: false,
+            primary_bars: false,
+            clip_tool: None,
+            clip_tool_kind: picasso_color::EffectKind::GaussianBlur,
+            subject_matte: subject_matte::SubjectMatte::default(),
+            depth: depth::DepthState::default(),
+            grade_keyframes: false,
+            native_hdr_panel: None,
+            grade_param: picasso_color::GradeParam::Exposure,
+            grade_curve: picasso_color::GradeCurve::Linear,
+            match_strength: 100.0,
+            warp_point: None,
+            gallery_search: String::new(),
+            gallery_search_visible: false,
+            gallery_sidebar: false,
+            gallery_list: false,
+            gallery_large: false,
+            gallery_sort: GallerySort::default(),
+            gallery_page: 0,
             measured: None,
             texture: None,
             histogram: None,
             picker: None,
             still: None,
             playing_still: false,
+            still_compare: StillCompare::Vertical,
+            wipe_fraction: 0.5,
+            lightbox: Lightbox::default(),
             still_textures: std::collections::HashMap::new(),
             palette: Palette::default(),
             highlight: false,
@@ -324,9 +479,20 @@ impl Default for ColorPage {
             curve_link: true,
             curve_mode: 0,
             curve_drag: None,
+            #[cfg(not(target_arch = "wasm32"))]
             scope_worker: spawn_scope_worker(),
+            #[cfg(target_arch = "wasm32")]
+            scope_worker: None,
         }
     }
+}
+
+/// Normalized Rec.709 chroma coordinates, matching the measured vectorscope's Cb/Cr axes.
+fn reference_chroma(rgb: [f32; 3]) -> [f32; 2] {
+    let y = rgb[0] * picasso_color::LUMA[0]
+        + rgb[1] * picasso_color::LUMA[1]
+        + rgb[2] * picasso_color::LUMA[2];
+    [0.5 + (rgb[2] - y) / 1.8556, 0.5 - (rgb[0] - y) / 1.5748]
 }
 
 /// Builds the scope image and/or histogram from a frame. This is the pixel-heavy work that runs on
@@ -347,7 +513,7 @@ fn measure_scope_pixels(frame: &Frame, kind: ScopeKind) -> (Option<ColorImage>, 
             // A narrow black gap between the three channels.
             let gap = (columns / 60).max(2);
             let width = columns * 3 + gap * 2;
-            let mut pixels = vec![Color32::BLACK; width * 256];
+            let mut pixels = vec![Color32::TRANSPARENT; width * 256];
             // Faint traces stay visible (a log scale) and dense ones burn towards white.
             let tints: [[f32; 3]; 3] = [
                 [255.0, 62.0, 62.0],
@@ -378,7 +544,7 @@ fn measure_scope_pixels(frame: &Frame, kind: ScopeKind) -> (Option<ColorImage>, 
         }
         ScopeKind::Waveform => {
             let wf = waveform(&frame.rgba, w, h, w.min(512));
-            let mut pixels = vec![Color32::BLACK; wf.columns * 256];
+            let mut pixels = vec![Color32::TRANSPARENT; wf.columns * 256];
             for column in 0..wf.columns {
                 for level in 0..256 {
                     let count = wf.counts[column * 256 + level];
@@ -391,9 +557,33 @@ fn measure_scope_pixels(frame: &Frame, kind: ScopeKind) -> (Option<ColorImage>, 
             }
             (Some(ColorImage::new([wf.columns, 256], pixels)), None)
         }
+        ScopeKind::RgbWaveform => {
+            let p = parade(&frame.rgba, w, h, w.min(512));
+            let mut pixels = vec![Color32::TRANSPARENT; p.columns * 256];
+            for x in 0..p.columns {
+                for level in 0..256 {
+                    let counts = std::array::from_fn::<_, 3, _>(|channel| {
+                        p.counts[channel][x * 256 + level]
+                    });
+                    if counts == [0; 3] {
+                        continue;
+                    }
+                    let rgb = counts.map(|count| {
+                        if count == 0 {
+                            0
+                        } else {
+                            (55.0 + 200.0 * (count as f32 / p.max.max(1) as f32).sqrt()) as u8
+                        }
+                    });
+                    pixels[(255 - level) * p.columns + x] =
+                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                }
+            }
+            (Some(ColorImage::new([p.columns, 256], pixels)), None)
+        }
         ScopeKind::Vectorscope => {
             let vs = vectorscope(&frame.rgba, w, h, 256);
-            let mut pixels = vec![Color32::BLACK; vs.size * vs.size];
+            let mut pixels = vec![Color32::TRANSPARENT; vs.size * vs.size];
             for (px, count) in pixels.iter_mut().zip(&vs.counts) {
                 if *count > 0 {
                     let v = (*count as f32 / vs.max.max(1) as f32).sqrt();
@@ -402,9 +592,7 @@ fn measure_scope_pixels(frame: &Frame, kind: ScopeKind) -> (Option<ColorImage>, 
             }
             (Some(ColorImage::new([vs.size, vs.size], pixels)), None)
         }
-        ScopeKind::Histogram => {
-            (None, Some(histogram(&frame.rgba, w, h)))
-        }
+        ScopeKind::Histogram => (None, Some(histogram(&frame.rgba, w, h))),
     }
 }
 
@@ -417,12 +605,7 @@ fn measure_curve_pixels(frame: &Frame, mode: usize) -> (Option<Histogram>, Optio
     } else {
         (
             None,
-            Some(curve_histogram(
-                &frame.rgba,
-                w,
-                h,
-                curve_input_of(mode),
-            )),
+            Some(curve_histogram(&frame.rgba, w, h, curve_input_of(mode))),
         )
     }
 }
@@ -564,10 +747,7 @@ impl ColorPage {
         if let Some(img) = image {
             match &mut self.texture {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
-                None => {
-                    self.texture =
-                        Some(ctx.load_texture("scope", img, TextureOptions::LINEAR))
-                }
+                None => self.texture = Some(ctx.load_texture("scope", img, TextureOptions::LINEAR)),
             }
         }
         self.measured = Some((generation, self.kind));
@@ -774,7 +954,8 @@ impl<'a> Cv<'a> {
         self.p.rect_filled(self.rect(x0, y0, x1, y1), 0.0, c);
     }
     fn text(&self, x: f32, y: f32, align: Align2, text: &str, width: f32, c: Color32, bold: bool) {
-        crate::i18n::paint_text(&self.p,
+        crate::i18n::paint_text(
+            &self.p,
             self.at(x, y),
             align,
             text,
@@ -808,7 +989,7 @@ impl<'a> Cv<'a> {
         } else {
             theme::regular(size)
         };
-        crate::i18n::paint_text(&self.p,self.at(x, y), align, text, font, c);
+        crate::i18n::paint_text(&self.p, self.at(x, y), align, text, font, c);
     }
     fn line(&self, a: (f32, f32), b: (f32, f32), w: f32, c: Color32) {
         let ends = self
@@ -1033,7 +1214,10 @@ fn paint_curve_input_histogram(p: &Painter, graph: Rect, bins: &[u32; 256], colo
     }
     p.add(egui::Shape::mesh(mesh));
     let edge: Vec<Pos2> = (0..256).map(|i| point(i, smooth(i))).collect();
-    p.add(egui::Shape::line(edge, Stroke::new(1.2, Color32::from_rgb(236, 236, 238))));
+    p.add(egui::Shape::line(
+        edge,
+        Stroke::new(1.2, Color32::from_rgb(236, 236, 238)),
+    ));
 }
 
 /// One wheel: its name, the value of an untouched channel, how far the puck reaches and how
@@ -1071,6 +1255,14 @@ const WHEELS: [WheelSpec; 4] = [
         jog: 0.002,
     },
 ];
+
+fn primary_bar_fraction(value: f32, neutral: f32, range: f32) -> f32 {
+    ((value - neutral) / (range * 2.0) + 0.5).clamp(0.0, 1.0)
+}
+
+fn primary_bar_value(fraction: f32, neutral: f32, range: f32) -> f32 {
+    neutral + (fraction.clamp(0.0, 1.0) - 0.5) * range * 2.0
+}
 
 /// The channels a wheel moves.
 fn wheel_channels(g: &mut ColorGrade, n: usize) -> &mut [f32; 3] {
@@ -1114,14 +1306,19 @@ impl StudioApp {
             (1886.0, Icon::FxBox, "Effects", 0.9),
             (1964.0, Icon::Lightbox, "Lightbox", 0.9),
         ];
-        let mut planned: Option<&str> = None;
         for (x, icon, hint, size) in tools {
-            let color = if matches!(icon, Icon::ClipFrame | Icon::NodeTree) {
-                Color32::from_rgb(200, 200, 204)
+            let enabled = !matches!(icon, Icon::Gallery | Icon::ClipFrame | Icon::NodeTree);
+            let tool = if enabled {
+                Tool::new(hint).size(size).color(theme::ICON)
             } else {
-                theme::ICON
+                Tool::new(match icon {
+                    Icon::Gallery => "Gallery is always visible on Color",
+                    Icon::ClipFrame => "Clips are always visible on Color",
+                    _ => "Nodes are always visible on Color",
+                })
+                .size(size)
+                .dim()
             };
-            let tool = Tool::new(hint).size(size).color(color);
             if self.tool(ui, s.p(x * K, y), icon, tool).clicked() {
                 match icon {
                     Icon::LutGrid => self.lut_dialog(ctx),
@@ -1129,7 +1326,8 @@ impl StudioApp {
                     Icon::Export => self.page = crate::app::Page::Deliver,
                     Icon::PageEdit => self.page = crate::app::Page::Edit,
                     Icon::FxBox => self.page = crate::app::Page::Effects,
-                    _ => planned = Some(hint),
+                    Icon::Lightbox => self.toggle_lightbox(),
+                    _ => {}
                 }
             }
         }
@@ -1142,9 +1340,6 @@ impl StudioApp {
             ],
             Stroke::new(1.5, GREY),
         ));
-        if let Some(what) = planned {
-            self.planned(what);
-        }
     }
 
     pub(crate) fn color_page(&mut self, ui: &mut Ui, ctx: &Context, s: &Screen) {
@@ -1216,17 +1411,31 @@ impl StudioApp {
         self.color_viewer(ui, ctx, &c);
         self.color_nodes(ui, &c);
         self.color_clips(ui, ctx, &c);
+        self.poll_subject_matte();
+        self.poll_depth();
         self.color_palette_row(ui, ctx, &c);
         match self.color.palette {
             Palette::Wheels => {
                 self.color_primaries(ui, ctx, &c);
                 self.color_curves(ui, &c);
             }
+            Palette::Log | Palette::Mixer | Palette::Key | Palette::Cst => {
+                self.color_advanced_grading(ui, ctx, &c);
+                self.color_curves(ui, &c);
+            }
+            Palette::Tonal | Palette::Warp => self.color_advanced_grading(ui, ctx, &c),
+            Palette::Subject => self.color_subject_matte(ui,ctx,&c),
+            Palette::Depth => self.color_depth_panel(ui,ctx,&c),
+            Palette::Match => { self.color_match_panel(ui,ctx,&c); self.color_curves(ui,&c); }
             Palette::Qualifier => self.color_qualifier(ui, ctx, &c),
-            Palette::Window => self.color_window(ui, ctx, &c),
+            Palette::Window | Palette::Tracker => self.color_window(ui, ctx, &c),
+            Palette::Sizing | Palette::Motion | Palette::Blur => { self.color_clip_tools(ui,ctx,&c);self.color_curves(ui,&c); }
         }
         self.color_scopes(ui, ctx, &c);
+        self.show_expanded_scopes(ctx);
+        self.show_grade_keyframes(ctx);
         self.dividers(ui, s, &splits);
+        self.show_lightbox(ctx);
     }
 
     fn color_toolbar2(&mut self, ui: &mut Ui, c: &Cv) {
@@ -1234,15 +1443,94 @@ impl StudioApp {
         c.band(3.0, TOOLBAR2_END - 1.0, 2000.0, TOOLBAR2_END + 1.0, LINE);
         let y = 81.0;
         // The gallery's tools.
-        c.icon(30.0, y, Icon::Sidebar, ICON, 0.9);
+        c.icon(
+            30.0,
+            y,
+            Icon::Sidebar,
+            if self.color.gallery_sidebar {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.9,
+        );
         c.icon(89.0, y, Icon::Download, ICON, 0.9);
         c.line((209.0, y), (385.0, y), 1.0, Color32::from_rgb(70, 70, 76));
-        c.p.circle_filled(c.at(209.0, y), 5.5 * QU, GREY);
+        c.p.circle_filled(
+            c.at(
+                if self.color.gallery_large {
+                    385.0
+                } else {
+                    209.0
+                },
+                y,
+            ),
+            5.5 * QU,
+            GREY,
+        );
+        let size = ui
+            .interact(
+                c.rect(195.0, 64.0, 398.0, 98.0),
+                ui.id().with("gallery_thumbnail_size"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_text("Thumbnail size");
+        if let Some(p) = size
+            .interact_pointer_pos()
+            .filter(|_| size.clicked() || size.dragged())
+        {
+            let large = p.x >= c.at(297.0, y).x;
+            if large != self.color.gallery_large || self.color.gallery_list {
+                self.color.gallery_large = large;
+                self.color.gallery_list = false;
+                self.color.gallery_page = 0;
+            }
+        }
         c.icon(432.0, y, Icon::Sort, GREY, 0.9);
-        c.icon(491.0, y, Icon::ThumbGrid, theme::WHITE, 0.95);
-        c.icon(535.0, y, Icon::ListBullets, GREY, 0.75);
-        c.icon(592.0, y, Icon::Search, GREY, 0.85);
-        c.icon(650.0, y, Icon::Expand, ICON, 0.8);
+        c.icon(
+            491.0,
+            y,
+            Icon::ThumbGrid,
+            if !self.color.gallery_list {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.95,
+        );
+        c.icon(
+            535.0,
+            y,
+            Icon::ListBullets,
+            if self.color.gallery_list {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.75,
+        );
+        c.icon(
+            592.0,
+            y,
+            Icon::Search,
+            if self.color.gallery_search_visible {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.85,
+        );
+        c.icon(
+            650.0,
+            y,
+            Icon::Expand,
+            if self.color.gallery_large {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.8,
+        );
         c.dots(707.0, y, GREY);
         for x in [60.0, 118.0, 405.0, 460.0, 562.0, 622.0, 680.0, 737.0] {
             c.vline(x, 62.0, TOOLBAR2_END);
@@ -1259,7 +1547,17 @@ impl StudioApp {
             true,
         );
         c.chevron(819.0, y, GREY);
-        c.icon(868.0, y, Icon::ViewerSplit, ICON, 0.85);
+        c.icon(
+            868.0,
+            y,
+            Icon::ViewerSplit,
+            if self.color.playing_still && self.color.still_compare == StillCompare::Split {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.85,
+        );
         c.chevron(910.0, y, GREY);
         c.p.circle_stroke(
             c.at(950.0, y - 2.0),
@@ -1305,16 +1603,26 @@ impl StudioApp {
             Some(None) => self.new_timeline(),
             None => {}
         }
-        c.icon(1438.0, y, Icon::ColorWipe, theme::WHITE, 0.9);
+        c.icon(
+            1438.0,
+            y,
+            Icon::ColorWipe,
+            if self.color.playing_still && self.color.still_compare != StillCompare::Split {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.9,
+        );
         c.dots(1497.0, y, GREY);
         for x in [838.0, 930.0, 1410.0, 1466.0, 1525.0] {
             c.vline(x, 62.0, TOOLBAR2_END);
         }
         // The node area's header.
-        c.icon(1553.0, y, Icon::Pointer, GREY, 0.85);
-        c.chevron(1587.0, y, GREY);
-        c.icon(1638.0, y, Icon::Layers, GREY, 0.85);
-        c.chevron(1675.0, y, GREY);
+        c.icon(1553.0, y, Icon::Pointer, LABEL.gamma_multiply(0.55), 0.85);
+        c.chevron(1587.0, y, LABEL.gamma_multiply(0.55));
+        c.icon(1638.0, y, Icon::Layers, LABEL.gamma_multiply(0.55), 0.85);
+        c.chevron(1675.0, y, LABEL.gamma_multiply(0.55));
         c.label(
             1803.0,
             y,
@@ -1341,33 +1649,159 @@ impl StudioApp {
         {
             self.grab_still();
         }
-        // The tools that do nothing yet say so when clicked.
-        let planned: [(f32, &str); 12] = [
-            (30.0, "Gallery sidebar"),
-            (432.0, "Sort stills"),
-            (491.0, "Thumbnail view"),
-            (535.0, "List view"),
-            (592.0, "Search stills"),
-            (650.0, "Larger gallery"),
-            (707.0, "Gallery options"),
-            (868.0, "Viewer split"),
-            (1438.0, "Split screen wipe"),
-            (1497.0, "Viewer options"),
-            (1553.0, "Node selection tools"),
-            (1638.0, "Node layers"),
-        ];
-        for (x, name) in planned {
+        let split = ui
+            .interact(
+                c.rect(846.0, 64.0, 890.0, 98.0),
+                ui.id().with("color_compare_split"),
+                Sense::click(),
+            )
+            .on_hover_text("Compare full picture with selected gallery still");
+        if split.clicked() {
+            self.select_still_compare(StillCompare::Split);
+        }
+        let wipe = ui
+            .interact(
+                c.rect(1416.0, 64.0, 1460.0, 98.0),
+                ui.id().with("color_compare_wipe"),
+                Sense::click(),
+            )
+            .on_hover_text("Compare with a draggable still wipe; right click for direction");
+        if wipe.clicked() {
+            let mode = if self.color.still_compare == StillCompare::Horizontal {
+                StillCompare::Horizontal
+            } else {
+                StillCompare::Vertical
+            };
+            self.select_still_compare(mode);
+        }
+        wipe.context_menu(|ui| {
+            for (mode, label) in [
+                (StillCompare::Vertical, "Vertical wipe"),
+                (StillCompare::Horizontal, "Horizontal wipe"),
+                (StillCompare::Split, "Side by side"),
+            ] {
+                if ui
+                    .selectable_label(
+                        self.color.playing_still && self.color.still_compare == mode,
+                        label,
+                    )
+                    .clicked()
+                {
+                    if self.color.playing_still && self.color.still_compare == mode {
+                        self.color.wipe_fraction = 0.5;
+                    } else {
+                        self.select_still_compare(mode);
+                    }
+                    ui.close();
+                }
+            }
+            if ui.button("Reset wipe to center").clicked() {
+                self.color.wipe_fraction = 0.5;
+                ui.close();
+            }
+            if ui.button("Stop comparison").clicked() {
+                self.color.playing_still = false;
+                ui.close();
+            }
+        });
+        let gallery_button = |ui: &mut Ui, x: f32, label: &str| {
+            ui.interact(
+                c.rect(x - 22.0, 64.0, x + 22.0, 98.0),
+                ui.id().with(("color_tb2", x as i32)),
+                Sense::click(),
+            )
+            .on_hover_text(label)
+        };
+        if gallery_button(ui, 30.0, "Toggle still details").clicked() {
+            self.color.gallery_sidebar = !self.color.gallery_sidebar;
+            self.color.gallery_page = 0;
+        }
+        let sort = gallery_button(ui, 432.0, "Sort stills");
+        egui::Popup::menu(&sort).show(|ui| {
+            for mode in GallerySort::ALL {
+                if ui
+                    .selectable_label(self.color.gallery_sort == mode, mode.label())
+                    .clicked()
+                {
+                    self.color.gallery_sort = mode;
+                    self.color.gallery_page = 0;
+                    ui.close();
+                }
+            }
+        });
+        if gallery_button(ui, 491.0, "Thumbnail view").clicked() {
+            self.color.gallery_list = false;
+            self.color.gallery_page = 0;
+        }
+        if gallery_button(ui, 535.0, "List view").clicked() {
+            self.color.gallery_list = true;
+            self.color.gallery_page = 0;
+        }
+        if gallery_button(ui, 592.0, "Search stills").clicked() {
+            self.color.gallery_search_visible = !self.color.gallery_search_visible;
+            if !self.color.gallery_search_visible {
+                self.color.gallery_search.clear();
+            }
+            self.color.gallery_page = 0;
+        }
+        if gallery_button(ui, 650.0, "Larger thumbnails").clicked() {
+            self.color.gallery_large = !self.color.gallery_large;
+            self.color.gallery_list = false;
+            self.color.gallery_page = 0;
+        }
+        let options = gallery_button(ui, 707.0, "Gallery options");
+        egui::Popup::menu(&options).show(|ui| {
+            if ui.button("Grab still").clicked() {
+                self.grab_still();
+                ui.close();
+            }
             if ui
-                .interact(
-                    c.rect(x - 22.0, 64.0, x + 22.0, 98.0),
-                    ui.id().with(("color_tb2", x as i32)),
-                    Sense::click(),
+                .add_enabled(
+                    self.color.still.is_some(),
+                    egui::Button::new("Compare selected still"),
                 )
-                .on_hover_text(name)
                 .clicked()
             {
-                self.planned(name);
+                self.select_still_compare(StillCompare::Vertical);
+                ui.close();
             }
+            if ui.button("Reset gallery view").clicked() {
+                self.color.gallery_page = 0;
+                self.color.gallery_sort = GallerySort::Oldest;
+                self.color.gallery_search.clear();
+                self.color.gallery_search_visible = false;
+                self.color.gallery_list = false;
+                self.color.gallery_large = false;
+                self.color.gallery_sidebar = false;
+                ui.close();
+            }
+        });
+        let viewer_options = gallery_button(ui, 1497.0, "Viewer options");
+        egui::Popup::menu(&viewer_options).show(|ui| {
+            ui.checkbox(&mut self.overlays.safe_area, "Safe area");
+            ui.checkbox(&mut self.overlays.crosshair, "Crosshair");
+            ui.checkbox(&mut self.overlays.grid, "Grid");
+            ui.checkbox(&mut self.overlays.checkerboard, "Transparency checkerboard");
+            if ui.button("Stop still comparison").clicked() {
+                self.color.playing_still = false;
+                ui.close();
+            }
+            if ui.button("Reset wipe position").clicked() {
+                self.color.wipe_fraction = 0.5;
+                ui.close();
+            }
+        });
+        // Advanced node selection/layer workflows are not implemented. Do not expose fake actions.
+        for (x, label) in [
+            (1553.0, "Advanced selection unavailable"),
+            (1638.0, "Node layers unavailable"),
+        ] {
+            ui.interact(
+                c.rect(x - 22.0, 64.0, x + 22.0, 98.0),
+                ui.id().with(("color_disabled", x as i32)),
+                Sense::hover(),
+            )
+            .on_hover_text(label);
         }
     }
 
@@ -1421,6 +1855,38 @@ impl StudioApp {
         }
     }
 
+    /// The Edit viewer offers the same real gallery comparison as Color, rather than a
+    /// separate placeholder. A missing reference tells the user to grab a still first.
+    pub(crate) fn toggle_gallery_search(&mut self) {
+        self.color.gallery_search_visible = !self.color.gallery_search_visible;
+        if !self.color.gallery_search_visible {
+            self.color.gallery_search.clear();
+        }
+        self.color.gallery_page = 0;
+    }
+
+    pub(crate) fn toggle_gallery_wipe_from_viewer(&mut self) {
+        self.page = crate::app::Page::Color;
+        self.playing = false;
+        self.select_still_compare(StillCompare::Vertical);
+    }
+
+    fn select_still_compare(&mut self, mode: StillCompare) {
+        if self.color.playing_still && self.color.still_compare == mode {
+            self.color.playing_still = false;
+            return;
+        }
+        if self.color.still.is_none() {
+            self.color.still = self.project().stills.last().map(|still| still.id);
+        }
+        if self.color.still.is_none() {
+            self.info("Grab or select a gallery still first");
+            return;
+        }
+        self.color.still_compare = mode;
+        self.color.playing_still = true;
+    }
+
     /// Shows the chosen still beside the picture, or stops showing it.
     pub(crate) fn toggle_play_still(&mut self) {
         if self.color.still.is_none() {
@@ -1452,46 +1918,225 @@ impl StudioApp {
     fn color_gallery(&mut self, ui: &mut Ui, ctx: &Context, c: &Cv) {
         c.band(3.0, TOOLBAR2_END + 1.0, 737.0, 365.0, BG);
         c.vline(737.0, TOOLBAR2_END, 365.0);
-        let stills: Vec<(u64, String)> = self
-            .project()
-            .stills
-            .iter()
-            .map(|s| (s.id, s.name.clone()))
-            .collect();
-        // Forget the pictures of stills that are gone (undone or deleted).
-        self.color
-            .still_textures
-            .retain(|id, _| stills.iter().any(|(s, _)| s == id));
+        let valid: Vec<_> = self.project().stills.iter().map(|s| s.id).collect();
+        self.color.still_textures.retain(|id, _| valid.contains(id));
+        let top = if self.color.gallery_search_visible {
+            if ui
+                .put(
+                    c.rect(15.0, 105.0, 720.0, 133.0),
+                    egui::TextEdit::singleline(&mut self.color.gallery_search)
+                        .hint_text("Search still names"),
+                )
+                .changed()
+            {
+                self.color.gallery_page = 0;
+            }
+            138.0
+        } else {
+            107.0
+        };
+        let stills = gallery_entries(
+            &self.project().stills,
+            &self.color.gallery_search,
+            self.color.gallery_sort,
+        );
+        let right = if self.color.gallery_sidebar {
+            536.0
+        } else {
+            724.0
+        };
+        if self.color.gallery_sidebar {
+            c.vline(544.0, top, 340.0);
+            c.label(
+                558.0,
+                top + 16.0,
+                Align2::LEFT_CENTER,
+                "STILL DETAILS",
+                13.0,
+                LABEL,
+                true,
+            );
+            if let Some(still) = self
+                .project()
+                .stills
+                .iter()
+                .find(|s| Some(s.id) == self.color.still)
+            {
+                c.label(
+                    558.0,
+                    top + 43.0,
+                    Align2::LEFT_CENTER,
+                    &still.name,
+                    16.0,
+                    TEXT,
+                    true,
+                );
+                c.label(
+                    558.0,
+                    top + 66.0,
+                    Align2::LEFT_CENTER,
+                    &self.tc(still.frame as i64),
+                    13.0,
+                    LABEL,
+                    false,
+                );
+                c.label(
+                    558.0,
+                    top + 88.0,
+                    Align2::LEFT_CENTER,
+                    &format!("{} nodes", still.nodes.len() + 1),
+                    13.0,
+                    LABEL,
+                    false,
+                );
+            } else {
+                c.label(
+                    558.0,
+                    top + 43.0,
+                    Align2::LEFT_CENTER,
+                    "Select a still",
+                    13.0,
+                    LABEL,
+                    false,
+                );
+            }
+        }
         if stills.is_empty() {
-            c.text(
-                361.0,
+            c.label(
+                right / 2.0,
                 235.0,
                 Align2::CENTER_CENTER,
-                "No stills created",
-                347.0,
-                Color32::from_rgb(88, 88, 94),
+                if self.project().stills.is_empty() {
+                    "No stills created"
+                } else {
+                    "No matching stills"
+                },
+                18.0,
+                LABEL,
                 false,
             );
             return;
         }
-        let (w, h) = (150.0, 84.0);
-        let columns = 4;
+        let (w, h, stride, columns) = if self.color.gallery_list {
+            (right - 30.0, 36.0, 41.0, 1)
+        } else {
+            let columns = if self.color.gallery_large {
+                if self.color.gallery_sidebar {
+                    1
+                } else {
+                    2
+                }
+            } else if self.color.gallery_sidebar {
+                3
+            } else {
+                4
+            };
+            let w = (right - 24.0 - 12.0 * columns as f32) / columns as f32;
+            let h = if self.color.gallery_large {
+                135.0
+            } else {
+                81.0
+            };
+            (w, h, h + 26.0, columns)
+        };
+        let rows = ((334.0_f32 - top) / stride).floor().max(1.0) as usize;
+        let per_page = rows * columns;
+        let pages = stills.len().div_ceil(per_page);
+        self.color.gallery_page = self.color.gallery_page.min(pages - 1);
+        let start = self.color.gallery_page * per_page;
+        let previous = ui.interact(
+            c.rect(18.0, 337.0, 70.0, 361.0),
+            ui.id().with("gallery_previous"),
+            Sense::click(),
+        );
+        let next = ui.interact(
+            c.rect(right - 70.0, 337.0, right - 18.0, 361.0),
+            ui.id().with("gallery_next"),
+            Sense::click(),
+        );
+        c.label(
+            44.0,
+            349.0,
+            Align2::CENTER_CENTER,
+            "<",
+            15.0,
+            if self.color.gallery_page > 0 {
+                TEXT
+            } else {
+                ICON
+            },
+            true,
+        );
+        c.label(
+            right - 44.0,
+            349.0,
+            Align2::CENTER_CENTER,
+            ">",
+            15.0,
+            if self.color.gallery_page + 1 < pages {
+                TEXT
+            } else {
+                ICON
+            },
+            true,
+        );
+        c.label(
+            right / 2.0,
+            349.0,
+            Align2::CENTER_CENTER,
+            &format!(
+                "{} stills  ·  {}/{}",
+                stills.len(),
+                self.color.gallery_page + 1,
+                pages
+            ),
+            13.0,
+            LABEL,
+            false,
+        );
+        if previous.clicked() {
+            self.color.gallery_page = self.color.gallery_page.saturating_sub(1);
+            ui.ctx().request_repaint();
+        }
+        if next.clicked() {
+            self.color.gallery_page = (self.color.gallery_page + 1).min(pages - 1);
+            ui.ctx().request_repaint();
+        }
         let mut apply = None;
         let mut delete = None;
         let mut play = None;
-        for (n, (id, name)) in stills.iter().enumerate() {
+        for (n, (id, name, frame)) in stills.iter().skip(start).take(per_page).enumerate() {
             let (col, row) = ((n % columns) as f32, (n / columns) as f32);
-            let x0 = 24.0 + col * (w + 24.0);
-            let y0 = TOOLBAR2_END + 16.0 + row * (h + 40.0);
+            let x0 = 15.0 + col * (w + 12.0);
+            let y0 = top + row * stride;
             if y0 + h > 365.0 {
                 break;
             }
-            let pic = c.rect(x0, y0, x0 + w, y0 + h);
+            let item = c.rect(
+                x0,
+                y0,
+                x0 + w,
+                y0 + if self.color.gallery_list { h } else { stride },
+            );
+            let pic = c.rect(
+                x0,
+                y0,
+                x0 + if self.color.gallery_list { 65.0 } else { w },
+                y0 + h,
+            );
             c.p.rect_filled(pic, 2.0, Color32::from_rgb(14, 14, 16));
             if let Some(tex) = self.still_texture(ctx, *id) {
                 c.p.image(
                     tex,
-                    pic,
+                    {
+                        let aspect = self
+                            .color
+                            .still_textures
+                            .get(id)
+                            .map_or(16.0 / 9.0, |t| t.aspect_ratio());
+                        let width = pic.width().min(pic.height() * aspect);
+                        Rect::from_center_size(pic.center(), vec2(width, width / aspect))
+                    },
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
@@ -1507,17 +2152,38 @@ impl StudioApp {
                 },
                 StrokeKind::Inside,
             );
-            c.label(
-                x0 + w / 2.0,
-                y0 + h + 16.0,
-                Align2::CENTER_CENTER,
-                name,
-                15.0,
-                TEXT,
-                false,
-            );
+            if self.color.gallery_list {
+                c.label(
+                    x0 + 78.0,
+                    y0 + 18.0,
+                    Align2::LEFT_CENTER,
+                    name,
+                    15.0,
+                    TEXT,
+                    false,
+                );
+                c.label(
+                    x0 + w - 6.0,
+                    y0 + 18.0,
+                    Align2::RIGHT_CENTER,
+                    &self.tc(*frame as i64),
+                    13.0,
+                    LABEL,
+                    false,
+                );
+            } else {
+                c.label(
+                    x0 + w / 2.0,
+                    y0 + h + 12.0,
+                    Align2::CENTER_CENTER,
+                    name,
+                    14.0,
+                    TEXT,
+                    false,
+                );
+            }
             let r = ui
-                .interact(pic, ui.id().with(("still", *id)), Sense::click())
+                .interact(item, ui.id().with(("still", *id)), Sense::click())
                 .on_hover_text("Double-click to apply its grade; right click for more");
             if r.clicked() {
                 self.color.still = Some(*id);
@@ -1568,32 +2234,166 @@ impl StudioApp {
         let area = c.rect(738.0, 145.0, 1525.0, 272.0);
         let has_clip = self.current_clip().is_some();
         let aspect = self.project().width as f32 / self.project().height.max(1) as f32;
+        let still = if self.color.playing_still {
+            self.color.still.and_then(|id| self.still_texture(ctx, id))
+        } else {
+            None
+        };
+        if still.is_none() {
+            self.color.playing_still = false;
+        }
+        let comparing_split = still.is_some() && self.color.still_compare == StillCompare::Split;
+        let live_area = if comparing_split {
+            Rect::from_min_max(area.min, pos2(area.center().x, area.bottom()))
+        } else {
+            area
+        };
         let shown = self
             .viewer
-            .paint(ui, area, aspect, VIEW, has_clip, self.overlays);
+            .paint(ui, live_area, aspect, VIEW, has_clip, self.overlays);
         if !has_clip {
-            c.p.rect_filled(area, 0.0, VIEW);
+            c.p.rect_filled(live_area, 0.0, VIEW);
         }
-        if self.color.playing_still {
-            if let Some(tex) = self.color.still.and_then(|id| self.still_texture(ctx, id)) {
-                let half = Rect::from_min_max(pos2(shown.center().x, shown.top()), shown.max);
-                c.p.image(
-                    tex,
-                    half,
-                    Rect::from_min_max(pos2(0.5, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+        if let Some(tex) = still {
+            let badge = |rect: Rect, label: &str, align: Align2| {
+                if rect.width() >= 58.0 && rect.height() >= 24.0 {
+                    let painter = c.p.with_clip_rect(rect);
+                    let point = if align == Align2::LEFT_TOP {
+                        rect.left_top() + vec2(5.0, 5.0)
+                    } else {
+                        rect.right_top() + vec2(-5.0, 5.0)
+                    };
+                    let text = painter.layout_no_wrap(
+                        label.to_string(),
+                        theme::regular(10.0),
+                        Color32::WHITE,
+                    );
+                    let bounds = align
+                        .anchor_size(point, text.size())
+                        .expand2(vec2(3.0, 2.0));
+                    painter.rect_filled(bounds, 2.0, Color32::from_black_alpha(170));
+                    painter.galley(bounds.min + vec2(3.0, 2.0), text, Color32::WHITE);
+                }
+            };
+            if comparing_split {
+                let other = Rect::from_min_max(pos2(area.center().x, area.top()), area.max);
+                c.p.rect_filled(other, 0.0, VIEW);
+                let inner = other.shrink(8.0);
+                if inner.is_positive() {
+                    let still_aspect = self
+                        .color
+                        .still
+                        .and_then(|id| self.color.still_textures.get(&id))
+                        .map(|t| {
+                            let size = t.size_vec2();
+                            size.x / size.y.max(1.0)
+                        })
+                        .unwrap_or(aspect)
+                        .max(0.01);
+                    let w = inner.width().min(inner.height() * still_aspect);
+                    let image = Rect::from_center_size(inner.center(), vec2(w, w / still_aspect));
+                    c.p.image(
+                        tex,
+                        image,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
                 c.p.line_segment(
-                    [half.left_top(), half.left_bottom()],
-                    Stroke::new(1.5, Color32::from_rgb(230, 230, 232)),
+                    [
+                        pos2(area.center().x, area.top()),
+                        pos2(area.center().x, area.bottom()),
+                    ],
+                    Stroke::new(1.25, GREY),
                 );
+                badge(live_area, "Current", Align2::LEFT_TOP);
+                badge(other, "Still", Align2::RIGHT_TOP);
             } else {
-                self.color.playing_still = false;
+                let mode = self.color.still_compare;
+                let horizontal = mode == StillCompare::Horizontal;
+                let (region, _) = wipe_region(shown, self.color.wipe_fraction, mode);
+                let line = if horizontal {
+                    [region.left_top(), region.right_top()]
+                } else {
+                    [region.left_top(), region.left_bottom()]
+                };
+                if self.color.picker.is_none() && region.is_finite() {
+                    let handle = Rect::from_two_pos(line[0], line[1])
+                        .expand(6.0)
+                        .intersect(shown.expand(2.0));
+                    let drag = ui
+                        .interact(
+                            handle,
+                            ui.id().with("color_still_wipe_drag"),
+                            Sense::click_and_drag(),
+                        )
+                        .on_hover_cursor(if horizontal {
+                            egui::CursorIcon::ResizeVertical
+                        } else {
+                            egui::CursorIcon::ResizeHorizontal
+                        })
+                        .on_hover_text("Drag to compare the gallery still; double-click to reset");
+                    if drag.double_clicked() {
+                        self.color.wipe_fraction = 0.5;
+                    } else if drag.dragged() {
+                        if let Some(pos) = drag.interact_pointer_pos() {
+                            self.color.wipe_fraction = if horizontal {
+                                (pos.y - shown.top()) / shown.height().max(1.0)
+                            } else {
+                                (pos.x - shown.left()) / shown.width().max(1.0)
+                            }
+                            .clamp(0.02, 0.98);
+                        }
+                    }
+                }
+                let (region, uv) = wipe_region(shown, self.color.wipe_fraction, mode);
+                if region.is_positive() {
+                    c.p.image(tex, region, uv, Color32::WHITE);
+                    let line = if horizontal {
+                        [region.left_top(), region.right_top()]
+                    } else {
+                        [region.left_top(), region.left_bottom()]
+                    };
+                    c.p.line_segment(line, Stroke::new(1.5, Color32::from_rgb(230, 230, 232)));
+                    let center = line[0].lerp(line[1], 0.5);
+                    c.p.circle_filled(center, 4.0, Color32::from_rgb(230, 230, 232));
+                    let live_end = if horizontal {
+                        pos2(shown.right(), region.top())
+                    } else {
+                        pos2(region.left(), shown.bottom())
+                    };
+                    badge(
+                        Rect::from_min_max(shown.min, live_end),
+                        "Current",
+                        Align2::LEFT_TOP,
+                    );
+                    badge(region, "Still", Align2::RIGHT_TOP);
+                }
             }
         }
         // A click in the picture samples it for a picker.
+        let live_sample_area = if still.is_some() && !comparing_split {
+            let (region, _) =
+                wipe_region(shown, self.color.wipe_fraction, self.color.still_compare);
+            let end = if self.color.still_compare == StillCompare::Horizontal {
+                pos2(shown.right(), region.top())
+            } else {
+                pos2(region.left(), shown.bottom())
+            };
+            Rect::from_min_max(shown.min, end)
+        } else {
+            shown
+        };
         let response = ui
-            .interact(shown, ui.id().with("color_viewer"), Sense::click())
+            .interact(
+                live_sample_area,
+                ui.id().with("color_viewer"),
+                if self.color.picker.is_some() {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            )
             .on_hover_cursor(if self.color.picker.is_some() {
                 egui::CursorIcon::Crosshair
             } else {
@@ -1644,8 +2444,8 @@ impl StudioApp {
             0.85,
         );
         c.chevron(816.0, y, GREY);
-        c.icon(857.0, y, Icon::Layers, ICON, 0.8);
-        c.icon(907.0, y, Icon::Speaker, theme::WHITE, 0.8);
+        c.icon(857.0, y, Icon::Layers, LABEL.gamma_multiply(0.55), 0.8);
+        c.icon(907.0, y, Icon::Speaker, LABEL.gamma_multiply(0.55), 0.8);
         let buttons: [(f32, Icon, Act); 6] = [
             (968.0, Icon::ToStart, Act::GoFirst),
             (1020.0, Icon::PlayReverse, Act::PreviousFrame),
@@ -1693,17 +2493,16 @@ impl StudioApp {
                 Some(Picker::Neutral)
             };
         }
-        for (x, name) in [(857.0, "Viewer layers"), (907.0, "Viewer audio")] {
-            if ui
-                .interact(
-                    c.rect(x - 20.0, y - 20.0, x + 20.0, y + 20.0),
-                    ui.id().with(("color_vt", x as i32)),
-                    Sense::click(),
-                )
-                .clicked()
-            {
-                self.planned(name);
-            }
+        for (x, name) in [
+            (857.0, "Viewer layers unavailable"),
+            (907.0, "Viewer audio controls unavailable"),
+        ] {
+            ui.interact(
+                c.rect(x - 20.0, y - 20.0, x + 20.0, y + 20.0),
+                ui.id().with(("color_vt", x as i32)),
+                Sense::hover(),
+            )
+            .on_hover_text(name);
         }
         c.vline(1525.0, TOOLBAR2_END, 365.0);
     }
@@ -1770,6 +2569,65 @@ impl StudioApp {
         ctx.request_repaint();
     }
 
+    pub(crate) fn can_add_splitter_combiner(&self) -> bool {
+        self.current_clip()
+            .and_then(|id| self.project().clip(id))
+            .is_some_and(|(t, c)| {
+                t.kind == picasso_core::TrackKind::Video
+                    && c.node_count() + 3 <= picasso_core::MAX_NODES
+            })
+    }
+
+    /// Add the complete RGB group atomically, selecting its red branch. The existing immutable
+    /// project command log saves all three nodes and gives the operation one undo step.
+    pub(crate) fn add_splitter_combiner(&mut self) {
+        let Some(id) = self.current_clip() else {
+            return;
+        };
+        let Some((_, clip)) = self.project().clip(id) else {
+            return;
+        };
+        if !self.can_add_splitter_combiner() {
+            self.fail("An RGB splitter needs three free color nodes");
+            return;
+        }
+        let modes: Vec<_> = (0..clip.node_count())
+            .filter_map(|n| clip.node(n))
+            .map(|g| g.mode)
+            .collect();
+        let chosen = self.node_for(id);
+        let after = node_groups(&modes)
+            .into_iter()
+            .find(|g| g.contains(&chosen))
+            .and_then(|g| g.last().copied())
+            .unwrap_or(chosen);
+        let mut commands = Vec::with_capacity(6);
+        for (i, mode) in picasso_color::NodeMode::RGB_BRANCHES
+            .into_iter()
+            .enumerate()
+        {
+            commands.push(Command::AddSerialNode {
+                clip: id,
+                after: after + i,
+            });
+            commands.push(Command::SetGrade {
+                clip: id,
+                node: after + i + 1,
+                grade: ColorGrade {
+                    mode,
+                    ..Default::default()
+                },
+            });
+        }
+        match self.session.dispatch_all(commands) {
+            Ok(_) => {
+                self.color_node = after + 1;
+                self.info("Added RGB splitter and combiner");
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
     fn color_nodes(&mut self, ui: &mut Ui, c: &Cv) {
         c.band(
             1526.0,
@@ -1788,11 +2646,10 @@ impl StudioApp {
         }
         c.band(1526.0, 318.0, 2000.0, 365.0, BG);
         c.line((1526.0, 318.0), (2000.0, 318.0), 1.0, LINE);
-        c.p.circle_filled(c.at(1798.0, 341.0), 3.0 * R, theme::WHITE);
-        c.p.circle_filled(c.at(1828.0, 341.0), 2.5 * R, Color32::from_rgb(64, 64, 70));
-
-        // The clip's serial nodes, left to right from the source (green) to the output
-        // (blue). A click picks the node the wheels edit; a right click has the node's menu.
+        let graph = c
+            .rect(1528.0, TOOLBAR2_END + 3.0, 1998.0, 316.0)
+            .shrink(6.0);
+        let painter = c.p.with_clip_rect(graph);
         let Some(id) = self.current_clip() else {
             c.text(
                 1763.0,
@@ -1808,148 +2665,195 @@ impl StudioApp {
         let Some((_, clip)) = self.project().clip(id) else {
             return;
         };
-        let nodes: Vec<(bool, bool, Option<String>)> = (0..clip.node_count())
+        let nodes: Vec<_> = (0..clip.node_count())
             .filter_map(|n| clip.node(n))
-            .map(|g| {
-                (
-                    g.enabled,
-                    g.has_effect(),
-                    (!g.label.is_empty())
-                        .then(|| g.label.clone())
-                        .or_else(|| g.lut.as_ref().map(|l| l.title.clone())),
-                )
-            })
+            .cloned()
             .collect();
-        let modes: Vec<picasso_color::NodeMode> = (0..clip.node_count())
-            .filter_map(|n| clip.node(n))
-            .map(|g| g.mode)
-            .collect();
+        let modes: Vec<_> = nodes.iter().map(|g| g.mode).collect();
+        let groups = node_groups(&modes);
         let current = self.node_for(id);
-        let count = nodes.len().max(1);
+        let count = nodes.len();
+        let capacity = ((graph.width() - 24.0) / 108.0).floor().clamp(1.0, 6.0) as usize;
+        let current_group = groups
+            .iter()
+            .position(|g| g.contains(&current))
+            .unwrap_or(0);
+        let start = (current_group / capacity) * capacity;
+        let end = (start + capacity).min(groups.len());
+        let shown = &groups[start..end];
+        let page = format!(
+            "Nodes {}–{} / {}",
+            groups[start][0] + 1,
+            groups[end - 1].last().copied().unwrap_or(0) + 1,
+            count
+        );
+        c.label(
+            1764.0,
+            341.0,
+            Align2::CENTER_CENTER,
+            &page,
+            13.0,
+            TEXT,
+            false,
+        );
+        for (x, label, target) in [
+            (1586.0, "‹", start.checked_sub(1)),
+            (1940.0, "›", (end < groups.len()).then_some(end)),
+        ] {
+            c.label(
+                x,
+                341.0,
+                Align2::CENTER_CENTER,
+                label,
+                22.0,
+                if target.is_some() { TEXT } else { GREY },
+                true,
+            );
+            if let Some(target) = target {
+                if ui
+                    .interact(
+                        c.rect(x - 25.0, 324.0, x + 25.0, 359.0),
+                        ui.id().with(("color_node_page", x as i32)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("More color nodes")
+                    .clicked()
+                {
+                    self.color_node = groups[target][0];
+                }
+            }
+        }
         let thumb = self
             .project()
             .clip(id)
             .map(|(_, clip)| clip.media)
             .and_then(|m| self.media_thumb(ui.ctx(), m));
-        let green = Color32::from_rgb(150, 200, 40);
-        let blue = Color32::from_rgb(70, 140, 230);
-        // Resolve's pixels at 1080p: the source at the lower left, the output at the lower right,
-        // the nodes between them, each 98 pixels wide.
-        let node_x = |n: usize| 1355.0 + 140.0 * n as f32;
-        let wire = Color32::from_rgb(120, 120, 126);
-        c.p.circle_filled(c.rv(1323.0, 263.0), 4.0 * R, green);
-        c.p.circle_filled(c.rv(1901.0, 263.0), 4.0 * R, green);
-        c.p.line_segment(
-            [c.rv(1323.0, 259.0), c.rv(node_x(0) - 8.0, 143.0)],
-            Stroke::new(1.0, wire),
-        );
-        c.p.line_segment(
-            [c.rv(node_x(count - 1) + 105.0, 143.0), c.rv(1897.0, 260.0)],
-            Stroke::new(1.0, wire),
-        );
-        let ctx = ui.ctx().clone();
-        for (n, (enabled, graded, lut)) in nodes.into_iter().enumerate() {
-            let x0 = node_x(n);
-            let x1 = x0 + 98.0;
-            let (top, bottom) = (122.0, 196.0);
-            if n > 0 {
-                c.p.line_segment(
-                    [c.rv(node_x(n - 1) + 105.0, 143.0), c.rv(x0 - 8.0, 143.0)],
-                    Stroke::new(1.0, wire),
-                );
+        let slot = (graph.width() - 24.0).max(10.0) / shown.len().max(1) as f32;
+        let width = (slot - 32.0).clamp(24.0, 112.0);
+        let center_y = graph.center().y;
+        let port = Color32::from_rgb(146, 196, 60);
+        let wire = Stroke::new(1.25, Color32::from_rgb(125, 125, 132));
+        let channel_color = |i| {
+            [
+                Color32::from_rgb(220, 92, 83),
+                Color32::from_rgb(90, 189, 112),
+                Color32::from_rgb(88, 146, 238),
+            ][i]
+        };
+        let mut prev = pos2(graph.left() + 3.0, center_y);
+        painter.circle_filled(prev, 3.5, port);
+        let mut cards = Vec::new();
+        for (column, group) in shown.iter().enumerate() {
+            let x = graph.left() + 12.0 + slot * (column as f32 + 0.5);
+            if group.len() == 3 {
+                let branch_height = ((graph.height() - 12.0) / 3.0 - 4.0).clamp(15.0, 37.0);
+                let step = branch_height + 4.0;
+                let split = pos2(x - width / 2.0 - 11.0, center_y);
+                let combiner = pos2(x + width / 2.0 + 11.0, center_y);
+                painter.line_segment([prev, split], wire);
+                painter.circle_filled(split, 4.0, port);
+                painter.circle_filled(combiner, 4.0, port);
+                for (i, &n) in group.iter().enumerate() {
+                    let y = center_y + (i as f32 - 1.0) * step;
+                    let card = Rect::from_center_size(pos2(x, y), vec2(width, branch_height));
+                    let stroke = Stroke::new(1.25, channel_color(i));
+                    painter.line_segment([split, pos2(card.left(), y)], stroke);
+                    painter.line_segment([pos2(card.right(), y), combiner], stroke);
+                    cards.push((n, card, true));
+                }
+                prev = combiner;
+            } else {
+                let height = graph.height().clamp(24.0, 76.0);
+                let card = Rect::from_center_size(pos2(x, center_y), vec2(width, height));
+                painter.line_segment([prev, pos2(card.left(), center_y)], wire);
+                prev = pos2(card.right(), center_y);
+                cards.push((group[0], card, false));
             }
-            let rect = c.rrect(x0, top, x1, bottom);
+        }
+        let output = pos2(graph.right() - 3.0, center_y);
+        painter.line_segment([prev, output], wire);
+        painter.circle_filled(output, 3.5, port);
+        let ctx = ui.ctx().clone();
+        for (n, rect, branch_card) in cards {
+            let g = &nodes[n];
+            let enabled = g.enabled;
+            let graded = g.has_effect();
+            let mode = g.mode;
             let fill = if enabled {
                 Color32::from_rgb(58, 58, 64)
             } else {
                 Color32::from_rgb(44, 44, 48)
             };
-            c.p.rect_filled(rect, 2.0, fill);
-            // The picture, a blue line under it, the number under that.
-            let pic = c.rrect(x0 + 5.0, top + 4.0, x1 - 5.0, 172.0);
-            c.p.rect_filled(pic, 1.0, Color32::from_rgb(14, 14, 16));
-            if let Some(tex) = thumb {
-                c.p.image(
-                    tex,
-                    pic,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    if enabled {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_gray(90)
-                    },
+            painter.rect_filled(rect, 3.0, fill);
+            if !branch_card && rect.height() > 45.0 {
+                let pic = Rect::from_min_max(
+                    rect.min + vec2(3.0, 3.0),
+                    pos2(rect.right() - 3.0, rect.bottom() - 18.0),
                 );
+                painter.rect_filled(pic, 1.0, Color32::from_rgb(14, 14, 16));
+                if let Some(tex) = thumb {
+                    painter.image(
+                        tex,
+                        pic,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        if enabled {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_gray(90)
+                        },
+                    );
+                }
             }
-            c.p.line_segment(
-                [c.rv(x0 + 5.0, 175.0), c.rv(x1 - 5.0, 175.0)],
-                Stroke::new(1.5, Color32::from_rgb(110, 140, 190)),
-            );
             let outline = if n == current {
-                Stroke::new(1.5, Color32::from_rgb(226, 62, 52))
+                Stroke::new(1.75, theme::ACCENT)
+            } else if let Some(i) = mode.channel() {
+                Stroke::new(1.2, channel_color(i))
             } else {
                 Stroke::new(1.0, Color32::from_rgb(92, 92, 98))
             };
-            c.p.rect_stroke(rect, 2.0, outline, StrokeKind::Outside);
-            let label = if enabled { TEXT } else { GREY };
-            crate::i18n::paint_text(&c.p,
-                c.rv(x0 + 10.0, 186.0),
-                Align2::LEFT_CENTER,
-                format!("{:02}", n + 1),
-                theme::regular(9.0 * R),
-                label,
+            painter.rect_stroke(rect, 3.0, outline, StrokeKind::Inside);
+            let text = if let Some(i) = mode.channel() {
+                format!("{:02}  {}", n + 1, ["R", "G", "B"][i])
+            } else if mode == picasso_color::NodeMode::Serial {
+                format!("{:02}", n + 1)
+            } else {
+                format!("{:02} {}", n + 1, mode.name())
+            };
+            painter.text(
+                pos2(rect.left() + 5.0, rect.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                text,
+                theme::regular(10.0),
+                if enabled { TEXT } else { GREY },
             );
-            // Inputs: a green and a blue triangle; outputs: a green and a blue square.
-            for (yy, col) in [(143.0, green), (175.0, blue)] {
-                let p = c.rv(x0 - 8.0, yy);
-                let u = R;
-                c.p.add(egui::Shape::convex_polygon(
-                    vec![
-                        p + vec2(-3.0 * u, -3.5 * u),
-                        p + vec2(3.0 * u, 0.0),
-                        p + vec2(-3.0 * u, 3.5 * u),
-                    ],
-                    col,
-                    Stroke::NONE,
-                ));
-                c.p.rect_filled(
-                    Rect::from_center_size(c.rv(x1 + 6.0, yy), vec2(6.0 * u, 6.0 * u)),
-                    0.0,
-                    col,
-                );
-            }
-            if let Some(mode) = modes
-                .get(n)
-                .filter(|m| **m != picasso_color::NodeMode::Serial)
-            {
-                crate::i18n::paint_text(&c.p,
-                    c.rv(x0 + 8.0, top + 9.0),
-                    Align2::LEFT_CENTER,
-                    mode.name().to_uppercase(),
-                    theme::regular(6.5 * R),
+            if graded {
+                painter.circle_filled(
+                    pos2(rect.right() - 6.0, rect.bottom() - 7.0),
+                    2.2,
                     theme::ACCENT,
                 );
             }
-            // A small mark shows that the node changes the picture.
-            if graded {
-                c.p.circle_filled(c.rv(x1 - 10.0, 186.0), 2.0 * R, theme::ACCENT);
-            }
-            let caption = if !enabled {
-                Some("off".to_string())
+            let caption = if !g.label.is_empty() {
+                Some(g.label.as_str())
             } else {
-                lut
+                g.lut.as_ref().map(|lut| lut.title.as_str())
             };
             if let Some(caption) = caption {
-                crate::i18n::paint_text(&c.p,
-                    c.rv((x0 + x1) / 2.0 + 6.0, 186.0),
-                    Align2::CENTER_CENTER,
-                    shorten_caption(&caption, 10),
-                    theme::regular(7.5 * R),
-                    GREY,
+                painter.text(
+                    pos2(rect.right() - 4.0, rect.top() + 3.0),
+                    Align2::RIGHT_TOP,
+                    shorten_caption(caption, 12),
+                    theme::regular(9.0),
+                    TEXT,
                 );
             }
             let resp = ui
                 .interact(rect, ui.id().with(("color_node", n)), Sense::click())
-                .on_hover_text("Click to grade this node; right click for more");
+                .on_hover_text(format!(
+                    "{} node {:02} — click to grade; right click for more",
+                    mode.name(),
+                    n + 1
+                ));
             if resp.clicked() || resp.secondary_clicked() {
                 self.color_node = n;
             }
@@ -1962,6 +2866,17 @@ impl StudioApp {
                 if ui.button("Add Serial Node").clicked() {
                     self.color_node = n;
                     self.do_act(&ctx, Act::AddSerialNode);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        self.can_add_splitter_combiner(),
+                        egui::Button::new("Add Splitter / Combiner"),
+                    )
+                    .clicked()
+                {
+                    self.color_node = n;
+                    self.add_splitter_combiner();
                     ui.close();
                 }
                 if ui.button("Label Node").clicked() {
@@ -1982,6 +2897,9 @@ impl StudioApp {
                                 picasso_color::NodeMode::Serial,
                                 picasso_color::NodeMode::Parallel,
                                 picasso_color::NodeMode::Layer,
+                                picasso_color::NodeMode::RedChannel,
+                                picasso_color::NodeMode::GreenChannel,
+                                picasso_color::NodeMode::BlueChannel,
                             ] {
                                 ui.selectable_value(&mut grade.mode, mode, mode.name());
                             }
@@ -2021,7 +2939,12 @@ impl StudioApp {
                 if ui.button("Reset Node Grade").clicked() {
                     self.run(Command::SetGrade {
                         clip: id,
-                        grade: ColorGrade::default(),
+                        grade: ColorGrade {
+                            mode,
+                            label: g.label.clone(),
+                            mix: g.mix,
+                            ..Default::default()
+                        },
                         node: n,
                     });
                     ui.close();
@@ -2091,7 +3014,8 @@ impl StudioApp {
                 Stroke::new(1.0, Color32::from_rgb(70, 70, 76)),
                 StrokeKind::Inside,
             );
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 number.center(),
                 Align2::CENTER_CENTER,
                 format!("{:02}", n + 1),
@@ -2102,14 +3026,16 @@ impl StudioApp {
                 .project()
                 .fps
                 .timecode(clip.end.saturating_sub(clip.start));
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(x + 30.0, 470.0),
                 Align2::LEFT_CENTER,
                 length,
                 theme::semibold(9.5 * R),
                 TEXT,
             );
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(x + 111.0, 470.0),
                 Align2::LEFT_CENTER,
                 &clip.track,
@@ -2137,7 +3063,8 @@ impl StudioApp {
                 StrokeKind::Inside,
             );
             let codec = self.codec_label(clip.media);
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(x - 1.0, 570.0),
                 Align2::LEFT_CENTER,
                 codec,
@@ -2183,7 +3110,8 @@ impl StudioApp {
                 [c.rv(x, 593.0), c.rv(x, 615.0)],
                 Stroke::new(1.0, Color32::from_rgb(70, 70, 76)),
             );
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(x + 6.0, 603.0),
                 Align2::LEFT_CENTER,
                 self.tc(frame as i64),
@@ -2218,7 +3146,8 @@ impl StudioApp {
         for (i, (name, on, clips)) in videos.iter().enumerate() {
             let bottom = band_bottom - row_h * i as f32;
             let top = bottom - row_h + 1.0;
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(6.0, (top + bottom) / 2.0),
                 Align2::LEFT_CENTER,
                 name,
@@ -2276,42 +3205,62 @@ impl StudioApp {
         c.line((0.0, 692.5), (1919.0, 692.5), 1.0, LINE);
         let y = 674.0;
         let palettes: [(f32, Icon, &str); 16] = [
-            (31.5, Icon::CamRaw, "Camera Raw"),
-            (91.0, Icon::ColorMatch, "Color Match"),
+            (31.5, Icon::CamRaw, "Color Space Transform"),
+            (91.0, Icon::ColorMatch, "Shot Match"),
             (150.0, Icon::WheelDot, "Color Wheels"),
             (211.0, Icon::WheelHdr, "HDR Wheels"),
             (268.0, Icon::RgbMixer, "RGB Mixer"),
-            (331.5, Icon::MotionFx, "Motion Effects"),
+            (331.5, Icon::MotionFx, "Clip Motion Effects"),
             (780.0, Icon::FxCurves, "Curves"),
             (837.0, Icon::Hexagon, "Color Warper"),
             (900.0, Icon::Qualifier, "Qualifier"),
             (962.0, Icon::CircleWindow, "Window"),
-            (1020.0, Icon::Tracker, "Tracker"),
-            (1081.0, Icon::MagicMask, "Magic Mask"),
-            (1140.0, Icon::BlurBox, "Blur"),
+            (1020.0, Icon::Tracker, "Power Window Tracker"),
+            (1081.0, Icon::MagicMask, "Subject Matte (local AI)"),
+            (1140.0, Icon::BlurBox, "Clip Blur Effects"),
             (1200.0, Icon::Needle, "Key"),
             (1260.0, Icon::Sizing, "Sizing"),
-            (1320.0, Icon::Box3D, "3D"),
+            (1320.0, Icon::Box3D, "Depth Map (local AI)"),
         ];
-        let mut planned: Option<&str> = None;
         for (x, icon, name) in palettes {
-            let r = ui
-                .interact(
-                    c.rect(x - 28.0, 657.0, x + 28.0, 691.0),
-                    ui.id().with(("color_palette", x as i32)),
-                    Sense::click(),
-                )
-                .on_hover_text(name);
             let palette = match icon {
                 Icon::WheelDot | Icon::FxCurves => Some(Palette::Wheels),
+                Icon::WheelHdr => Some(Palette::Tonal),
+                Icon::RgbMixer => Some(Palette::Mixer),
+                Icon::Hexagon => Some(Palette::Warp),
+                Icon::Needle => Some(Palette::Key),
+                Icon::CamRaw => Some(Palette::Cst),
+                Icon::ColorMatch => Some(Palette::Match),
+                Icon::MagicMask => Some(Palette::Subject),
+                Icon::Box3D => Some(Palette::Depth),
+                Icon::Tracker => Some(Palette::Tracker),
+                Icon::Sizing => Some(Palette::Sizing),
+                Icon::MotionFx => Some(Palette::Motion),
+                Icon::BlurBox => Some(Palette::Blur),
                 Icon::Qualifier => Some(Palette::Qualifier),
                 Icon::CircleWindow => Some(Palette::Window),
                 _ => None,
             };
+            let r = ui
+                .interact(
+                    c.rect(x - 28.0, 657.0, x + 28.0, 691.0),
+                    ui.id().with(("color_palette", x as i32)),
+                    if palette.is_some() {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                )
+                .on_hover_text(if palette.is_some() {
+                    name.to_owned()
+                } else {
+                    format!("{name} unavailable")
+                });
             let selected = palette == Some(self.color.palette)
-                && (icon != Icon::FxCurves || self.color.palette == Palette::Wheels);
-            let lit = icon == Icon::WheelDot || icon == Icon::FxCurves;
-            let color = if lit && selected {
+                || (icon == Icon::WheelDot && self.color.palette == Palette::Log);
+            let color = if palette.is_none() {
+                LABEL.gamma_multiply(0.55)
+            } else if selected {
                 theme::WHITE
             } else if r.hovered() {
                 theme::ICON_HOVER
@@ -2319,14 +3268,23 @@ impl StudioApp {
                 ICON
             };
             c.icon(x, y, icon, color, 0.62);
-            if r.clicked() {
-                match palette {
-                    Some(p) => self.color.palette = p,
-                    None => planned = Some(name),
-                }
+            if let Some(p) = palette.filter(|_| r.clicked()) {
+                self.color.palette = p;
             }
         }
-        c.icon(1772.0, y, Icon::Diamonds3, ICON, 0.62);
+        c.icon(1772.0,y,Icon::Diamonds3,if self.color.grade_keyframes{theme::WHITE}else{ICON},0.62);
+        if let Some(id)=self.current_clip() {
+            let precision=self.project().clip(id).is_some_and(|(_,clip)|clip.high_precision_grade);
+            let rect=c.rect(390.,660.,574.,688.);
+            let title=if precision{"High precision on"}else{"High precision"};
+            let r=ui.put(rect,egui::Button::new(crate::i18n::tr_ui(title)).selected(precision).small()).on_hover_text("High precision color (SDR). Compatible serial, parallel, layer and RGB nodes, per-pixel HSL and Key Output use floating point; spatial masks, qualifier blur and depth retain RGBA8 boundaries.");
+            if r.clicked(){self.run(Command::SetGradePrecision{clip:id,high_precision:!precision});}
+        }
+        let native_hdr_button=c.rect(590.,660.,746.,688.);
+        let enabled=self.native_hdr_target().is_some();
+        let hdr_pressed=ui.scope_builder(egui::UiBuilder::new().max_rect(native_hdr_button),|ui|ui.add_enabled(enabled,egui::Button::new(crate::i18n::tr_ui("Native HDR")).small().min_size(native_hdr_button.size())))
+            .inner.on_hover_text("Native PQ/HLG clip grading (desktop original HDR footage only; viewer stays SDR)").on_disabled_hover_text("Select original HDR video footage in the desktop timeline.").clicked();
+        if hdr_pressed{self.open_native_hdr_grade();}
         let scopes = ui
             .interact(
                 c.rect(1810.0, 657.0, 1850.0, 691.0),
@@ -2351,26 +3309,15 @@ impl StudioApp {
         // Info: a ring with an "i".
         let info = c.at(1889.0, y);
         c.p.circle_stroke(info, 7.0 * R, Stroke::new(1.2, ICON));
-        crate::i18n::paint_text(&c.p,
+        crate::i18n::paint_text(
+            &c.p,
             info,
             Align2::CENTER_CENTER,
             "i",
             theme::semibold(10.0 * R),
             ICON,
         );
-        if ui
-            .interact(
-                c.rect(1752.0, 657.0, 1792.0, 691.0),
-                ui.id().with("color_keyframes"),
-                Sense::click(),
-            )
-            .clicked()
-        {
-            planned = Some("Keyframes");
-        }
-        if let Some(name) = planned {
-            self.planned(name);
-        }
+        if ui.interact(c.rect(1752.0,657.0,1792.0,691.0),ui.id().with("color_keyframes"),Sense::click()).on_hover_text("Color keyframes").clicked(){self.color.grade_keyframes=!self.color.grade_keyframes;}
     }
 
     /// The primary wheels: the header, the row of tone values, four wheels with their
@@ -2382,19 +3329,46 @@ impl StudioApp {
             11.0,
             705.0,
             Align2::LEFT_CENTER,
-            "Primaries - Color Wheels",
+            if self.color.primary_bars {
+                "Primaries - Color Bars"
+            } else {
+                "Primaries - Color Wheels"
+            },
             11.5,
             theme::WHITE,
             true,
         );
-        c.icon(606.0, 705.0, Icon::WheelDot, theme::WHITE, 0.5);
-        c.icon(634.0, 705.0, Icon::BarsVert, GREY, 0.5);
+        c.icon(
+            606.0,
+            705.0,
+            Icon::WheelDot,
+            if self.color.primary_bars {
+                GREY
+            } else {
+                theme::WHITE
+            },
+            0.5,
+        );
+        c.icon(
+            634.0,
+            705.0,
+            Icon::BarsVert,
+            if self.color.primary_bars {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.5,
+        );
         c.icon(662.0, 705.0, Icon::WheelLog, GREY, 0.5);
         c.icon(700.0, 705.0, Icon::Reset, GREY, 0.5);
         c.vline(719.5, 693.0, 1004.0);
         c.line((0.0, 717.5), (719.0, 717.5), 1.0, LINE);
         c.line((0.0, 752.5), (719.0, 752.5), 1.0, LINE);
-        for (x, name) in [(634.0, "Primaries bars"), (662.0, "Log wheels")] {
+        for (x, bars, name) in [
+            (606.0, false, "Color wheels"),
+            (634.0, true, "Primaries bars"),
+        ] {
             if ui
                 .interact(
                     c.rect(x - 12.0, 695.0, x + 12.0, 715.0),
@@ -2404,8 +3378,19 @@ impl StudioApp {
                 .on_hover_text(name)
                 .clicked()
             {
-                self.planned(name);
+                self.color.primary_bars = bars;
             }
+        }
+        if ui
+            .interact(
+                c.rect(650.0, 695.0, 674.0, 715.0),
+                ui.id().with("log_wheels"),
+                Sense::click(),
+            )
+            .on_hover_text("Log wheels")
+            .clicked()
+        {
+            self.color.palette = Palette::Log;
         }
 
         let id = self.current_clip();
@@ -2431,6 +3416,9 @@ impl StudioApp {
             let lut = grade.lut.take();
             grade = ColorGrade {
                 lut,
+                mode: grade.mode,
+                label: grade.label,
+                mix: grade.mix,
                 ..ColorGrade::default()
             };
         }
@@ -2595,17 +3583,80 @@ impl StudioApp {
                 let (taller, wider) = c.s.grown(x0, y0, x1, y1);
                 wheel_fit(taller, wider)
             };
-            color_wheel(
-                ui,
-                ui.id().with(("color_wheel", n)),
-                c.at(cx, 836.0),
-                47.5 * R * fit,
-                wheel_channels(&mut grade, n),
-                spec.neutral,
-                spec.range,
-                // Gain's light sits at the top left, the others' at the bottom right.
-                if n == 2 { 150.0 } else { -50.0 },
-            );
+            if self.color.primary_bars {
+                let rgb = wheel_channels(&mut grade, n);
+                let colors = [
+                    TEXT,
+                    Color32::from_rgb(206, 75, 75),
+                    Color32::from_rgb(75, 170, 95),
+                    Color32::from_rgb(77, 116, 214),
+                ];
+                for (i, color) in colors.into_iter().enumerate() {
+                    let x = cx - 56.0 + i as f32 * 37.0;
+                    let r = c.rect(x - 10.0, 790.0, x + 10.0, 882.0);
+                    let value = if i == 0 { master(*rgb) } else { rgb[i - 1] };
+                    let pos = primary_bar_fraction(value, spec.neutral, spec.range);
+                    let center = r.center().y;
+                    let y = r.bottom() - r.height() * pos;
+                    c.p.rect_filled(r, 2.0, FIELD);
+                    c.p.line_segment(
+                        [pos2(r.left(), center), pos2(r.right(), center)],
+                        Stroke::new(1.0, GREY),
+                    );
+                    c.p.rect_filled(
+                        Rect::from_min_max(
+                            pos2(r.left() + 3.0, y.min(center)),
+                            pos2(r.right() - 3.0, y.max(center)),
+                        ),
+                        1.0,
+                        color.gamma_multiply(0.65),
+                    );
+                    c.p.rect_filled(
+                        Rect::from_center_size(pos2(r.center().x, y), vec2(r.width(), 5.0)),
+                        1.0,
+                        color,
+                    );
+                    let response = ui
+                        .interact(
+                            r,
+                            ui.id().with(("primary_bar", n, i)),
+                            Sense::click_and_drag(),
+                        )
+                        .on_hover_text("Drag to adjust; double click to reset");
+                    let changed = if response.double_clicked() {
+                        Some(spec.neutral)
+                    } else if response.dragged() || response.clicked() {
+                        response.interact_pointer_pos().map(|p| {
+                            primary_bar_value(
+                                (r.bottom() - p.y) / r.height(),
+                                spec.neutral,
+                                spec.range,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(value) = changed {
+                        if i == 0 {
+                            set_master(rgb, value);
+                        } else {
+                            rgb[i - 1] = value;
+                        }
+                    }
+                }
+            } else {
+                color_wheel(
+                    ui,
+                    ui.id().with(("color_wheel", n)),
+                    c.at(cx, 836.0),
+                    47.5 * R * fit,
+                    wheel_channels(&mut grade, n),
+                    spec.neutral,
+                    spec.range,
+                    // Gain's light sits at the top left, the others' at the bottom right.
+                    if n == 2 { 150.0 } else { -50.0 },
+                );
+            }
 
             // The values: master and channels, or the three channels of offset.
             let rgb = *wheel_channels(&mut grade, n);
@@ -2849,9 +3900,17 @@ impl StudioApp {
             c.p.line_segment([pos2(graph.left(), y), pos2(graph.right(), y)], grid);
         }
         if self.current_clip().is_some() {
-            self.color
-                .measure_curve(ui.ctx(), self.viewer.frame.clone(), self.viewer.generation, mode);
-            match (hue_mode, &self.color.curve_input, &self.color.curve_histogram) {
+            self.color.measure_curve(
+                ui.ctx(),
+                self.viewer.frame.clone(),
+                self.viewer.generation,
+                mode,
+            );
+            match (
+                hue_mode,
+                &self.color.curve_input,
+                &self.color.curve_histogram,
+            ) {
                 (Some(m), Some(bins), _) => {
                     paint_curve_input_histogram(c.p, graph, bins, hue_curve_color(m));
                 }
@@ -2917,17 +3976,13 @@ impl StudioApp {
                     None => curves.add_point(k, x, y),
                 }
             };
-            let drag = |curves: &mut Curves, i: usize, x: f32, y: f32| {
-                match hue_mode {
-                    Some(m) => curves.move_hue_point(m, i, x, y),
-                    None => curves.move_point(k, i, x, y),
-                }
+            let drag = |curves: &mut Curves, i: usize, x: f32, y: f32| match hue_mode {
+                Some(m) => curves.move_hue_point(m, i, x, y),
+                None => curves.move_point(k, i, x, y),
             };
-            let pop = |curves: &mut Curves, i: usize| {
-                match hue_mode {
-                    Some(m) => curves.remove_hue_point(m, i),
-                    None => curves.remove_point(k, i),
-                }
+            let pop = |curves: &mut Curves, i: usize| match hue_mode {
+                Some(m) => curves.remove_hue_point(m, i),
+                None => curves.remove_point(k, i),
             };
             // Curves edited together take the edited curve's points.
             let sync = |curves: &mut Curves| {
@@ -2947,7 +4002,8 @@ impl StudioApp {
                 }
             }
             if response.dragged() {
-                if let (Some(i), Some(p)) = (self.color.curve_drag, response.interact_pointer_pos()) {
+                if let (Some(i), Some(p)) = (self.color.curve_drag, response.interact_pointer_pos())
+                {
                     let (x, y) = to_curve(p);
                     drag(&mut curves, i, x, y);
                     sync(&mut curves);
@@ -2966,7 +4022,10 @@ impl StudioApp {
                 }
             }
             if response.secondary_clicked() {
-                if let Some(i) = response.interact_pointer_pos().and_then(|p| near(&curves, p)) {
+                if let Some(i) = response
+                    .interact_pointer_pos()
+                    .and_then(|p| near(&curves, p))
+                {
                     pop(&mut curves, i);
                     sync(&mut curves);
                 }
@@ -3050,185 +4109,186 @@ impl StudioApp {
             }
         }
         if hue_mode.is_none() {
-        // Edit: which channels a drag on the curve changes, and how strongly each curve acts.
-        c.label(
-            1208.0,
-            738.0,
-            Align2::LEFT_CENTER,
-            "Edit",
-            10.5,
-            TEXT,
-            false,
-        );
-        paint_link(c, 1275.0, 738.0, self.color.curve_link);
-        if ui
-            .interact(
-                c.rect(1266.0, 729.0, 1284.0, 747.0),
-                ui.id().with("curve_link"),
-                Sense::click(),
-            )
-            .on_hover_text("Edit the channels together")
-            .clicked()
-        {
-            self.color.curve_link ^= true;
-        }
-        let channels = [
-            (
-                "Y",
-                Color32::from_rgb(214, 214, 216),
-                Color32::from_rgb(30, 30, 32),
-            ),
-            ("R", Color32::from_rgb(226, 40, 40), theme::WHITE),
-            ("G", Color32::from_rgb(40, 172, 64), theme::WHITE),
-            ("B", Color32::from_rgb(46, 92, 230), theme::WHITE),
-        ];
-        for (i, (name, fill, text)) in channels.iter().enumerate() {
-            let x = 1298.0 + 26.7 * i as f32;
-            let rect = c.rect(x - 10.0, 729.0, x + 10.0, 747.0);
-            let on = self.color.curve_channels[i];
-            c.p.rect_filled(
-                rect,
-                2.0,
-                if on { *fill } else { fill.gamma_multiply(0.35) },
+            // Edit: which channels a drag on the curve changes, and how strongly each curve acts.
+            c.label(
+                1208.0,
+                738.0,
+                Align2::LEFT_CENTER,
+                "Edit",
+                10.5,
+                TEXT,
+                false,
             );
-            crate::i18n::paint_text(&c.p,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *name,
-                theme::semibold(9.5 * R),
-                *text,
-            );
-            if ui
-                .interact(rect, ui.id().with(("curve_channel", i)), Sense::click())
-                .clicked()
-            {
-                self.color.curve_channels[i] ^= true;
-            }
-        }
-        c.icon(1421.0, 738.0, Icon::Reset, GREY, 0.5);
-        if ui
-            .interact(
-                c.rect(1411.0, 728.0, 1431.0, 748.0),
-                ui.id().with("curve_reset"),
-                Sense::click(),
-            )
-            .on_hover_text("Reset the chosen curves")
-            .clicked()
-        {
-            let straight = Curves::default();
-            for &t in &targets {
-                curves.points[t] = straight.points[t].clone();
-                curves.intensity[t] = 100.0;
-            }
-        }
-        let knobs = [
-            Color32::from_rgb(232, 232, 234),
-            Color32::from_rgb(226, 40, 40),
-            Color32::from_rgb(40, 172, 64),
-            Color32::from_rgb(46, 92, 230),
-        ];
-        for (i, knob) in knobs.into_iter().enumerate() {
-            let y = 770.0 + 25.0 * i as f32;
-            let value = curves.intensity[i];
-            c.line((1211.0, y), (1332.0, y), 1.0, Color32::from_rgb(70, 70, 76));
-            let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
-            c.p.circle_filled(c.at(kx, y), 3.6 * R, knob);
-            if let Some(v) = value_box(
-                ui,
-                c,
-                ("curve_intensity", i),
-                (1342.0, y - 9.0, 1390.0, y + 9.0),
-                value,
-                &format!("{value:.0}"),
-                0.5,
-                100.0,
-            ) {
-                curves.intensity[i] = v.clamp(0.0, 100.0);
-            }
-            c.icon(1421.0, y, Icon::Reset, GREY, 0.5);
+            paint_link(c, 1275.0, 738.0, self.color.curve_link);
             if ui
                 .interact(
-                    c.rect(1411.0, y - 10.0, 1431.0, y + 10.0),
-                    ui.id().with(("curve_intensity_reset", i)),
+                    c.rect(1266.0, 729.0, 1284.0, 747.0),
+                    ui.id().with("curve_link"),
+                    Sense::click(),
+                )
+                .on_hover_text("Edit the channels together")
+                .clicked()
+            {
+                self.color.curve_link ^= true;
+            }
+            let channels = [
+                (
+                    "Y",
+                    Color32::from_rgb(214, 214, 216),
+                    Color32::from_rgb(30, 30, 32),
+                ),
+                ("R", Color32::from_rgb(226, 40, 40), theme::WHITE),
+                ("G", Color32::from_rgb(40, 172, 64), theme::WHITE),
+                ("B", Color32::from_rgb(46, 92, 230), theme::WHITE),
+            ];
+            for (i, (name, fill, text)) in channels.iter().enumerate() {
+                let x = 1298.0 + 26.7 * i as f32;
+                let rect = c.rect(x - 10.0, 729.0, x + 10.0, 747.0);
+                let on = self.color.curve_channels[i];
+                c.p.rect_filled(
+                    rect,
+                    2.0,
+                    if on { *fill } else { fill.gamma_multiply(0.35) },
+                );
+                crate::i18n::paint_text(
+                    &c.p,
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *name,
+                    theme::semibold(9.5 * R),
+                    *text,
+                );
+                if ui
+                    .interact(rect, ui.id().with(("curve_channel", i)), Sense::click())
+                    .clicked()
+                {
+                    self.color.curve_channels[i] ^= true;
+                }
+            }
+            c.icon(1421.0, 738.0, Icon::Reset, GREY, 0.5);
+            if ui
+                .interact(
+                    c.rect(1411.0, 728.0, 1431.0, 748.0),
+                    ui.id().with("curve_reset"),
+                    Sense::click(),
+                )
+                .on_hover_text("Reset the chosen curves")
+                .clicked()
+            {
+                let straight = Curves::default();
+                for &t in &targets {
+                    curves.points[t] = straight.points[t].clone();
+                    curves.intensity[t] = 100.0;
+                }
+            }
+            let knobs = [
+                Color32::from_rgb(232, 232, 234),
+                Color32::from_rgb(226, 40, 40),
+                Color32::from_rgb(40, 172, 64),
+                Color32::from_rgb(46, 92, 230),
+            ];
+            for (i, knob) in knobs.into_iter().enumerate() {
+                let y = 770.0 + 25.0 * i as f32;
+                let value = curves.intensity[i];
+                c.line((1211.0, y), (1332.0, y), 1.0, Color32::from_rgb(70, 70, 76));
+                let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
+                c.p.circle_filled(c.at(kx, y), 3.6 * R, knob);
+                if let Some(v) = value_box(
+                    ui,
+                    c,
+                    ("curve_intensity", i),
+                    (1342.0, y - 9.0, 1390.0, y + 9.0),
+                    value,
+                    &format!("{value:.0}"),
+                    0.5,
+                    100.0,
+                ) {
+                    curves.intensity[i] = v.clamp(0.0, 100.0);
+                }
+                c.icon(1421.0, y, Icon::Reset, GREY, 0.5);
+                if ui
+                    .interact(
+                        c.rect(1411.0, y - 10.0, 1431.0, y + 10.0),
+                        ui.id().with(("curve_intensity_reset", i)),
+                        Sense::click(),
+                    )
+                    .clicked()
+                {
+                    curves.intensity[i] = 100.0;
+                }
+            }
+
+            // Soft Clip: how the curve rolls off at black and white, as four numbers.
+            c.label(
+                1207.0,
+                888.0,
+                Align2::LEFT_CENTER,
+                "Soft Clip",
+                10.5,
+                TEXT,
+                false,
+            );
+            paint_link(c, 1302.0, 888.0, true);
+            for (i, (name, fill, _)) in channels.iter().skip(1).enumerate() {
+                let x = 1325.0 + 27.0 * i as f32;
+                let rect = c.rect(x - 10.0, 879.0, x + 10.0, 897.0);
+                c.p.rect_filled(rect, 2.0, *fill);
+                crate::i18n::paint_text(
+                    &c.p,
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *name,
+                    theme::semibold(9.5 * R),
+                    theme::WHITE,
+                );
+            }
+            c.icon(1421.0, 888.0, Icon::Reset, GREY, 0.5);
+            if ui
+                .interact(
+                    c.rect(1411.0, 878.0, 1431.0, 898.0),
+                    ui.id().with("soft_clip_reset"),
                     Sense::click(),
                 )
                 .clicked()
             {
-                curves.intensity[i] = 100.0;
+                curves.soft_clip = SOFT_CLIP_NONE;
             }
-        }
-
-        // Soft Clip: how the curve rolls off at black and white, as four numbers.
-        c.label(
-            1207.0,
-            888.0,
-            Align2::LEFT_CENTER,
-            "Soft Clip",
-            10.5,
-            TEXT,
-            false,
-        );
-        paint_link(c, 1302.0, 888.0, true);
-        for (i, (name, fill, _)) in channels.iter().skip(1).enumerate() {
-            let x = 1325.0 + 27.0 * i as f32;
-            let rect = c.rect(x - 10.0, 879.0, x + 10.0, 897.0);
-            c.p.rect_filled(rect, 2.0, *fill);
-            crate::i18n::paint_text(&c.p,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *name,
-                theme::semibold(9.5 * R),
-                theme::WHITE,
-            );
-        }
-        c.icon(1421.0, 888.0, Icon::Reset, GREY, 0.5);
-        if ui
-            .interact(
-                c.rect(1411.0, 878.0, 1431.0, 898.0),
-                ui.id().with("soft_clip_reset"),
-                Sense::click(),
-            )
-            .clicked()
-        {
-            curves.soft_clip = SOFT_CLIP_NONE;
-        }
-        // Low, High, then L.S. and H.S. (low soft and high soft), as numbers from 0 to 100.
-        for (i, (name, label_right, x0, x1, y)) in [
-            ("Low", 1243.0, 1252.0, 1297.0, 931.0),
-            ("High", 1352.0, 1360.0, 1405.0, 931.0),
-            ("L.S.", 1243.0, 1252.0, 1297.0, 957.0),
-            ("H.S.", 1352.0, 1360.0, 1405.0, 957.0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // The array is low, low soft, high, high soft; the screen is low, high, L.S., H.S.
-            let slot = [0, 2, 1, 3][i];
-            c.label(
-                label_right,
-                y,
-                Align2::RIGHT_CENTER,
-                name,
-                10.5,
-                LABEL,
-                false,
-            );
-            let value = curves.soft_clip[slot] * 100.0;
-            if let Some(v) = value_box(
-                ui,
-                c,
-                ("soft_clip", i),
-                (x0, y - 9.0, x1, y + 9.0),
-                value,
-                &format!("{value:.1}"),
-                0.5,
-                SOFT_CLIP_NONE[slot] * 100.0,
-            ) {
-                curves.soft_clip[slot] = (v / 100.0).clamp(0.0, 1.0);
+            // Low, High, then L.S. and H.S. (low soft and high soft), as numbers from 0 to 100.
+            for (i, (name, label_right, x0, x1, y)) in [
+                ("Low", 1243.0, 1252.0, 1297.0, 931.0),
+                ("High", 1352.0, 1360.0, 1405.0, 931.0),
+                ("L.S.", 1243.0, 1252.0, 1297.0, 957.0),
+                ("H.S.", 1352.0, 1360.0, 1405.0, 957.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The array is low, low soft, high, high soft; the screen is low, high, L.S., H.S.
+                let slot = [0, 2, 1, 3][i];
+                c.label(
+                    label_right,
+                    y,
+                    Align2::RIGHT_CENTER,
+                    name,
+                    10.5,
+                    LABEL,
+                    false,
+                );
+                let value = curves.soft_clip[slot] * 100.0;
+                if let Some(v) = value_box(
+                    ui,
+                    c,
+                    ("soft_clip", i),
+                    (x0, y - 9.0, x1, y + 9.0),
+                    value,
+                    &format!("{value:.1}"),
+                    0.5,
+                    SOFT_CLIP_NONE[slot] * 100.0,
+                ) {
+                    curves.soft_clip[slot] = (v / 100.0).clamp(0.0, 1.0);
+                }
             }
-        }
-        }
-        else {
+        } else {
             // Hue/sat/lum curves get one intensity slider for the curve being edited.
             let m = hue_mode.unwrap_or(0);
             c.label(
@@ -3241,7 +4301,12 @@ impl StudioApp {
                 false,
             );
             let value = curves.hue_intensity[m];
-            c.line((1211.0, 770.0), (1332.0, 770.0), 1.0, Color32::from_rgb(70, 70, 76));
+            c.line(
+                (1211.0, 770.0),
+                (1332.0, 770.0),
+                1.0,
+                Color32::from_rgb(70, 70, 76),
+            );
             let kx = 1211.0 + 115.0 * (value / 100.0).clamp(0.0, 1.0);
             c.p.circle_filled(c.at(kx, 770.0), 3.6 * R, hue_curve_color(m));
             if let Some(v) = value_box(
@@ -3317,29 +4382,112 @@ impl StudioApp {
         );
         c.chevron(1809.0, 705.0, theme::WHITE);
         c.icon(1827.0, 705.0, Icon::Sliders, GREY, 0.45);
-        c.icon(1864.0, 705.0, Icon::Expand, GREY, 0.45);
-        c.dots(1901.0, 705.0, GREY);
+        c.icon(
+            1864.0,
+            705.0,
+            Icon::Expand,
+            if self.color.scope_expanded {
+                theme::WHITE
+            } else {
+                GREY
+            },
+            0.45,
+        );
         if ui
             .interact(
-                c.rect(1735.0, 695.0, 1815.0, 715.0),
+                c.rect(1851.0, 695.0, 1877.0, 715.0),
+                ui.id().with("color_scope_expand"),
+                Sense::click(),
+            )
+            .on_hover_text("Open resizable scopes")
+            .clicked()
+        {
+            self.color.scope_expanded = !self.color.scope_expanded;
+        }
+        c.dots(1901.0, 705.0, GREY);
+        let more = ui
+            .interact(
+                c.rect(1887.0, 695.0, 1916.0, 715.0),
+                ui.id().with("scopes_more"),
+                Sense::click(),
+            )
+            .on_hover_text("More scope options");
+        egui::Popup::menu(&more).show(|ui| {
+            if ui.button("Reset scope settings").clicked() {
+                self.color.scope_grid = true;
+                self.color.scope_8bit = false;
+                self.color.scope_ire = false;
+                self.color.scope_targets = true;
+                self.color.scope_skin = true;
+                self.color.scope_linear_histogram = false;
+                ui.close();
+            }
+            if ui.button("Open resizable scopes").clicked() {
+                self.color.scope_expanded = true;
+                ui.close();
+            }
+        });
+        let chooser = ui
+            .interact(
+                c.rect(1690.0, 695.0, 1815.0, 715.0),
                 ui.id().with("color_scope_kind"),
                 Sense::click(),
             )
-            .on_hover_text("Click for the next scope")
-            .clicked()
-        {
-            self.color.kind = kind.next();
-        }
-        if ui
+            .on_hover_text("Choose scope");
+        egui::Popup::menu(&chooser).show(|ui| {
+            for mode in ScopeKind::ALL {
+                if ui.selectable_label(kind == mode, mode.label()).clicked() {
+                    self.color.kind = mode;
+                    ui.close();
+                }
+            }
+        });
+        let settings = ui
             .interact(
                 c.rect(1815.0, 695.0, 1840.0, 715.0),
                 ui.id().with("color_scope_settings"),
                 Sense::click(),
             )
-            .clicked()
-        {
-            self.planned("Scope settings");
-        }
+            .on_hover_text("Scope settings");
+        egui::Popup::menu(&settings).show(|ui| {
+            ui.add_enabled(
+                kind != ScopeKind::Histogram,
+                egui::Checkbox::new(&mut self.color.scope_grid, "Show grid / scale"),
+            );
+            if matches!(
+                kind,
+                ScopeKind::Parade | ScopeKind::Waveform | ScopeKind::RgbWaveform
+            ) {
+                ui.label("Full-range preview scale");
+                for (title, eight, ire) in [
+                    ("10-bit equivalent", false, false),
+                    ("8-bit (0–255)", true, false),
+                    ("IRE (0–100)", false, true),
+                ] {
+                    if ui
+                        .selectable_label(
+                            self.color.scope_8bit == eight && self.color.scope_ire == ire,
+                            title,
+                        )
+                        .clicked()
+                    {
+                        self.color.scope_8bit = eight;
+                        self.color.scope_ire = ire;
+                    }
+                }
+            }
+            if kind == ScopeKind::Vectorscope {
+                ui.checkbox(&mut self.color.scope_targets, "75% Rec.709 colour targets");
+                ui.checkbox(&mut self.color.scope_skin, "Skin hue reference");
+            }
+            ui.add_enabled(
+                kind == ScopeKind::Histogram,
+                egui::Checkbox::new(
+                    &mut self.color.scope_linear_histogram,
+                    "Linear histogram (instead of square root)",
+                ),
+            );
+        });
 
         let area = c.rect(1440.5, 718.0, 1919.0, 1004.0);
         c.p.rect_filled(area, 0.0, Color32::BLACK);
@@ -3348,7 +4496,12 @@ impl StudioApp {
         if !self.scopes_visible {
             return;
         }
-        if matches!(kind, ScopeKind::Parade | ScopeKind::Waveform) {
+        if self.color.scope_grid
+            && matches!(
+                kind,
+                ScopeKind::Parade | ScopeKind::Waveform | ScopeKind::RgbWaveform
+            )
+        {
             let levels = [1023, 896, 768, 640, 512, 384, 256, 128, 0];
             for (i, level) in levels.into_iter().enumerate() {
                 let y = 725.0 + 31.25 * i as f32;
@@ -3356,7 +4509,13 @@ impl StudioApp {
                     1479.0,
                     y,
                     Align2::RIGHT_CENTER,
-                    &level.to_string(),
+                    &if self.color.scope_ire {
+                        format!("{:.1}", 100.0 - i as f32 * 12.5)
+                    } else if self.color.scope_8bit {
+                        ((level as f32 * 255.0 / 1023.0).round() as u32).to_string()
+                    } else {
+                        level.to_string()
+                    },
                     10.5,
                     Color32::from_rgb(214, 196, 120),
                     false,
@@ -3367,7 +4526,7 @@ impl StudioApp {
                 let y = 725.0 + 250.0 * i as f32 / 40.0;
                 c.line((1485.0, y), (1490.0, y), 1.0, olive);
             }
-        } else if kind == ScopeKind::Vectorscope {
+        } else if self.color.scope_grid && kind == ScopeKind::Vectorscope {
             let center = plot.center();
             let r = plot.height().min(plot.width()) / 2.0;
             for f in [0.25, 0.5, 0.75, 1.0] {
@@ -3378,11 +4537,16 @@ impl StudioApp {
         let generation = self.viewer.generation;
         self.color
             .measure(ctx, self.viewer.frame.clone(), generation);
-        if self.current_clip().is_none() {
+        if self.current_clip().is_none()
+            || self
+                .color
+                .measured
+                .is_none_or(|(_, measured)| measured != kind)
+        {
             return;
         }
         match kind {
-            ScopeKind::Parade | ScopeKind::Waveform => {
+            ScopeKind::Parade | ScopeKind::Waveform | ScopeKind::RgbWaveform => {
                 if let Some(t) = &self.color.texture {
                     c.p.image(
                         t.id(),
@@ -3418,7 +4582,13 @@ impl StudioApp {
                             .map(|(i, v)| {
                                 pos2(
                                     plot.left() + plot.width() * i as f32 / 255.0,
-                                    plot.bottom() - plot.height() * (*v as f32 / max).sqrt(),
+                                    plot.bottom()
+                                        - plot.height()
+                                            * if self.color.scope_linear_histogram {
+                                                *v as f32 / max
+                                            } else {
+                                                (*v as f32 / max).sqrt()
+                                            },
                                 )
                             })
                             .collect();
@@ -3427,6 +4597,235 @@ impl StudioApp {
                 }
             }
         }
+        if kind == ScopeKind::Vectorscope && self.color.scope_grid {
+            let side = plot.height().min(plot.width());
+            let square = Rect::from_center_size(plot.center(), vec2(side, side));
+            let p = c.p.with_clip_rect(square);
+            let pos = |rgb| {
+                let [x, y] = reference_chroma(rgb);
+                pos2(square.left() + x * side, square.top() + y * side)
+            };
+            if self.color.scope_targets {
+                for (title, rgb) in [
+                    ("R", [0.75, 0., 0.]),
+                    ("Mg", [0.75, 0., 0.75]),
+                    ("B", [0., 0., 0.75]),
+                    ("Cy", [0., 0.75, 0.75]),
+                    ("G", [0., 0.75, 0.]),
+                    ("Yl", [0.75, 0.75, 0.]),
+                ] {
+                    let at = pos(rgb);
+                    let col = Color32::from_rgb(180, 164, 101);
+                    p.rect_stroke(
+                        Rect::from_center_size(at, vec2(8.0 * R, 8.0 * R)),
+                        0.0,
+                        Stroke::new(1.0, col),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        at + vec2(6.0 * R, -6.0 * R),
+                        Align2::LEFT_BOTTOM,
+                        title,
+                        egui::FontId::proportional(10.0 * R),
+                        col,
+                    );
+                }
+            }
+            if self.color.scope_skin {
+                // A fixed approximate skin-hue direction, not a skin classifier.
+                let from = square.center();
+                let towards = pos([0.75, 0.50, 0.40]);
+                let direction = (towards - from).normalized();
+                p.line_segment(
+                    [
+                        from + direction * side * 0.10,
+                        from + direction * side * 0.47,
+                    ],
+                    Stroke::new(1.0, Color32::from_rgb(184, 130, 96)),
+                );
+            }
+        }
+    }
+
+    /// The same measured data in a movable and resizable window, for accurate readings while
+    /// leaving more space for the grade. It always follows the current rendered preview.
+    fn show_expanded_scopes(&mut self, ctx: &Context) {
+        if !self.color.scope_expanded {
+            return;
+        }
+        self.color
+            .measure(ctx, self.viewer.frame.clone(), self.viewer.generation);
+        let mut open = true;
+        let window = egui::Window::new("Video Scopes")
+            .id(egui::Id::new("picasso_expanded_scopes"))
+            .open(&mut open)
+            .resizable(true)
+            .default_size(vec2(740., 400.))
+            .min_size(vec2(320., 220.));
+        window.show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("expanded_scope_kind")
+                    .selected_text(self.color.kind.label())
+                    .show_ui(ui, |ui| {
+                        for mode in ScopeKind::ALL {
+                            ui.selectable_value(&mut self.color.kind, mode, mode.label());
+                        }
+                    });
+                ui.checkbox(&mut self.color.scope_grid, "Grid");
+                ui.label("Rendered 8-bit preview");
+            });
+            if self.color.kind == ScopeKind::Histogram {
+                ui.checkbox(&mut self.color.scope_linear_histogram, "Linear scale");
+            } else if self.color.kind == ScopeKind::Vectorscope {
+                ui.checkbox(&mut self.color.scope_targets, "75% targets");
+            } else {
+                ui.horizontal(|ui| {
+                    for (title, eight, ire) in [
+                        ("10-bit equivalent", false, false),
+                        ("8-bit", true, false),
+                        ("IRE", false, true),
+                    ] {
+                        if ui
+                            .selectable_label(
+                                self.color.scope_8bit == eight && self.color.scope_ire == ire,
+                                title,
+                            )
+                            .clicked()
+                        {
+                            self.color.scope_8bit = eight;
+                            self.color.scope_ire = ire;
+                        }
+                    }
+                });
+            }
+            let available = ui.available_size().max(vec2(200., 120.));
+            let (area, _) = ui.allocate_exact_size(available, Sense::hover());
+            let p = ui.painter_at(area);
+            p.rect_filled(area, 0., Color32::BLACK);
+            let kind = self.color.kind;
+            if self.current_clip().is_none() || self.color.measured.is_none_or(|(_, k)| k != kind) {
+                p.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    "Waiting for picture",
+                    egui::FontId::proportional(14.),
+                    LABEL,
+                );
+                return;
+            }
+            let plot = Rect::from_min_max(area.min + vec2(46., 8.), area.max - vec2(8., 16.));
+            if kind == ScopeKind::Histogram {
+                if let Some(h) = &self.color.histogram {
+                    let max = h.max().max(1) as f32;
+                    for (bins, color) in [
+                        (&h.r, Color32::from_rgb(235, 80, 80)),
+                        (&h.g, Color32::from_rgb(80, 220, 110)),
+                        (&h.b, Color32::from_rgb(90, 140, 245)),
+                        (&h.luma, Color32::from_gray(200)),
+                    ] {
+                        let points = bins
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                let f = *v as f32 / max;
+                                pos2(
+                                    plot.left() + plot.width() * i as f32 / 255.,
+                                    plot.bottom()
+                                        - plot.height()
+                                            * if self.color.scope_linear_histogram {
+                                                f
+                                            } else {
+                                                f.sqrt()
+                                            },
+                                )
+                            })
+                            .collect();
+                        p.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+                    }
+                }
+            } else if kind == ScopeKind::Vectorscope {
+                let size = plot.width().min(plot.height());
+                let square = Rect::from_center_size(plot.center(), vec2(size, size));
+                if self.color.scope_grid {
+                    for f in [0.25, 0.5, 0.75, 1.] {
+                        p.circle_stroke(
+                            square.center(),
+                            size * 0.5 * f,
+                            Stroke::new(1., Color32::from_gray(65)),
+                        );
+                    }
+                }
+                if let Some(t) = &self.color.texture {
+                    p.image(
+                        t.id(),
+                        square,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+                if self.color.scope_grid && self.color.scope_targets {
+                    for (label, rgb) in [
+                        ("R", [0.75, 0., 0.]),
+                        ("Mg", [0.75, 0., 0.75]),
+                        ("B", [0., 0., 0.75]),
+                        ("Cy", [0., 0.75, 0.75]),
+                        ("G", [0., 0.75, 0.]),
+                        ("Yl", [0.75, 0.75, 0.]),
+                    ] {
+                        let [x, y] = reference_chroma(rgb);
+                        let pt = square.min + vec2(x * size, y * size);
+                        p.rect_stroke(
+                            Rect::from_center_size(pt, vec2(10., 10.)),
+                            0.,
+                            Stroke::new(1., Color32::from_rgb(180, 164, 101)),
+                            StrokeKind::Inside,
+                        );
+                        p.text(
+                            pt + vec2(7., -7.),
+                            Align2::LEFT_BOTTOM,
+                            label,
+                            egui::FontId::proportional(10.),
+                            TEXT,
+                        );
+                    }
+                }
+            } else {
+                if self.color.scope_grid {
+                    for i in 0..=8 {
+                        let f = 1. - i as f32 / 8.;
+                        let y = plot.top() + plot.height() * i as f32 / 8.;
+                        let title = if self.color.scope_ire {
+                            format!("{:.1}", f * 100.)
+                        } else {
+                            format!(
+                                "{:.0}",
+                                f * if self.color.scope_8bit { 255. } else { 1023. }
+                            )
+                        };
+                        p.text(
+                            pos2(plot.left() - 6., y),
+                            Align2::RIGHT_CENTER,
+                            title,
+                            egui::FontId::proportional(10.),
+                            LABEL,
+                        );
+                        p.line_segment(
+                            [pos2(plot.left(), y), pos2(plot.right(), y)],
+                            Stroke::new(1., Color32::from_gray(50)),
+                        );
+                    }
+                }
+                if let Some(t) = &self.color.texture {
+                    p.image(
+                        t.id(),
+                        plot,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        });
+        self.color.scope_expanded = open;
     }
 
     /// Reads a `.cube` file and puts it on the clip being graded, replacing any table it had.
@@ -3482,7 +4881,283 @@ fn ruler_ticks(ticks: impl IntoIterator<Item = (f32, u64)>) -> Vec<(f32, u64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_waveform_preserves_rgb_channels_and_vector_targets_match_actual_bars() {
+        use super::*;
+        let frame = Frame {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 128, 255, 255],
+        };
+        let (image, _) = measure_scope_pixels(&frame, ScopeKind::RgbWaveform);
+        let image = image.unwrap();
+        assert_eq!(image.size, [2, 256]);
+        assert_eq!(image.pixels[0], Color32::RED);
+        assert_eq!(image.pixels[1], Color32::BLUE);
+        assert_eq!(image.pixels[(255 - 128) * 2 + 1], Color32::GREEN);
+        assert_eq!(reference_chroma([0.5; 3]), [0.5; 2]);
+        let target = [0.75, 0., 0.];
+        let xy = reference_chroma(target);
+        let measured = vectorscope(&[191, 0, 0, 255], 1, 1, 256);
+        let idx = measured.counts.iter().position(|v| *v == 1).unwrap();
+        assert!(((idx % 256) as f32 / 255.0 - xy[0]).abs() < 0.01);
+        assert!(((idx / 256) as f32 / 255.0 - xy[1]).abs() < 0.01);
+    }
+    #[test]
+    fn gallery_sort_search_and_primary_bars_have_actual_values() {
+        let still = |id, name: &str, frame| picasso_core::Still {
+            id,
+            name: name.into(),
+            frame,
+            grade: picasso_color::ColorGrade::default(),
+            nodes: vec![],
+            png: String::new(),
+        };
+        let stills = vec![
+            still(1, "Night", 90),
+            still(2, "day", 30),
+            still(3, "Night close", 15),
+        ];
+        assert_eq!(
+            super::gallery_entries(&stills, "NIGHT", super::GallerySort::Timeline)
+                .iter()
+                .map(|e| e.0)
+                .collect::<Vec<_>>(),
+            vec![3, 1]
+        );
+        assert_eq!(
+            super::gallery_entries(&stills, "", super::GallerySort::Newest)
+                .iter()
+                .map(|e| e.0)
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        assert_eq!(
+            super::gallery_entries(&stills, "", super::GallerySort::Name)[0].0,
+            2
+        );
+        for spec in super::WHEELS {
+            assert_eq!(
+                super::primary_bar_value(0.5, spec.neutral, spec.range),
+                spec.neutral
+            );
+            let value = super::primary_bar_value(0.75, spec.neutral, spec.range);
+            assert!(
+                (super::primary_bar_fraction(value, spec.neutral, spec.range) - 0.75).abs()
+                    < 0.0001
+            );
+        }
+    }
+
+    #[test]
+    fn primary_bars_click_changes_red_channel_and_can_undo() {
+        use super::{Cv, Screen, StudioApp};
+        use egui::{vec2, Context, Pos2, Rect};
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.load_demo();
+        app.go_to(2);
+        let id = app.current_clip().unwrap();
+        app.color.primary_bars = true;
+        let before = app.project().clip(id).unwrap().1.grade.clone();
+        let screen = Screen {
+            o: Pos2::ZERO,
+            h: 1080.0,
+            warp: Default::default(),
+        };
+        let mut target = Pos2::ZERO;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter().clone();
+                let c = Cv::new(&painter, &screen);
+                target = c.fresh().at(92.0 - 56.0 + 37.0, 810.0);
+                app.color_primaries(ui, &ctx, &c);
+            },
+        );
+        out.textures_delta.clear();
+        let event = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (i, events) in [
+            vec![egui::Event::PointerMoved(target), event(true)],
+            vec![event(false)],
+            vec![],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+                    time: Some((i + 1) as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = ui.painter().clone();
+                    app.color_primaries(ui, &ctx, &Cv::new(&painter, &screen));
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let now = &app.project().clip(id).unwrap().1.grade;
+        assert!(now.lift[0] > before.lift[0] + 0.1);
+        assert_eq!(&now.lift[1..], &before.lift[1..]);
+        assert!(app.session.undo());
+        assert_eq!(app.project().clip(id).unwrap().1.grade, before);
+    }
+
     use super::{ruler_ticks, wheel_fit};
+
+    #[test]
+    fn splitter_menu_creates_real_branch_group_atomically_and_draws_channels() {
+        use super::{node_groups, StudioApp};
+        use picasso_color::NodeMode;
+        let ctx = egui::Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.load_demo();
+        app.page = crate::app::Page::Color;
+        app.go_to(2);
+        let id = app.current_clip().unwrap();
+        assert!(app.can_add_splitter_combiner());
+        app.add_splitter_combiner();
+        let clip = app.project().clip(id).unwrap().1;
+        assert_eq!(clip.node_count(), 4);
+        let modes: Vec<_> = (0..clip.node_count())
+            .map(|n| clip.node(n).unwrap().mode)
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                NodeMode::Serial,
+                NodeMode::RedChannel,
+                NodeMode::GreenChannel,
+                NodeMode::BlueChannel
+            ]
+        );
+        assert_eq!(node_groups(&modes), [vec![0], vec![1, 2, 3]]);
+        let mut channels = [false; 3];
+        fn labels(shape: &egui::Shape, channels: &mut [bool; 3]) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    for (n, label) in ["02  R", "03  G", "04  B"].iter().enumerate() {
+                        if t.galley.job.text == *label {
+                            channels[n] = true;
+                        }
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        labels(s, channels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for i in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    time: Some(i as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ui| app.ui(ui),
+            );
+            for s in &out.shapes {
+                labels(&s.shape, &mut channels);
+            }
+            out.textures_delta.clear();
+        }
+        assert_eq!(channels, [true; 3]);
+        assert!(app.session.undo());
+        assert_eq!(app.project().clip(id).unwrap().1.node_count(), 1);
+        assert!(app.session.redo());
+        assert_eq!(app.project().clip(id).unwrap().1.node_count(), 4);
+    }
+
+    #[test]
+    fn still_wipe_preserves_texture_coordinates_and_axis() {
+        use super::{wipe_region, StillCompare};
+        let frame = egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, 120.0));
+        let (right, uv) = wipe_region(frame, 0.25, StillCompare::Vertical);
+        assert_eq!(right.min, egui::pos2(60.0, 20.0));
+        assert_eq!(uv.min, egui::pos2(0.25, 0.0));
+        assert_eq!(right.max, frame.max);
+        let (bottom, uv) = wipe_region(frame, 0.75, StillCompare::Horizontal);
+        assert_eq!(bottom.min, egui::pos2(10.0, 95.0));
+        assert_eq!(uv.min, egui::pos2(0.0, 0.75));
+        assert_eq!(bottom.max, frame.max);
+    }
+
+    #[test]
+    fn gallery_comparison_draws_selected_fraction_without_changing_project() {
+        use super::{StillCompare, StudioApp};
+        let ctx = egui::Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.load_demo();
+        app.page = crate::app::Page::Color;
+        app.go_to(2);
+        app.grab_still();
+        let before = app.project().to_json().unwrap_or_default();
+        app.select_still_compare(StillCompare::Horizontal);
+        app.color.wipe_fraction = 0.75;
+        assert!(app.color.playing_still);
+        fn has_wipe(shape: &egui::Shape, texture: egui::TextureId) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => {
+                    mesh.vertices.iter().any(|v| (v.uv.y - 0.75).abs() < 0.001)
+                        && mesh.vertices.iter().any(|v| (v.uv.y - 1.0).abs() < 0.001)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_wipe(shape, texture)),
+                _ => false,
+            }
+        }
+        let mut painted = false;
+        for i in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    time: Some(i as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ui| app.ui(ui),
+            );
+            out.textures_delta.clear();
+            if let Some(texture) = app
+                .color
+                .still
+                .and_then(|id| app.color.still_textures.get(&id))
+                .map(|t| t.id())
+            {
+                painted |= out.shapes.iter().any(|s| has_wipe(&s.shape, texture));
+            }
+        }
+        assert!(
+            painted,
+            "the actual viewer draws the selected still's bottom quarter"
+        );
+        app.select_still_compare(StillCompare::Split);
+        assert!(app.color.playing_still && app.color.still_compare == StillCompare::Split);
+        app.select_still_compare(StillCompare::Split);
+        assert!(!app.color.playing_still);
+        assert_eq!(before, app.project().to_json().unwrap_or_default());
+    }
 
     #[test]
     fn a_wheel_follows_the_smaller_stretch_of_its_panel() {

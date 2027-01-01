@@ -1,0 +1,19 @@
+Optimised Media|优化媒体
+Use optimised media|使用优化媒体
+Optimised|已优化
+Waiting|等待中
+Not optimised|未优化
+Read as it is|使用原文件
+Optimise All|全部优化
+Cancel|取消
+Delete Copies|删除副本
+Delete All|全部删除
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|媒体池中的视频文件会生成易于快速解码的小型副本，使时间线和查看器保持流畅。副本保存在数据文件夹中，可由所有项目共享；除非在交付页面另行设置，导出时使用原始文件。
+The viewer plays the copies when there are any|如有副本，查看器将播放副本
+The media pool has no video files.|媒体池中没有视频文件。
+Optimising... {}%|正在优化... {}%
+Makes a copy of every video in the media pool|为媒体池中的每个视频创建副本
+Stops making copies; the ones already made are kept|停止创建副本，已完成的副本会保留
+Deletes the copies of this project's video files|删除本项目的视频文件副本
+Deletes every optimised copy, for every project|删除所有项目的全部优化副本
+Kept in {}|保存于 {}

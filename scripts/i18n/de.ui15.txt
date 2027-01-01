@@ -1,0 +1,16 @@
+Native HDR|Natives HDR
+Native HDR clip grade|Clip-HDR-Korrektur
+Original HDR video|Original-HDR-Video
+Native 10-bit HDR export only. Source tags are checked at Deliver; the normal viewer and scopes remain SDR.|Nur nativer 10-Bit-HDR-Export. Tags werden in Deliver geprüft; Viewer und Scopes bleiben SDR.
+Grade changed outside this panel.|Korrektur extern geändert.
+Reload clip values|Werte neu laden
+The clip or track is locked.|Clip oder Spur gesperrt.
+Linear-light exposure|Lineare Belichtung
+RGB balance|RGB-Abgleich
+Reset to neutral|Neutral setzen
+Apply HDR grade|HDR anwenden
+Apply creates one Undo step. In Deliver choose native PQ or HLG, matching your source.|Anwenden erzeugt einen Undo-Schritt. In Deliver PQ oder HLG passend zur Quelle wählen.
+Tone-mapped SDR reference|SDR-Tonwertreferenz
+Actual high-depth source and staged grade, tone-mapped for this reference only. Not an HDR monitor.|Hochpräzise Quelle und Korrektur nur für diese Referenz tonwertgemappt. Kein HDR-Monitor.
+Render SDR reference|SDR-Referenz rendern
+Reference is outdated; render again.|Referenz veraltet; erneut rendern.

@@ -1,0 +1,10 @@
+Shortcut preset|Forstilling flýtilykla
+Custom shortcuts|Sérsniðnir flýtilyklar
+Picasso default|Picasso sjálfgefið
+Resolve-style essentials|Resolve-lík grunnatriði
+Beginner-safe|Öruggt fyrir byrjendur
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete skilur eftir bil; Shift+Delete lokar því.
+Apply preset and replace current shortcuts?|Nota forstillingu og skipta um núverandi flýtilykla?
+Apply preset|Nota forstillingu
+Current page|Núverandi síða
+Open workspace|Opna vinnusvæði

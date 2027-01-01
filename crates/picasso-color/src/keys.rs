@@ -64,7 +64,7 @@ fn range_mask(low: f32, high: f32, soft: f32, x: f32) -> f32 {
 
 /// Takes out a range of hues (width `width` degrees around `hue`), saturated enough and not too
 /// dark or light to be a grey.
-fn hsl_key(rgba: &mut [u8], w: usize, h: usize, hue: f32, a: f32) {
+fn hsl_key(rgba: &mut [u8], w: usize, h: usize, hue: f32, a: f32, params:[f32;9]) {
     let half = 0.5 * (a * 2.0 * 60.0).min(360.0);
     par_pixels(rgba, w, h, &|_, _, px| {
         if px[3] == 0 {
@@ -72,8 +72,8 @@ fn hsl_key(rgba: &mut [u8], w: usize, h: usize, hue: f32, a: f32) {
         }
         let [ph, s, l] = to_hsl(rgb_of(px));
         let dh = ((ph - hue + 540.0) % 360.0 - 180.0).abs();
-        let qh = 1.0 - smoothstep(half, half + 20.0, dh);
-        let m = 1.0 - qh * range_mask(0.2, 1.0, 0.1, s) * range_mask(0.0, 1.0, 0.1, l);
+        let qh = 1.0 - smoothstep(half, half + params[0].max(0.01), dh);
+        let m = 1.0 - qh * range_mask(params[1], 1.0, params[2].max(0.001), s) * range_mask(0.0, 1.0, 0.1, l);
         keep(px, m);
     });
 }
@@ -81,11 +81,11 @@ fn hsl_key(rgba: &mut [u8], w: usize, h: usize, hue: f32, a: f32) {
 // ---- 3D keyer ----
 
 /// Takes out colours near the given ones in a space of chroma and brightness.
-fn keyer_3d(rgba: &mut [u8], w: usize, h: usize, keys: &[[f32; 3]], a: f32) {
+fn keyer_3d(rgba: &mut [u8], w: usize, h: usize, keys: &[[f32; 3]], a: f32, params:[f32;9]) {
     let k = a * 2.0;
     let tolerance = 0.125 * k;
-    let softness = (0.075 * k).max(1e-3);
-    let weight = 0.3f32.sqrt();
+    let softness = (0.075 * k * params[0]).max(1e-3);
+    let weight = params[1].sqrt();
     let space = move |c: [f32; 3]| {
         let y = luma(c);
         [(c[2] - y) / 1.8556, (c[0] - y) / 1.5748, y * weight]
@@ -210,11 +210,13 @@ fn matte_edge(rgba: &mut [u8], w: usize, h: usize, a: f32, kind: Matte) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, params:Option<[f32;9]>) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
-    let plain = |screen: [f32; 3]| ChromaKey::plain(screen, a);
+    let plain = |screen: [f32; 3]| { let mut key=ChromaKey::plain(screen,a); if let Some(p)=params{key.softness=p[0];} key };
+    let hsl=params.unwrap_or([20.0,0.2,0.1,0.0,0.0,0.0,0.0,0.0,0.0]);
+    let key3d=params.unwrap_or([1.0,0.3,0.0,0.0,0.0,0.0,0.0,0.0,0.0]);
     match kind {
         EffectKind::RedScreen => {
             apply_chroma_key(rgba, &plain([220.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0]))
@@ -222,27 +224,27 @@ pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usiz
         EffectKind::MagentaScreen => apply_chroma_key(rgba, &plain([1.0, 0.0, 1.0])),
         EffectKind::CyanScreen => apply_chroma_key(rgba, &plain([0.0, 1.0, 1.0])),
         EffectKind::YellowScreen => apply_chroma_key(rgba, &plain([1.0, 1.0, 0.0])),
-        EffectKind::HslKeyRed => hsl_key(rgba, w, h, 0.0, a),
-        EffectKind::HslKeyYellow => hsl_key(rgba, w, h, 60.0, a),
-        EffectKind::HslKeyGreen => hsl_key(rgba, w, h, 120.0, a),
-        EffectKind::HslKeyCyan => hsl_key(rgba, w, h, 180.0, a),
-        EffectKind::HslKeyBlue => hsl_key(rgba, w, h, 240.0, a),
-        EffectKind::HslKeyMagenta => hsl_key(rgba, w, h, 300.0, a),
-        EffectKind::Keyer3dGreen => keyer_3d(rgba, w, h, &[crate::key::GREEN_SCREEN], a),
-        EffectKind::Keyer3dBlue => keyer_3d(rgba, w, h, &[crate::key::BLUE_SCREEN], a),
+        EffectKind::HslKeyRed => hsl_key(rgba, w, h, 0.0, a, hsl),
+        EffectKind::HslKeyYellow => hsl_key(rgba, w, h, 60.0, a, hsl),
+        EffectKind::HslKeyGreen => hsl_key(rgba, w, h, 120.0, a, hsl),
+        EffectKind::HslKeyCyan => hsl_key(rgba, w, h, 180.0, a, hsl),
+        EffectKind::HslKeyBlue => hsl_key(rgba, w, h, 240.0, a, hsl),
+        EffectKind::HslKeyMagenta => hsl_key(rgba, w, h, 300.0, a, hsl),
+        EffectKind::Keyer3dGreen => keyer_3d(rgba, w, h, &[crate::key::GREEN_SCREEN], a, key3d),
+        EffectKind::Keyer3dBlue => keyer_3d(rgba, w, h, &[crate::key::BLUE_SCREEN], a, key3d),
         EffectKind::Keyer3dGreenAndBlue => keyer_3d(
             rgba,
             w,
             h,
             &[crate::key::GREEN_SCREEN, crate::key::BLUE_SCREEN],
-            a,
+            a, key3d,
         ),
         EffectKind::Keyer3dRed => keyer_3d(
             rgba,
             w,
             h,
             &[[220.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0]],
-            a,
+            a, key3d,
         ),
         EffectKind::MatteShrink => matte_edge(rgba, w, h, a, Matte::Shrink),
         EffectKind::MatteGrow => matte_edge(rgba, w, h, a, Matte::Grow),

@@ -1,0 +1,19 @@
+Optimised Media|Mitjans optimitzats
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Còpies petites dels vídeos del conjunt de mitjans, de descodificació ràpida perquè la línia de temps i el visor siguin fluids. Es desen a la carpeta de dades i es comparteixen entre tots els projectes; l'exportació utilitza els originals tret que la pàgina Lliurament indiqui el contrari.
+Use optimised media|Usa mitjans optimitzats
+The viewer plays the copies when there are any|El visor reprodueix les còpies si n'hi ha
+The media pool has no video files.|El conjunt de mitjans no conté vídeos.
+Optimising... {}%|Optimitzant... {}%
+Waiting|En espera
+Optimised|Optimitzat
+Read as it is|Llegeix original
+Not optimised|No optimitzat
+Optimise All|Optimitza-ho tot
+Makes a copy of every video in the media pool|Crea una còpia de cada vídeo del conjunt de mitjans
+Cancel|Cancel·la
+Stops making copies; the ones already made are kept|Atura la creació de còpies; les existents es conserven
+Delete Copies|Suprimeix còpies
+Deletes the copies of this project's video files|Suprimeix les còpies dels vídeos d'aquest projecte
+Delete All|Suprimeix-ho tot
+Deletes every optimised copy, for every project|Suprimeix totes les còpies optimitzades de tots els projectes
+Kept in {}|Desat a {}
