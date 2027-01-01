@@ -52,7 +52,8 @@ jobs:
       - name: Build and test
         env:
           LIBCLANG_PATH: /usr/lib/llvm-19/lib
-        run: cargo test --workspace
+        # Every crate's tests run, so one report shows all that fail.
+        run: cargo test --workspace --no-fail-fast
       - name: Other programs read the AAF and XML this one writes
         # pyaaf2 (the AAF library OpenTimelineIO's adapter uses) follows every clip of the test
         # timeline's AAF to its file, and Python's XML parser checks the XML the way Final Cut
