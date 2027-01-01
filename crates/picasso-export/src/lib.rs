@@ -1744,12 +1744,14 @@ mod tests {
             let s = with(Preset::H264Web, "picasso_export_card.mp4", 6, o);
             match render(&p, &MediaCache::new(), &s, &mut |_, _| true) {
                 Ok(()) => {
-                    // This computer has the card: the file is H.264.
-                    let text = streams(&s.path).unwrap_or_default();
-                    assert!(
-                        stream(&text, "h264", "video").is_some(),
-                        "{hardware:?}: {text}"
-                    );
+                    // This computer has the card: the file is H.264 (read with ffprobe, where
+                    // that program is installed).
+                    if let Some(text) = streams(&s.path) {
+                        assert!(
+                            stream(&text, "h264", "video").is_some(),
+                            "{hardware:?}: {text}"
+                        );
+                    }
                     made.push(hardware);
                 }
                 Err(ExportError::NoEncoder(_) | ExportError::Hardware { .. }) => {

@@ -979,7 +979,7 @@ mod tests {
         for _ in 0..2 * w * h {
             raw.extend(512u16.to_le_bytes());
         }
-        let mut child = Command::new("ffmpeg")
+        let child = Command::new("ffmpeg")
             .args([
                 "-y",
                 "-v",
@@ -1013,8 +1013,13 @@ mod tests {
             ])
             .arg(&path)
             .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+            .spawn();
+        // As the other tests that make clips: nothing to check where the program is not installed.
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
         child
             .stdin
             .take()

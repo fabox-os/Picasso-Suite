@@ -964,6 +964,10 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn aaf_constant_sound_gain_roundtrips_real_pcm() {
+        // Makes its media with the ffmpeg program: nothing to check where it is not installed.
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("picasso-aaf-gain-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let wav = root.join("signal.wav");
@@ -1228,6 +1232,10 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn actual_aaf_export_import_keeps_motion_layers_and_embedded_audio_without_duplication() {
         use picasso_core::{ImportedClip, Outcome};
+        // Makes its media with the ffmpeg program: nothing to check where it is not installed.
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("picasso-aaf-motion-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir(&root).unwrap();
