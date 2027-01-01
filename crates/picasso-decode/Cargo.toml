@@ -8,9 +8,14 @@ rust-version.workspace = true
 
 [dependencies]
 picasso-color.workspace = true
+image.workspace = true # native 16-bit PNG derivative for optional camera RAW stills
 ffmpeg-next.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+quick-xml = "0.41" # MIT; already used by native timeline interchange
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # O_NOFOLLOW/O_NONBLOCK on explicit local RAW input
 
 [lints]
 workspace = true

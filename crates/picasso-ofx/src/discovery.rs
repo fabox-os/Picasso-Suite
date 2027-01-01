@@ -8,13 +8,15 @@ pub struct Discovery {
 
 /// OFX_PLUGIN_PATH augments the platform's standard installation directories.
 pub fn standard_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = std::env::var_os("OFX_PLUGIN_PATH")
+    let roots: Vec<PathBuf> = std::env::var_os("OFX_PLUGIN_PATH")
         .map(|value| {
             std::env::split_paths(&value)
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         })
         .unwrap_or_default();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let mut roots = roots;
     #[cfg(target_os = "linux")]
     roots.push(PathBuf::from("/usr/OFX/Plugins"));
     #[cfg(target_os = "macos")]
@@ -87,7 +89,15 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().ends_with(".ofx.bundle"))
         {
-            let directory = path.join("Contents").join(architecture);
+            let contents=path.join("Contents");
+            let directory = contents.join(architecture);
+            // read_dir follows symlinks, including symlinked ancestor components. Never
+            // offer an architecture directory redirected outside the discovered bundle.
+            if [&contents,&directory].iter().any(|component|std::fs::symlink_metadata(component).is_ok_and(|m|m.file_type().is_symlink())) {
+                result.warnings.push(format!("Skipped symlink in bundle layout: {}",path.display()));
+                continue;
+            }
+            let expected_bundle=path.canonicalize().ok();
             match std::fs::read_dir(&directory) {
                 Ok(files) => {
                     for entry in files {
@@ -112,7 +122,7 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                                     && entry.file_type().is_ok_and(|t| t.is_file())
                                 {
                                     if let Ok(file) = file.canonicalize() {
-                                        binaries.insert(file);
+                                        if expected_bundle.as_ref().is_some_and(|bundle|file.starts_with(bundle)) {binaries.insert(file);} else {result.warnings.push("Skipped binary outside its discovered bundle".into());}
                                     }
                                 }
                             }
@@ -198,6 +208,12 @@ mod tests {
             .any(|w| w.contains("Skipped symlink") && w.contains("cycle")));
         let linked_root = discover(&[root.path().join("cycle")]);
         assert_eq!(linked_root.warnings.len(), 1);
+        if let Some(arch)=architecture_directory(){
+            let external=root.path().join("External");std::fs::create_dir_all(external.join(arch))?;std::fs::write(external.join(arch).join("Outside.ofx"),[])?;
+            let first=root.path().join("First.ofx.bundle");std::fs::create_dir(&first)?;std::os::unix::fs::symlink(&external,first.join("Contents"))?;
+            let second=root.path().join("Second.ofx.bundle/Contents");std::fs::create_dir_all(&second)?;std::os::unix::fs::symlink(external.join(arch),second.join(arch))?;
+            let found=discover(&[first,second.parent().ok_or("bundle")?.to_path_buf()]);assert!(found.binaries.is_empty());assert_eq!(found.warnings.len(),2);
+        }
         Ok(())
     }
 }

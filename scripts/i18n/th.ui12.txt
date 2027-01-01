@@ -1,0 +1,10 @@
+Shortcut preset|ชุดแป้นลัด
+Custom shortcuts|แป้นลัดกำหนดเอง
+Picasso default|ค่าเริ่มต้น Picasso
+Resolve-style essentials|พื้นฐานสไตล์ Resolve
+Beginner-safe|ปลอดภัยสำหรับมือใหม่
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete เว้นช่องว่าง; Shift+Delete ปิดช่องว่าง
+Apply preset and replace current shortcuts?|ใช้ชุดและแทนที่แป้นลัดปัจจุบันไหม
+Apply preset|ใช้ชุด
+Current page|หน้าปัจจุบัน
+Open workspace|เปิดพื้นที่ทำงาน

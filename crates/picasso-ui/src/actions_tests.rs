@@ -559,6 +559,48 @@ fn compound_clips_from_the_menu() {
     assert!(app.project().clip(compound).is_none());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn compound_audio_inserts_survive_timeline_reverse_and_change_speed() {
+    use picasso_core::{AudioEffect, AudioEffectKind, MediaSource, TrackKind};
+    let path=write_wav(&format!("picasso-compound-retime-ui-{}.wav",std::process::id()),48000,2,|_|0.8);
+    let mut p=picasso_core::Project::start("Compound audio edits");
+    let track=p.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap().id;
+    let frames=p.fps.nominal()*2;
+    let Outcome::Media(src)=Command::AddMedia{name:"Tone".into(),source:MediaSource::Audio{path:path.to_string_lossy().into_owned()},length:Some(frames),default_duration:frames}.apply(&mut p).unwrap() else{panic!("media")};
+    let Outcome::Clip(inner)=Command::AddClip{track,media:src,start:0,duration:Some(frames),with_sound:false}.apply(&mut p).unwrap() else{panic!("clip")};
+    let Outcome::Clip(outer)=Command::CreateCompound{clips:vec![inner],name:"Mix".into()}.apply(&mut p).unwrap() else{panic!("compound")};
+    let MediaSource::Compound{timeline,..}=p.media(p.clip(outer).unwrap().1.media).unwrap().source else{panic!("compound source")};
+    let child=p.timelines.iter_mut().find(|t|t.id==timeline).unwrap();
+    let mut limiter=AudioEffect::new(AudioEffectKind::Limiter);
+    limiter.params[0]=6.0; limiter.params[1]=-6.0;
+    child.tracks.iter_mut().find(|t|t.kind==TrackKind::Audio).unwrap().fx.chain.push(limiter);
+    let mut app=app();
+    app.replace_session(p,None);
+    app.select_only(outer);
+    act(&mut app,Act::ReverseClip);
+    assert!(app.project().clip(outer).unwrap().1.reverse);
+    act(&mut app,Act::ChangeClipSpeed);
+    assert_eq!(app.extra.speed,Some((outer,100.0)));
+    app.run(Command::SetClipSpeed{clip:outer,speed:2.0}).expect("apply speed dialog command");
+    let audio_plan=picasso_audio::plan(app.project());
+    assert_eq!(audio_plan.clips.len(),1);
+    assert!(audio_plan.clips[0].reverse&&audio_plan.clips[0].route_override.is_some());
+    let pool=picasso_audio::AudioPool::new(||{});
+    let source=picasso_audio::Offline(&pool);
+    let mut mixer=picasso_audio::Mixer::new();
+    let mut out=vec![0.0;96000];
+    for(i,chunk)in out.chunks_mut(4800*2).enumerate(){assert!(mixer.mix(&audio_plan,&source,i as u64*4800,chunk));}
+    let peak=out.iter().map(|v|v.abs()).fold(0.0f32,f32::max);
+    assert!((peak-0.5012).abs()<0.015,"actual processed sound {peak}");
+    app.undo();
+    assert_eq!(app.project().clip(outer).unwrap().1.speed,1.0);
+    assert!(app.project().clip(outer).unwrap().1.reverse);
+    app.undo();
+    assert!(!app.project().clip(outer).unwrap().1.reverse);
+    let _=std::fs::remove_file(path);
+}
+
 #[test]
 fn new_switch_and_delete_timelines() {
     let mut app = app();
@@ -2825,9 +2867,10 @@ fn an_otio_timeline_comes_back_as_a_new_timeline() {
         .collect();
     assert_eq!(back, [(10, 40, 100, m)]);
     assert_eq!(app.project().media.len(), media_before + 3);
-    // One undo takes the whole import away (the media made for it stays in the pool).
+    // One undo removes the whole atomic import, including the newly registered media.
     app.undo();
     assert_eq!(app.project().timelines.len(), timelines);
+    assert_eq!(app.project().media.len(), media_before);
 
     // A file that is neither in the pool nor on this computer is added offline.
     let otio = r#"{"OTIO_SCHEMA": "Timeline.1", "name": "Elsewhere", "tracks": {
@@ -2841,10 +2884,11 @@ fn an_otio_timeline_comes_back_as_a_new_timeline() {
                                  "duration": { "value": 50, "rate": 24 } } } }] }] } }"#;
     app.open_bytes("far.otio", None, otio.as_bytes().to_vec());
     assert!(!app.status.error, "{}", app.status.text);
-    assert!(app.status.text.contains("not found"), "{}", app.status.text);
+    assert!(app.status.text.contains("unlinked"), "{}", app.status.text);
     let clip = &app.project().tracks[0].clips[0];
     let media = app.project().media(clip.media).unwrap();
-    assert_eq!(media.name, "far away");
+    assert_eq!(media.name, "far away.mov");
+    assert!(matches!(&media.source, MediaSource::Video{path} if path.is_empty()));
     assert_eq!(media.length, Some(50));
     assert_eq!((clip.source_in, clip.duration), (5, 20));
 }
@@ -2983,7 +3027,7 @@ fn an_export_says_an_effects_clips_grade_is_not_carried() {
     let plain = app.left_out_note("AAF", 1);
     assert_eq!(
         plain,
-        "AAF: 1 generated or compound clip(s) have no file and are left out"
+        "AAF: 1 unsupported generated/compound or over-limit clip(s) left out"
     );
     let Some(Outcome::Clip(_)) = app.run(Command::CreateEffectsClip {
         start: 0,
@@ -3260,9 +3304,17 @@ fn markers_land_on_the_beats_of_a_real_sound_file() {
     app.select_only(clip);
     assert!(app.act_enabled(Act::MarkBeats));
     let before = app.project().markers.len();
+    let wait = |app: &mut StudioApp| {
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(8);
+        while app.beat_analysis_running()&&std::time::Instant::now()<deadline {
+            app.poll_beat_analysis(&app.ctx.clone());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.beat_analysis_running(),"background analysis completed");
+    };
     act(&mut app, Act::MarkBeats);
+    wait(&mut app);
     let markers: Vec<_> = app.project().markers.iter().skip(before).cloned().collect();
-    let _ = std::fs::remove_file(&path);
     assert!(markers.len() >= 20, "{} markers", markers.len());
     let frames: Vec<u64> = markers.iter().map(|m| m.frame).collect();
     // A beat every half second, the first at a quarter of a second (a few frames of slack).
@@ -3275,6 +3327,26 @@ fn markers_land_on_the_beats_of_a_real_sound_file() {
     // One undo takes them all away.
     app.session.undo();
     assert_eq!(app.project().markers.len(), before);
+    // Real retimed and reverse playback gets the correct marker spacing and playback BPM.
+    app.run(Command::SetClipSpeed {clip,speed:2.0}).expect("retime");
+    act(&mut app,Act::MarkBeats);wait(&mut app);
+    let fast:Vec<_>=app.project().markers.iter().skip(before).map(|m|m.frame).collect();
+    assert!(fast.len()>=20);assert!(fast.windows(2).all(|p|((p[1]-p[0])as f64-fps as f64/4.0).abs()<=1.5));
+    let (bpm,_)=crate::beat_markers::beat_readout(app.project(),fast[4]);
+    let tempo=bpm.trim_end_matches(" BPM").parse::<f64>().unwrap();assert!((tempo-240.0).abs()<=10.0,"{bpm}");
+    assert!(app.session.undo());
+    app.run(Command::SetReverse {clip,reverse:true}).expect("reverse");
+    act(&mut app,Act::MarkBeats);wait(&mut app);
+    let reversed:Vec<_>=app.project().markers.iter().skip(before).map(|m|m.frame).collect();
+    assert!(reversed.len()>=20);assert!(reversed.windows(2).all(|p|((p[1]-p[0])as f64-fps as f64/4.0).abs()<=1.5));
+    assert!(app.session.undo());
+    // A changed clip invalidates an in-flight job rather than applying stale results.
+    act(&mut app,Act::MarkBeats);assert!(app.beat_analysis_running());
+    app.run(Command::SetFreeze {clip,frame:Some(fps)}).expect("freeze");
+    app.poll_beat_analysis(&app.ctx.clone());
+    assert!(!app.beat_analysis_running());assert_eq!(app.project().markers.len(),before);
+    assert!(!app.act_enabled(Act::MarkBeats),"frozen playback is silent");
+    let _=std::fs::remove_file(&path);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3309,8 +3381,15 @@ fn write_wav(name: &str, rate: u32, seconds: usize, level: impl Fn(f64) -> f32) 
 #[test]
 fn music_is_dipped_where_the_other_track_speaks_and_one_undo_takes_it_back() {
     let seconds = 12usize;
-    // Speech from 3 s to 6 s on one track; the music plays all the time on another.
-    let speech = write_wav("picasso_dip_speech.wav", 48_000, seconds, |t| if (3.0..6.0).contains(&t) { 0.5 } else { 0.0 });
+    // Actual locally synthesized dialogue starts at 3 s (a constant tone is intentionally
+    // rejected by the neural VAD). Music plays all the time on another track.
+    let fixture: Vec<f32> = include_bytes!("../../picasso-core/tests/fixtures/voice_dip_speech.pcm")
+        .chunks_exact(2)
+        .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0)
+        .collect();
+    let speech = write_wav("picasso_dip_speech.wav", 48_000, seconds, |t| {
+        if t < 3.0 { 0.0 } else { fixture.get(((t - 3.0) * 8000.0) as usize).copied().unwrap_or(0.0) }
+    });
     let music = write_wav("picasso_dip_music.wav", 48_000, seconds, |_| 0.4);
     let mut app = app();
     let fps = app.project().fps.nominal();
@@ -3345,9 +3424,10 @@ fn music_is_dipped_where_the_other_track_speaks_and_one_undo_takes_it_back() {
     act(&mut app, Act::DipMusic);
     let voice_dip = app.project().clip(song).unwrap().1.voice_dip.clone().expect("the music is dipped");
     assert_eq!(voice_dip.dips.len(), 1, "{voice_dip:?}");
-    // The dip covers 3 s to 6 s of the timeline, give or take a few frames; the speech is not dipped.
+    // Only the spoken interval (starting near 3 s, ending near 7 s) is dipped.
     let (a, b) = voice_dip.dips[0];
-    assert!((a as f64 - fps as f64 * 3.0).abs() <= 3.0 && (b as f64 - fps as f64 * 6.0).abs() <= 3.0, "{voice_dip:?}");
+    let (a_seconds, b_seconds) = (a as f64 / fps as f64, b as f64 / fps as f64);
+    assert!((2.9..3.5).contains(&a_seconds) && (6.6..7.4).contains(&b_seconds), "{voice_dip:?}");
     assert!(app.project().clip(voice).unwrap().1.voice_dip.is_none());
     assert!(app.act_enabled(Act::RemoveVoiceDip));
     // The mixer plans the clip with it.
@@ -3435,7 +3515,8 @@ fn creating_subtitles_from_audio_opens_a_window_that_asks_for_the_model_first() 
     assert!(app.act_enabled(Act::AutoSubtitles));
     act(&mut app, Act::AutoSubtitles);
     let st = app.extra.auto_subtitles.as_ref().expect("the window opens");
-    assert_eq!(st.clip, clip);
+    assert_eq!(st.clip, Some(clip));
+    assert!(!st.whole_timeline);
     assert!(st.job.is_none() && st.problem.is_none());
     // The first model that knows many languages is the smallest of them.
     assert!(picasso_asr::models::MODELS[st.model].multilingual);
@@ -3492,4 +3573,62 @@ fn a_spoken_clip_becomes_subtitles_on_a_new_track() {
     app.session.undo();
     assert_eq!(app.project().tracks.len(), tracks_before);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn saved_snapshot_does_not_mark_new_edits_or_other_projects_saved() {
+    let mut app=app();
+    let ctx=Context::default();
+    let epoch=app.epoch;
+    let revision=app.session.revision();
+    let snapshot=app.project().to_json().unwrap();
+    app.pending_saved=Some(snapshot.clone());
+    app.run(Command::AddTrack{kind:picasso_core::TrackKind::Audio});
+    let count=app.project().tracks.len();
+    app.inbox.push(&ctx,crate::platform::Incoming::ProjectSaveFinished{result:Ok(("saved.picasso".into(),None)),epoch,revision});
+    app.process_inbox();
+    assert!(app.session.is_dirty());
+    assert_eq!(app.project().tracks.len(),count);
+    assert_eq!(app.saved_text.as_deref(),Some(snapshot.as_str()));
+    app.replace_session(picasso_core::Project::new("New project"),None);
+    app.inbox.push(&ctx,crate::platform::Incoming::ProjectSaveFinished{result:Ok(("stale.picasso".into(),Some("/tmp/stale.picasso".into()))),epoch,revision});
+    app.process_inbox();
+    assert_eq!(app.project().name,"New project");
+    assert!(app.project_path.is_none());
+}
+
+#[test]
+fn video_effect_is_contextual_and_multicam_is_accessible_from_media_pool() {
+    let mut app=app();
+    let ctx=Context::default();
+    let Some(Outcome::Media(audio))=app.run(Command::AddMedia{name:"Sound".into(),source:MediaSource::Audio{path:"/tmp/test-context.wav".into()},length:Some(24),default_duration:24})else{panic!("media")};
+    let Some(Outcome::Track(track))=app.run(Command::AddTrack{kind:TrackKind::Audio})else{panic!("track")};
+    let Some(Outcome::Clip(clip))=app.run(Command::AddClip{track,media:audio,start:0,duration:Some(24),with_sound:false})else{panic!("clip")};
+    app.select_only(clip);
+    assert!(!app.act_enabled(Act::AddEffect(picasso_core::EffectKind::GaussianBlur)));
+    assert!(!app.act_enabled(Act::ApplyLook(0)));
+    app.do_act(&ctx,Act::AddEffect(picasso_core::EffectKind::GaussianBlur));
+    assert!(app.project().clip(clip).unwrap().1.effects.is_empty());
+    assert_ne!(app.current_clip(),Some(clip));
+    for path in ["/tmp/cam-a.mp4","/tmp/cam-b.mp4"] {app.run(Command::AddMedia{name:path.into(),source:MediaSource::Video{path:path.into()},length:Some(48),default_duration:48});}
+    app.clear_selection();
+    assert!(app.act_enabled(Act::NewMulticam));
+    app.do_act(&ctx,Act::NewMulticam);
+    assert!(app.multicam.creating.is_some());
+}
+
+#[test]
+fn find_menu_focuses_real_edit_index_and_filters_the_timeline() {
+    let mut app=app();let ctx=Context::default();
+    let track=app.project().tracks.iter().filter(|t|t.kind==TrackKind::Video).last().unwrap().id;
+    for (name,start) in [("Unique Find Alpha",10000u64),("Unique Find Bravo",10060)] {
+        let Some(Outcome::Media(media))=app.run(Command::AddMedia{name:name.into(),source:MediaSource::Solid{rgb:[90,30,10]},length:None,default_duration:24})else{panic!("media")};
+        app.run(Command::AddClip{track,media,start,duration:Some(24),with_sound:false});
+    }
+    app.extra.edit_index_query="Unique Find Alpha".into();
+    app.do_act(&ctx,Act::FindClips);assert!(app.extra.edit_index && app.extra.edit_index_focus);
+    fn texts(shape:&egui::Shape, buf:&mut Vec<String>){match shape{egui::Shape::Text(t)=>buf.push(t.galley.job.text.clone()),egui::Shape::Vec(v)=>{for s in v{texts(s,buf);}},_=>{}}}
+    let mut seen=Vec::new();
+    for _ in 0..4{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1280.0,720.0))),..Default::default()},|ui|app.extra_windows(&ui.ctx().clone()));out.textures_delta.clear();seen.clear();for s in out.shapes{texts(&s.shape,&mut seen);}}
+    assert!(seen.iter().any(|x|x=="1 clip(s)"));assert!(seen.iter().any(|x|x=="Unique Find Alpha"));assert!(!seen.iter().any(|x|x=="Unique Find Bravo"));
 }

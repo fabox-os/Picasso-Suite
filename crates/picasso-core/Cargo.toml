@@ -10,10 +10,15 @@ rust-version.workspace = true
 picasso-color.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10" # MIT OR Apache-2.0; revision fingerprint for reviewed edit handoffs
 # Final Cut Pro 7 / Premiere XML import (`xmeml::read_xmeml`); picasso-drp uses the same.
 quick-xml = "0.41"  # MIT
 thiserror.workspace = true
 tracing.workspace = true
+# Offline WebRTC recurrent speech-activity detection (BSD-3-Clause).
+sonora-agc2 = "0.2.0"
+sonora-simd = "0.2.0"
+sonora-fft = "0.2.0"
 
 [lints]
 workspace = true

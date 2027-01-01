@@ -1,0 +1,10 @@
+Shortcut preset|Preajust de dreceres
+Custom shortcuts|Dreceres pròpies
+Picasso default|Picasso per defecte
+Resolve-style essentials|Essencials estil Resolve
+Beginner-safe|Segur per a principiants
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete deixa un buit; Shift+Delete el tanca.
+Apply preset and replace current shortcuts?|Aplica el preajust i substitueix les dreceres actuals?
+Apply preset|Aplica preajust
+Current page|Pàgina actual
+Open workspace|Obre espai de treball

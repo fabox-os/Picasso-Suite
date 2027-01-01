@@ -563,6 +563,15 @@ pub(crate) fn translate_ui(language: Language, text: &str) -> Option<&'static st
 mod tests {
     use super::*;
 
+    #[test]
+    fn optimised_media_section_translates_in_every_supported_language() {
+        let keys = ["Use Optimised Media", "Optimised Media", "Use optimised media", "Waiting", "Optimised", "Read as it is", "Not optimised", "Optimise All", "Cancel", "Delete Copies", "Delete All", "The media pool has no video files.", "The viewer plays the copies when there are any", "Makes a copy of every video in the media pool", "Stops making copies; the ones already made are kept", "Deletes the copies of this project's video files", "Deletes every optimised copy, for every project", "Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise."];
+        for lang in Language::ALL.into_iter().filter(|l| *l != Language::English) {
+            for key in keys { assert!(translate_ui(lang,key).is_some(), "{lang:?} missing {key}"); }
+            for value in ["Optimising... 67%", "Kept in /test/media"] { assert!(translate_template(lang,value).is_some(), "{lang:?} missing {value}"); }
+        }
+    }
+
     /// The longest a menu name of the title row can be, by the slot each has there.
     const MENU_MAX: [usize; 13] = [5, 5, 5, 9, 5, 5, 5, 9, 7, 5, 8, 11, 8];
 

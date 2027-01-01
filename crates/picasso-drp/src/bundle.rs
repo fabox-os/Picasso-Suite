@@ -26,7 +26,7 @@ use std::io::{Cursor, Read};
 use std::path::{Component, Path};
 
 use picasso_color::{Effect, Lut};
-use picasso_core::{TitleText, TransitionKind, MAX_EFFECTS};
+use picasso_core::{MAX_EFFECTS, TitleText, TransitionKind};
 use serde::{Deserialize, Serialize};
 
 /// The extensions of the effect bundles this crate reads.
@@ -252,9 +252,7 @@ fn template_item(path: &str, data: &[u8]) -> Result<BundleItem, String> {
         });
     }
     if let Some(template) = descriptor.transition {
-        let frames = template
-            .frames
-            .map(|f| f.clamp(1, MAX_TRANSITION_FRAMES));
+        let frames = template.frames.map(|f| f.clamp(1, MAX_TRANSITION_FRAMES));
         return Ok(BundleItem::Transition {
             name,
             template: TransitionTemplate {
@@ -285,10 +283,13 @@ pub fn read(bytes: &[u8], file_name: &str) -> Result<Bundle, BundleError> {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if entry.is_dir() {
+        if !entry.is_file() || entry.is_symlink() {
             continue;
         }
-        let path = entry.name().to_string();
+        let Ok(path) = entry.name().map(|n| n.into_owned()) else {
+            bundle.skipped.push("Invalid ZIP entry name".into());
+            continue;
+        };
         let kind = kind_of(&path);
         if kind == Kind::Other {
             continue;
@@ -475,7 +476,10 @@ mod tests {
             ("/etc/evil.json", EFFECTS.as_bytes()),
             ("C:/Windows/evil.json", EFFECTS.as_bytes()),
             ("Effects/ev\til.json", EFFECTS.as_bytes()),
-            ("Effects/ok.json", br#"{"effects":[{"kind":"Diffusion","amount":10.0}]}"#),
+            (
+                "Effects/ok.json",
+                br#"{"effects":[{"kind":"Diffusion","amount":10.0}]}"#,
+            ),
         ])?;
         let bundle = read(&bytes, "b.picef").map_err(|e| e.to_string())?;
         let names: Vec<_> = bundle.items.iter().map(|i| i.name()).collect();
@@ -488,7 +492,10 @@ mod tests {
             read(b"plain text", "b.picef"),
             Err(BundleError::NotAnArchive(_))
         ));
-        assert!(matches!(read(&[], "b.picef"), Err(BundleError::NotAnArchive(_))));
+        assert!(matches!(
+            read(&[], "b.picef"),
+            Err(BundleError::NotAnArchive(_))
+        ));
         let icons = archive(&[("Icons/a.png", b"\x89PNG")])?;
         assert!(matches!(read(&icons, "b.picef"), Err(BundleError::Empty)));
 

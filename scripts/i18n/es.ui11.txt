@@ -1,0 +1,20 @@
+Create Subtitles from Audio|Crear subtítulos del audio
+Creates a new subtitle track from audio. Everything runs on this computer; your audio is not sent anywhere.|Crea una pista de subtítulos a partir del audio. Todo se ejecuta en este equipo; no se envía el audio.
+Audio source|Origen audio
+Timeline mix (up to 2 hours)|Mezcla de la línea (hasta 2 h)
+Only marked In/Out range|Solo intervalo In/Out
+Choose local model folder…|Elegir carpeta del modelo…
+Use bundled model catalog|Usar catálogo de modelos
+Local Parakeet TDT int8: automatic language and real token timing. No downloads.|Parakeet TDT int8 local: idioma automático y tiempos de tokens reales. Sin descargas.
+Local Faster-Whisper CTranslate2: CPU int8 and model attention-aligned word timestamps. No downloads.|Faster-Whisper CTranslate2 local: CPU int8 y tiempos de palabra alineados por el modelo. Sin descargas.
+Choose Python…|Elegir Python…
+Use default|Por defecto
+Check runtime|Probar runtime
+Runtime available|Runtime disponible
+Checking…|Revisando…
+Words in subtitle|Palabras/subtítulo
+Uses model-aligned word timings; cue boundaries follow the first and last word.|Usa tiempos alineados por el modelo; los límites siguen la primera y última palabra.
+Uses model-supplied token timing; cue boundaries follow the first and last word.|Usa tiempos de tokens del modelo; límites de la primera y última palabra.
+Create Subtitles|Crear subtítulos
+8-bit PNG|PNG 8 bits
+16-bit PNG (native stills)|PNG 16 bits (nativo)

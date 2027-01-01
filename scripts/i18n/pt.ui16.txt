@@ -1,0 +1,16 @@
+Creates editable subtitles from audio. Cloud recognition is lightweight; local models are optional. No audio is uploaded until you deliberately approve a cloud job.|Cria legendas editáveis a partir de áudio. A nuvem é leve; modelos locais são opcionais. Nada é enviado sem autorização explícita.
+Audio source|Origem áudio
+Speech recognition|Reconhecer voz
+Deepgram Nova-3 (cloud, multilingual)|Deepgram Nova-3 (nuvem, multilingue)
+Local models (optional, offline inference)|Modelos locais (opcionais, offline)
+Automatic multilingual speech recognition with provider word timestamps. No model download.|Reconhecimento multilingue com tempos por palavra do fornecedor. Sem descarregar modelos.
+Deepgram API key (this job only)|Chave Deepgram (só agora)
+Enter API key|Chave API
+Use DEEPGRAM_API_KEY from environment|Usar DEEPGRAM_API_KEY do ambiente
+The API key is not saved in preferences or the project, and is cleared from this dialog when a job starts.|A chave não é guardada nas preferências nem no projeto e é limpa deste painel ao iniciar o pedido.
+Sends the audible selected timeline mix, including effects.|Envia a mistura audível selecionada, incluindo efeitos.
+Sends only the selected clip's source interval, before timeline effects.|Envia só o intervalo de origem do clip, antes dos efeitos.
+Maximum five minutes per request. Audio is sent directly to api.deepgram.com. Provider terms and retention apply. Model-improvement opt-out is requested; provider charges may apply, even if stopped after sending.|Máximo de cinco minutos por pedido. O áudio segue para api.deepgram.com. Aplicam-se os termos e retenção do fornecedor. É pedida a exclusão de melhoria de modelos; pode haver custos mesmo após cancelar.
+I authorize sending this selected audio to Deepgram for this job.|Autorizo enviar este áudio selecionado à Deepgram neste pedido.
+Send audio & create subtitles|Enviar áudio e legendar
+Selected audio to send|Áudio a enviar

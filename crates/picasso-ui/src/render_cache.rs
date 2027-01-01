@@ -26,6 +26,8 @@ pub(crate) const SLOW: std::time::Duration = std::time::Duration::from_millis(20
 
 pub(crate) struct RenderCache {
     ram: FrameCache,
+    /// User-controlled memory cache for finished viewer pictures. Disk storage remains separate.
+    ram_enabled: bool,
     /// The content hash and what it was worked out for (epoch, revision, media generation).
     content: Option<((u64, u64, u64), u64)>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +39,7 @@ impl RenderCache {
     pub(crate) fn new() -> Self {
         Self {
             ram: FrameCache::new(RAM_BUDGET),
+            ram_enabled: true,
             content: None,
             #[cfg(all(not(target_arch = "wasm32"), not(test)))]
             disk: disk::default_dir().and_then(|dir| disk::Disk::open(dir, DISK_BUDGET).ok()),
@@ -50,6 +53,7 @@ impl RenderCache {
     pub(crate) fn with_disk(dir: std::path::PathBuf, budget: u64) -> Self {
         Self {
             ram: FrameCache::new(RAM_BUDGET),
+            ram_enabled: true,
             content: None,
             disk: disk::Disk::open(dir, budget).ok(),
         }
@@ -64,7 +68,9 @@ impl RenderCache {
             }
         }
         let json = project.to_json().unwrap_or_default();
-        let mut parts: Vec<Vec<u8>> = vec![json.into_bytes()];
+        // Rendering semantics changed (ordered temporal stages). A persistent cache from an
+        // older implementation must not resurrect its incorrect pixels. No files are deleted.
+        let mut parts: Vec<Vec<u8>> = vec![b"picasso-render-ordered-temporal-v2".to_vec(), json.into_bytes()];
         for item in &project.media {
             let path = match &item.source {
                 MediaSource::Image { path }
@@ -80,15 +86,34 @@ impl RenderCache {
         hash
     }
 
+    pub(crate) fn memory_enabled(&self) -> bool {
+        self.ram_enabled
+    }
+
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.ram.bytes()
+    }
+
+    /// Disable RAM reuse and immediately release the cache's references to composed pictures.
+    /// Existing disk renders and the one picture currently displayed remain available.
+    pub(crate) fn set_memory_enabled(&mut self, enabled: bool) {
+        self.ram_enabled = enabled;
+        if !enabled {
+            self.ram.clear();
+        }
+    }
+
     /// The picture for `key`, from memory or else from disk.
     pub(crate) fn get(&mut self, key: &FrameKey) -> Option<Arc<Frame>> {
-        if let Some(frame) = self.ram.get(key) {
+        if let Some(frame) = self.ram_enabled.then(|| self.ram.get(key)).flatten() {
             return Some(frame);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(frame) = self.disk.as_mut().and_then(|d| d.load(key)) {
             let frame = Arc::new(frame);
-            self.ram.insert(*key, frame.clone());
+            if self.ram_enabled {
+                self.ram.insert(*key, frame.clone());
+            }
             return Some(frame);
         }
         None
@@ -104,7 +129,9 @@ impl RenderCache {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = slow;
-        self.ram.insert(key, frame);
+        if self.ram_enabled {
+            self.ram.insert(key, frame);
+        }
     }
 
     /// Renders frame `key.frame` of `project`, or takes it from the cache, and keeps a final
@@ -550,6 +577,28 @@ mod tests {
     }
 
     #[test]
+    fn effects_memory_cache_toggle_releases_and_stops_reusing_ram() {
+        let mut cache = RenderCache::new();
+        let p = project();
+        let media = MediaCache::new();
+        let k = key(cache.content((0, 0, 0), &p), 3);
+        let first = cache.render(&p, &media, k).unwrap();
+        assert!(cache.memory_enabled());
+        assert_eq!(cache.memory_bytes(), first.rgba.len());
+        cache.set_memory_enabled(false);
+        assert_eq!(cache.memory_bytes(), 0);
+        let second = cache.render(&p, &media, k).unwrap();
+        let third = cache.render(&p, &media, k).unwrap();
+        assert!(!Arc::ptr_eq(&second, &third));
+        assert_eq!(second, first);
+        assert_eq!(cache.memory_bytes(), 0);
+        cache.set_memory_enabled(true);
+        let fourth = cache.render(&p, &media, k).unwrap();
+        assert!(Arc::ptr_eq(&fourth, &cache.render(&p, &media, k).unwrap()));
+        assert!(cache.memory_bytes() > 0);
+    }
+
+    #[test]
     fn slow_pictures_survive_a_restart_on_disk_and_delete_clears_them() {
         let dir = std::env::temp_dir().join("picasso_render_cache_test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -585,5 +634,17 @@ mod tests {
 
     fn disk_name(content: u64, frame: u64) -> String {
         format!("{content:016x}-{frame}-64x36-1.pfc")
+    }
+}
+
+impl crate::app::StudioApp {
+    pub(crate) fn toggle_effects_memory_cache(&mut self) {
+        let enabled = !self.render_cache.memory_enabled();
+        self.render_cache.set_memory_enabled(enabled);
+        self.info(if enabled {
+            "Effects memory cache is on"
+        } else {
+            "Effects memory cache is off; cached pictures released from RAM"
+        });
     }
 }

@@ -1,0 +1,10 @@
+Shortcut preset|Tastaturvorgabe
+Custom shortcuts|Eigene Tasten
+Picasso default|Picasso-Standard
+Resolve-style essentials|Resolve-Grundtasten
+Beginner-safe|Sicher für Einsteiger
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete lässt eine Lücke; Shift+Delete schließt sie.
+Apply preset and replace current shortcuts?|Vorgabe anwenden und aktuelle Tasten ersetzen?
+Apply preset|Vorgabe anwenden
+Current page|Aktuelle Seite
+Open workspace|Arbeitsbereich öffnen

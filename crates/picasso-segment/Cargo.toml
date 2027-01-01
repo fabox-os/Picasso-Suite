@@ -1,0 +1,22 @@
+[package]
+name = "picasso-segment"
+description = "Bounded local single-frame foreground segmentation using explicitly supplied verified ONNX weights"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image.workspace = true
+sha2 = "0.10.9"
+tempfile = "3.27"
+tract-onnx = "=0.22.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["resource"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libloading = "0.8"
+
+[lints]
+workspace = true

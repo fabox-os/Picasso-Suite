@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.95"
@@ -23,15 +23,16 @@ picasso-drp = { path = "crates/picasso-drp" }
 picasso-aaf = { path = "crates/picasso-aaf" }
 picasso-asr = { path = "crates/picasso-asr" }
 picasso-track = { path = "crates/picasso-track" }
+picasso-segment = { path = "crates/picasso-segment" }
 
 # external (pure Rust, GPLv3-compatible licences)
 ffmpeg-next = { version = "7.1", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling"] }  # WTFPL; links FFmpeg (GPL build)
 cpal = "0.18"  # Apache-2.0
-rusqlite = { version = "0.40", features = ["bundled", "serialize", "hooks"] }  # MIT
+rusqlite = { version = "0.43", features = ["bundled", "serialize", "hooks"] }  # MIT
 thiserror = "2"  # MIT OR Apache-2.0
 tracing = "0.1"  # MIT
 serde = { version = "1", features = ["derive"] }  # MIT OR Apache-2.0
-serde_json = "1"  # MIT OR Apache-2.0
+serde_json = "1.0.157"  # MIT OR Apache-2.0
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }  # MIT OR Apache-2.0
 
 # winit 0.30.13 with one change, in its X11 drag and drop (see third_party/winit/PICASSO.md): files
@@ -39,6 +40,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # without a word. Remove this when eframe uses a winit that takes Wayland drops itself.
 [patch.crates-io]
 winit = { path = "third_party/winit" }
+# Candle 0.9.2 ZIP security maintenance; see third_party/candle-core/PICASSO-PATCH.md.
+candle-core = { path = "third_party/candle-core" }
 
 [workspace.lints.rust]
 # Denied everywhere; picasso-decode's `hw` module (FFmpeg's hardware devices, which ffmpeg-next

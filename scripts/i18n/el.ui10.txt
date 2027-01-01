@@ -1,0 +1,19 @@
+Optimised Media|Βελτιστοποιημένα μέσα
+Use optimised media|Χρήση βελτιστοποιημένων μέσων
+Optimised|Βελτιστοποιημένο
+Waiting|Σε αναμονή
+Not optimised|Μη βελτιστοποιημένο
+Read as it is|Χρήση πρωτοτύπου
+Optimise All|Βελτιστοποίηση όλων
+Cancel|Ακύρωση
+Delete Copies|Διαγραφή αντιγράφων
+Delete All|Διαγραφή όλων
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Μικρά αντίγραφα των βίντεο της συλλογής πολυμέσων, που αποκωδικοποιούνται γρήγορα ώστε το χρονολόγιο και η προβολή να παραμένουν ομαλά. Αποθηκεύονται στον φάκελο δεδομένων και χρησιμοποιούνται από όλα τα έργα· οι εξαγωγές χρησιμοποιούν τα πρωτότυπα, εκτός αν οριστεί διαφορετικά στη σελίδα παράδοσης.
+The viewer plays the copies when there are any|Η προβολή αναπαράγει τα αντίγραφα όταν υπάρχουν
+The media pool has no video files.|Η συλλογή πολυμέσων δεν έχει αρχεία βίντεο.
+Optimising... {}%|Βελτιστοποίηση... {}%
+Makes a copy of every video in the media pool|Δημιουργεί ένα αντίγραφο κάθε βίντεο της συλλογής
+Stops making copies; the ones already made are kept|Σταματά τη δημιουργία αντιγράφων· τα ολοκληρωμένα διατηρούνται
+Deletes the copies of this project's video files|Διαγράφει τα αντίγραφα των βίντεο αυτού του έργου
+Deletes every optimised copy, for every project|Διαγράφει όλα τα βελτιστοποιημένα αντίγραφα όλων των έργων
+Kept in {}|Αποθηκεύονται στο {}

@@ -1,0 +1,19 @@
+Optimised Media|Media teroptimasi
+Use optimised media|Gunakan media teroptimasi
+Optimised|Teroptimasi
+Waiting|Menunggu
+Not optimised|Belum dioptimasi
+Read as it is|Baca aslinya
+Optimise All|Optimasi semua
+Cancel|Batal
+Delete Copies|Hapus salinan
+Delete All|Hapus semua
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Salinan kecil file video di kumpulan media yang cepat didekode agar lini masa dan penampil tetap lancar. Salinan disimpan dalam folder data dan digunakan bersama oleh semua proyek; ekspor memakai file asli kecuali ditentukan lain pada halaman Deliver.
+The viewer plays the copies when there are any|Penampil memutar salinan jika tersedia
+The media pool has no video files.|Kumpulan media tidak memiliki file video.
+Optimising... {}%|Mengoptimasi... {}%
+Makes a copy of every video in the media pool|Membuat salinan setiap video di kumpulan media
+Stops making copies; the ones already made are kept|Menghentikan pembuatan salinan; salinan yang sudah dibuat tetap ada
+Deletes the copies of this project's video files|Menghapus salinan file video proyek ini
+Deletes every optimised copy, for every project|Menghapus seluruh salinan teroptimasi dari semua proyek
+Kept in {}|Disimpan di {}

@@ -314,7 +314,7 @@ fn look(kind: K, width: usize, height: usize) -> Option<Look> {
         // The dissolves are mixed by the compositor itself; the wipes are drawn in `wipes`.
         K::CrossDissolve | K::DipToBlack => return None,
         K::BrightnessFlash => Look {
-            strength: 1.0,
+            strength: 1.0, color:[1.0,1.0,1.0,1.0],
             ..l(Shape::Flash)
         },
         K::ZoomIn => Look {
@@ -343,6 +343,7 @@ fn look(kind: K, width: usize, height: usize) -> Option<Look> {
             ..l(Shape::NoiseDissolve)
         },
         K::Glitch => Look {
+            count:24,
             strength: 0.5,
             ..l(Shape::Glitch)
         },
@@ -369,12 +370,12 @@ fn look(kind: K, width: usize, height: usize) -> Option<Look> {
             ..l(Shape::DropWarp)
         },
         K::TunnelOfLight => Look {
-            glow: 1.0,
+            glow: 1.0,color:[1.0,0.95,0.8,1.0],
             size: 0.2,
             ..l(Shape::Tunnel)
         },
         K::BurnAway => Look {
-            angle: 0.0,
+            angle: 0.0,color:[1.0,0.45,0.1,1.0],
             strength: 0.5,
             glow: 1.0,
             burn: 0.4,
@@ -550,9 +551,9 @@ fn shade(f: &Frame, l: &Look, uv: V2) -> C4 {
             let m = f.mix_ab(uv, smoothstep(0.3, 0.7, t));
             let flash = bell * bell * l.strength;
             [
-                m[0] + flash * m[3],
-                m[1] + flash * m[3],
-                m[2] + flash * m[3],
+                m[0] + flash * m[3]*l.color[0],
+                m[1] + flash * m[3]*l.color[1],
+                m[2] + flash * m[3]*l.color[2],
                 m[3],
             ]
         }
@@ -593,7 +594,7 @@ fn shade(f: &Frame, l: &Look, uv: V2) -> C4 {
         }
         Shape::Glitch => {
             let g = bell * l.strength;
-            let row = (uv.y * 24.0).floor();
+            let row = (uv.y * l.count as f32).floor();
             let frame = (t * 14.0).floor();
             let shift =
                 (hash2(v2(row, frame)) - 0.5) * 0.4 * g * step(0.55, hash2(v2(row + 7.0, frame)));
@@ -679,7 +680,7 @@ fn shade(f: &Frame, l: &Look, uv: V2) -> C4 {
                 f.a.inside(centre() + (uv - centre()) / (1.0 - t).max(0.001));
             let b = f.b.inside(centre() + (uv - centre()) / t.max(0.001));
             let glow = (-(r / l.size).powi(2)).exp() * bell * l.glow;
-            cadd(over(b, a), [1.0 * glow, 0.95 * glow, 0.8 * glow, glow])
+            cadd(over(b, a), [l.color[0]*glow,l.color[1]*glow,l.color[2]*glow,glow])
         }
         Shape::BurnAway => {
             let dir = v2(l.angle.cos(), l.angle.sin());
@@ -701,7 +702,7 @@ fn shade(f: &Frame, l: &Look, uv: V2) -> C4 {
             let m = cmix(f.b(uv), burnt, char_mask);
             let glow = (-((s - edge) / 0.03).powi(2)).exp() * l.glow;
             let k = glow * m[3].max(0.5);
-            [m[0] + 1.0 * k, m[1] + 0.45 * k, m[2] + 0.1 * k, m[3]]
+            [m[0]+l.color[0]*k,m[1]+l.color[1]*k,m[2]+l.color[2]*k,m[3]]
         }
         Shape::Slide => {
             let e = t;
@@ -778,7 +779,7 @@ fn shade(f: &Frame, l: &Look, uv: V2) -> C4 {
         }
         Shape::ForegroundWipe => {
             let half_width = 0.14;
-            let zoomed = 1.35;
+            let zoomed = 1.0+0.35*l.zoom;
             let ss = 0.02 + 0.2 * l.soft;
             let reach = half_width + l.border + ss + 0.01;
             let x = if l.flag { 1.0 - uv.x } else { uv.x };
@@ -905,15 +906,46 @@ pub fn is_drawn_here(kind: K) -> bool {
 /// the way through the transition `kind` from `first` (the outgoing one). Does nothing for kinds
 /// that are not drawn here, or when the pictures do not fit the size.
 pub fn mix_into(kind: K, first: &[u8], second: &mut [u8], width: usize, height: usize, t: f32) {
-    if crate::wipes::mix_into(kind, first, second, width, height, t)
-        || crate::smooth_cut::mix_into(kind, first, second, width, height, t)
-        || crate::looks::mix_into(kind, first, second, width, height, t)
+    mix_configured(kind, first, second, width, height, t, Default::default());
+}
+pub(crate) fn mix_configured(kind: K, first: &[u8], second: &mut [u8], width: usize, height: usize, t: f32,
+    settings: picasso_core::TransitionSettings) {
+    let wipe = if settings.is_default() {
+        crate::wipes::mix_into(kind, first, second, width, height, t)
+    } else {
+        crate::wipes::mix_configured(kind, first, second, width, height, t, settings)
+    };
+    let looks = if wipe {false} else if settings.is_default(){crate::looks::mix_into(kind,first,second,width,height,t)}else{crate::looks::mix_configured(kind,first,second,width,height,t,settings)};
+    if wipe || looks || crate::smooth_cut::mix_into(kind, first, second, width, height, t)
     {
         return;
     }
-    let Some(l) = look(kind, width.max(1), height.max(1)) else {
-        return;
-    };
+    let Some(mut l) = look(kind, width.max(1), height.max(1)) else { return; };
+    let settings=settings.sanitized();
+    if let Some(dir)=settings.direction.filter(|_|kind.supports_direction()){
+        let (x,y)=dir.vector();
+        l.dir=v2(x,y);
+        if matches!(l.shape,Shape::BurnAway){l.angle=y.atan2(x);}
+    }
+    if let Some(zoom)=settings.zoom.filter(|_|kind.supports_zoom()){
+        let k=f32::from(zoom)/100.0;
+        l.zoom=if l.shape==Shape::FilmStrip {(1.0+(l.zoom-1.0)*k).max(0.1)} else if l.shape==Shape::ForegroundWipe{k}else{l.zoom*k};
+    }
+    if let Some(n)=settings.elements.filter(|_|kind.default_elements().is_some()){
+        l.count=i32::from(n);
+        if l.shape==Shape::NoiseDissolve{l.size=1.0/f32::from(n);}
+    }
+    if let Some(angle)=settings.angle.filter(|_|kind.supports_angle()){
+        let angle=f32::from(angle).to_radians();
+        if l.shape==Shape::Rotate{l.zoom=angle;}else{l.angle=angle;}
+    }
+    if let Some(color)=settings.effect_color.filter(|_|kind.default_effect_color().is_some()){
+        l.color=[f32::from(color[0])/255.0,f32::from(color[1])/255.0,f32::from(color[2])/255.0,1.0];
+    }
+    if l.shape==Shape::ForegroundWipe {
+        if settings.border>0 {l.border=f32::from(settings.border)/100.0;}
+        if settings.feather>0 {l.soft=f32::from(settings.feather)/25.0;}
+    }
     let Some(len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
         return;
     };
@@ -944,7 +976,34 @@ pub fn mix_into(kind: K, first: &[u8], second: &mut [u8], width: usize, height: 
                 (x as f32 + 0.5) / width as f32,
                 (y as f32 + 0.5) / height as f32,
             );
-            let c = shade(frame, l, uv);
+            let mut c = shade(frame, l, uv);
+            if settings.border > 0 && frame.t > 0.0 && frame.t < 1.0 {
+                let t = frame.t;
+                let horizontal = l.dir.y.abs() > 0.5;
+                let axis = if horizontal { uv.y } else { uv.x };
+                let distance = match l.shape {
+                    Shape::SlideOut => {
+                        let edge = if l.dir.x + l.dir.y < 0.0 { 1.0-t } else { t };
+                        (axis-edge).abs()
+                    }
+                    Shape::BarnDoor => {
+                        let radius = 0.5 * if l.flag { 1.0-t } else { t };
+                        ((axis-0.5).abs()-radius).abs()
+                    }
+                    Shape::Split => {
+                        let first_half = axis < 0.5;
+                        let other = if horizontal {uv.x} else {uv.y};
+                        let sign = (if first_half {-1.0} else {1.0}) * if l.flag {-1.0} else {1.0};
+                        (other - if sign < 0.0 {1.0-t} else {t}).abs()
+                    }
+                    _ => 2.0,
+                };
+                let border = f32::from(settings.border)/200.0 * (t*(1.0-t)*4.0).sqrt();
+                let feather = (f32::from(settings.feather)/100.0).max(0.001);
+                let cover = 1.0-smoothstep(border, border+feather, distance);
+                let edge = [f32::from(settings.border_color[0])/255.0,f32::from(settings.border_color[1])/255.0,f32::from(settings.border_color[2])/255.0,1.0];
+                c = cmix(c, edge, cover);
+            }
             let a = c[3].clamp(0.0, 1.0);
             let k = if a > 1e-6 { 1.0 / a } else { 0.0 };
             for ch in 0..3 {

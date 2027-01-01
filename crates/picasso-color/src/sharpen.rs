@@ -26,12 +26,12 @@ fn rgb_at(d: &[u8], i: usize) -> [f32; 3] {
 
 /// Sharpens only the real edges: the difference from a blur is added back where a neighbour
 /// differs enough in brightness, and the change at any pixel is capped (no halos).
-fn sharpen_edges(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn sharpen_edges(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
     let strength = 1.0 * k;
-    let radius = 1.5 * unit(h);
-    let threshold = 0.1f32;
-    let halo = 0.25f32;
+    let radius = p[0] * unit(h);
+    let threshold = p[1];
+    let halo = p[2];
     let spacing = radius.max(1.0).round() as i64;
     let mut blurred = rgba.to_vec();
     gaussian(&mut blurred, w, h, (2.0 * radius).round().max(1.0) as usize);
@@ -63,17 +63,17 @@ fn sharpen_edges(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 }
 
 /// Softens fine texture (small differences from a blur) and sharpens the larger edges.
-fn soften_and_sharpen(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn soften_and_sharpen(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
-    let soften = (0.5 * k).min(1.0);
-    let sharpen = 0.6 * k;
-    let threshold = 0.06f32;
+    let soften = (p[2] * k).min(1.);
+    let sharpen = p[3] * k;
+    let threshold = p[1];
     let mut blurred = rgba.to_vec();
     gaussian(
         &mut blurred,
         w,
         h,
-        (4.0 * unit(h)).round().max(1.0) as usize,
+        (p[0] * unit(h)).round().max(1.) as usize,
     );
     let original = rgba.to_vec();
     par_pixels(rgba, w, h, &|x, y, px| {
@@ -94,13 +94,13 @@ fn soften_and_sharpen(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
     match kind {
-        EffectKind::SharpenEdges => sharpen_edges(rgba, w, h, a),
-        EffectKind::SoftenAndSharpen => soften_and_sharpen(rgba, w, h, a),
+        EffectKind::SharpenEdges => sharpen_edges(rgba, w, h, a, p),
+        EffectKind::SoftenAndSharpen => soften_and_sharpen(rgba, w, h, a, p),
         _ => {}
     }
 }

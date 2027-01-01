@@ -1,0 +1,10 @@
+Shortcut preset|Pikanäppäinasetus
+Custom shortcuts|Omat pikanäppäimet
+Picasso default|Picasso-oletus
+Resolve-style essentials|Resolve-tyylin perusnäppäimet
+Beginner-safe|Turvallinen aloittelijoille
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete jättää aukon; Shift+Delete sulkee sen.
+Apply preset and replace current shortcuts?|Käytä esiasetusta ja korvaa nykyiset pikanäppäimet?
+Apply preset|Käytä esiasetusta
+Current page|Nykyinen sivu
+Open workspace|Avaa työtila

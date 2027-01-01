@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI এডিটিং / MCP
+Connect an MCP-compatible AI client|MCP সহ একটি AI ক্লায়েন্ট যুক্ত করুন
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|ক্লাউড এডিটিং আপনার MCP ক্লায়েন্টের API কী ও মডেল ব্যবহার করে. Picasso ব্রিজের কোনো লগইন বা নেটওয়ার্ক পোর্ট লাগে না.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|ক্লাউড সাবটাইটেল, অডিও থেকে সাবটাইটেল তৈরি-তে আলাদা ঐচ্ছিক পরিষেবা ব্যবহার করে. লোকাল মডেল ঐচ্ছিক এবং সঙ্গে দেওয়া হয় না.
+1. Dedicated project workspace|1. প্রকল্পের কাজের ফোল্ডার
+Choose workspace…|ফোল্ডার বাছুন…
+Not selected|বাছা হয়নি
+Copy your saved project and media into this folder to scope the client's access.|ক্লায়েন্টের প্রবেশ সীমিত রাখতে সেভ করা প্রকল্প ও মিডিয়া এই ফোল্ডারে কপি করুন.
+2. Picasso bridge executable|2. Picasso ব্রিজ প্রোগ্রাম
+Choose executable…|প্রোগ্রাম বাছুন…
+Select an installed bridge|ইনস্টল করা ব্রিজ বাছুন
+3. Client connection|3. ক্লায়েন্ট সংযোগ
+Copy MCP configuration|MCP সেটিং কপি করুন
+Show configuration|সেটিং দেখান
+4. Open an AI-edited snapshot|4. AI সম্পাদিত কপি খুলুন
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|ক্লায়েন্ট আলাদা প্রকল্প সম্পাদনা করে. সেভ করা কপি আপনি নিজে খুলুন; আপনার প্রকল্প কখনো নিজে বদলায় না.
+Save the current project first.|আগে প্রকল্প সেভ করুন.
+Open saved snapshot…|সেভ করা কপি খুলুন…
+5. Review and apply to this project|5. যাচাই করে এই প্রকল্পে প্রয়োগ করুন
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|একটি বেস কপি এক্সপোর্ট করুন. ক্লায়েন্টের কাছে পরিবর্তনের অনুরোধ (.picasso-edit.json) নিন, যাচাই করে এক ধাপ Undo হিসেবে প্রয়োগ করুন.
+Export review base…|বেস এক্সপোর্ট…
+Review edit request…|অনুরোধ যাচাই…
+Color Keyframes|কালার কীফ্রেম
+Parameter|প্যারামিটার
+Value|মান
+Exposure (stops)|এক্সপোজার (স্টপ)
+Linear|সরল
+Smooth|মসৃণ
+◆ Update key|◆ কী হালনাগাদ
+◇ Add key|◇ কী যোগ করুন
+← Previous|← আগের
+Next →|পরের →
+Frame {} / {}|ফ্রেম {} / {}
+{} key(s) · click graph to scrub|{}টি কী · ঘোরাতে গ্রাফে ক্লিক করুন
+Audio output buses|অডিও আউটপুট বাস
+Stereo submixes → Main|স্টেরিও সাবমিক্স → প্রধান
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|প্রতি ট্র্যাকের একটি আউটপুট. বাসের লেভেল, ব্যালান্স, মিউট ও ইনসার্ট প্লেব্যাক ও এক্সপোর্টে কাজ করে. আসল আউটপুট বাছা স্টেরিও যন্ত্রই থাকে.
+Buses|বাস
++ Add bus|+ বাস যোগ করুন
+Name|নাম
+Output|আউটপুট
+Main|প্রধান
+Balance|ব্যালান্স
+Mute bus|বাস মিউট
+Bus equalizer|বাস ইকুয়ালাইজার
+Bus dynamics|বাস ডাইনামিক্স
+Bus inserts ({})|বাস ইনসার্ট ({})
+Add sound effect|ইফেক্ট যোগ করুন
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|ইনসার্ট লেভেল ও ব্যালান্সের আগে পুরো বাসে কাজ করে. শুনতে ও সেভ করতে প্রয়োগ করুন. 1× কম্পাউন্ড ক্লিপ নিজের ইনসার্ট রাখে. দ্রুত বা উল্টো ক্লিপ আগে বাউন্স করুন.
+Apply|প্রয়োগ
+Remove bus|বাস সরান
+Track outputs|ট্র্যাক আউটপুট
+{} track(s) → {}|{}টি ট্র্যাক → {}
+Ring out after last clip (extend timeline)|শেষ ক্লিপের পরে রেশ থাকুক
+Up|উপরে
+Down|নিচে
+Drive|ড্রাইভ
+Ceiling|সীমা
+Search for a menu command|মেনু কমান্ড খুঁজুন
+Matching menu commands|মিলে যাওয়া কমান্ড
+No commands match your search|কোনো কমান্ড মেলেনি
+Source Tape|সোর্স টেপ
+Pool order · picture and audio|মিডিয়ার ক্রম · ছবি ও শব্দ
+Play tape|চালান
+Previous clip|আগের ক্লিপ
+Next clip|পরের ক্লিপ
+In|শুরু
+Out|শেষ
+Clear|মুছুন
+Full source|পুরো ক্লিপ
+Shot Match - Reference Still|শট ম্যাচ - রেফারেন্স স্টিল
+Match a shot to a gallery reference|গ্যালারি স্টিলের সঙ্গে শট মেলান
+Robust dark/light and median channel matching, applied in a new editable node.|প্রতিটি চ্যানেলের গাঢ়, উজ্জ্বল ও মধ্যমান নতুন নোডে মেলায়.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|একই রকম আলো ও ফ্রেমের স্টিল বাছুন; এটি কালার চার্ট ক্যালিব্রেশন নয়.
+Reference still|রেফারেন্স স্টিল
+Grab current frame as reference|বর্তমান ফ্রেম নিন
+Match strength|তীব্রতা
+Add match node|নোড যোগ করুন
+Color Warper - Hue / Saturation|কালার ওয়ার্পার - হিউ / স্যাচুরেশন
+HUE / SATURATION MESH|হিউ / স্যাচুরেশন জাল
+Move a point to change nearby colours; the centre stays neutral.|কাছের রং বদলাতে বিন্দু সরান; মাঝখান নিরপেক্ষ থাকে.
+Preserve luminance|উজ্জ্বলতা রাখুন
+Hue (degrees)|হিউ (ডিগ্রি)
+Saturation|স্যাচুরেশন
+Reset selected|বিন্দু রিসেট
+Double-click any point to restore its original colour.|আসল রং ফেরাতে বিন্দুতে ডাবল ক্লিক করুন.
+BRANCHED COMPOSITION|শাখাযুক্ত কম্পোজিশন
+SERIAL COMPOSITION|ধারাবাহিক কম্পোজিশন
++ Add tool…|+ টুল যোগ…
+Edit merge…|মার্জ বদলান…
++ Split / Merge|+ ভাগ / জোড়া
+{} effect(s) · select a node to edit|{}টি ইফেক্ট · সম্পাদনার নোড বাছুন
+Clip Blur Effects|ক্লিপের ব্লার
+Clip-level native effects. Order and composition routing are available in Spectra.|ক্লিপের নিজস্ব ইফেক্ট. ক্রম ও রাউটিং Spectra-তে বদলান.
+Add effect|যোগ করুন
+Open Spectra|Spectra খুলুন
+Enable effect|ইফেক্ট চালু
+Remove this effect|ইফেক্ট সরান
+Optional local speech recognition|লোকাল কণ্ঠ শনাক্তকরণ (ঐচ্ছিক)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{} সে.-তে কী · প্লেহেডে ◇ যোগ / ◆ মুছুন; মাঝে বদল সরল.
+Selected: {}° / {}%|বাছা: {}° / {}%
+Primaries|প্রাইমারি

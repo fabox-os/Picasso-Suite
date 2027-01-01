@@ -92,7 +92,7 @@ fn video_spec(preset: Preset, o: &Options) -> Result<Option<VideoSpec>, ExportEr
     let encoder = preset
         .encoder_name(hardware)
         .ok_or(ExportError::NoEncoder(wanted(preset, hardware)))?;
-    let ten = o.ten_bit && preset.has_ten_bit();
+    let ten = (o.ten_bit || o.hdr_output != crate::HdrOutput::Off) && preset.has_ten_bit();
     // The cards make 10-bit H.265 and AV1, but (but for the newest NVIDIA ones) not H.264.
     if ten && preset == Preset::H264Web && hardware != Hardware::Native {
         return Err(ExportError::NoTenBit(encoder));
@@ -463,7 +463,10 @@ pub(crate) fn encode(
     let (width, height) = o.picture_size(project);
     let fps = o.frame_rate(project);
     // ProRes and DNxHR are always at video levels; the others follow the page.
-    let full_range =
+    let hdr_signal = o.hdr_output.signal();
+    let mut hdr_master = crate::hdr_master::HdrMaster::new(settings);
+    let color_space = if hdr_signal.is_some(){color::Space::BT2020NCL}else{color::Space::BT709};
+    let full_range = hdr_signal.is_none() &&
         o.levels == Levels::Full && !matches!(preset, Preset::ProRes422 | Preset::DnxHr);
     let time_base = Rational(fps.den as i32, fps.num as i32);
 
@@ -489,7 +492,7 @@ pub(crate) fn encode(
         };
         let fed = if spec.vaapi { Pixel::VAAPI } else { spec.pixel };
         if !takes(fed) {
-            return Err(if o.ten_bit {
+            return Err(if o.ten_bit || hdr_signal.is_some() {
                 ExportError::NoTenBit(spec.encoder)
             } else {
                 ExportError::NoEncoder(spec.encoder)
@@ -520,7 +523,7 @@ pub(crate) fn encode(
             o.keyframes.unwrap_or(fps.nominal() as u32 * 2)
         };
         enc.set_gop(gop.max(1));
-        if !o.frame_reordering || o.profile == crate::Profile::Baseline {
+        if hdr_signal.is_some() || !o.frame_reordering || o.profile == crate::Profile::Baseline {
             enc.set_max_b_frames(0);
         }
         enc.set_bit_rate(spec.bit_rate);
@@ -528,7 +531,7 @@ pub(crate) fn encode(
             // A quality scale counts in FFmpeg's lambda units.
             enc.set_global_quality(if spec.qscale { q * 118 } else { q });
         }
-        enc.set_colorspace(color::Space::BT709);
+        enc.set_colorspace(color_space);
         enc.set_color_range(if full_range {
             color::Range::JPEG
         } else {
@@ -573,8 +576,13 @@ pub(crate) fn encode(
             options.set("low_power", "1");
         }
         // What the file says about its colours; the pictures themselves are not changed.
-        options.set("color_primaries", o.color_primaries.unwrap_or("bt709"));
-        options.set("color_trc", o.color_trc.unwrap_or("bt709"));
+        options.set("color_primaries",if hdr_signal.is_some(){"bt2020"}else{o.color_primaries.unwrap_or("bt709")});
+        options.set("color_trc",hdr_signal.map_or(o.color_trc.unwrap_or("bt709"),|s|s.ffmpeg_transfer()));
+        if hdr_signal.is_some(){
+            options.set("colorspace","bt2020nc");options.set("color_range","tv");
+            // Avoid reordered DTS on short native HDR cuts; exact frame timing matters here.
+            if spec.encoder=="libx265"{options.set("x265-params","log-level=error:bframes=0");}
+        }
         let opened = enc.open_with(options).map_err(|e| {
             if spec.hardware {
                 ExportError::Hardware {
@@ -687,10 +695,13 @@ pub(crate) fn encode(
     let mut mixer = Mixer::new();
     let audio_origin = frames_to_samples(project, settings.start);
     let audio_length = frames_to_samples(project, settings.end) - audio_origin;
+    if audio.is_some() && !mixer.warm_up(&sound_plan, &source, audio_origin, || progress(0, total)) {
+        return Err(ExportError::Cancelled);
+    }
     let mut audio_done = 0u64; // samples mixed so far
     let pixel = spec.as_ref().map_or(Pixel::YUV420P, |s| s.pixel);
     let mut vframe = frame::Video::new(pixel, width, height);
-    vframe.set_color_space(color::Space::BT709);
+    vframe.set_color_space(color_space);
     vframe.set_color_range(if full_range {
         color::Range::JPEG
     } else {
@@ -705,6 +716,9 @@ pub(crate) fn encode(
     for n in 0..total {
         let timeline_frame = o.timeline_frame(project, settings.start, settings.end, n);
         if let Some(venc) = venc.as_mut() {
+            if let Some(master)=hdr_master.as_mut(){
+                vframe=master.frame_at(project,timeline_frame,pixel,(width,height))?;
+            } else {
             let mut picture = render_frame(project, &cache, timeline_frame, width, height)
                 .map_err(|e| ExportError::Render(e.to_string()))?;
             if o.burn_in != BurnIn::Off {
@@ -741,6 +755,7 @@ pub(crate) fn encode(
             }
             for (i, plane) in planes.iter().enumerate() {
                 vframe.data_mut(i).copy_from_slice(plane);
+            }
             }
             vframe.set_pts(Some(n as i64));
             match &vaapi {

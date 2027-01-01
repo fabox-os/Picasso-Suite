@@ -97,7 +97,10 @@ pub fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::with_capacity(segments.len());
     let mut run = 0;
     for s in segments {
-        if out.last().is_some_and(|l| l.text.eq_ignore_ascii_case(&s.text)) {
+        if out
+            .last()
+            .is_some_and(|l| l.text.eq_ignore_ascii_case(&s.text))
+        {
             run += 1;
             if run >= 2 {
                 continue;
@@ -108,6 +111,30 @@ pub fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
         out.push(s);
     }
     out
+}
+
+/// Keep the model's segment boundaries. Unlike `pack`, this never apportions a segment's
+/// duration by its character or word lengths. A segment with several words stays together.
+pub fn pack_model_segments(segments: &[Segment]) -> Vec<Cue> {
+    let mut cues = segments
+        .iter()
+        .filter(|s| {
+            s.start.is_finite() && s.end.is_finite() && s.end > s.start && !s.text.trim().is_empty()
+        })
+        .map(|s| Cue {
+            start_ms: (s.start.max(0.0) * 1000.0).round() as u64,
+            end_ms: (s.end.max(0.0) * 1000.0).round() as u64,
+            text: s.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    cues.sort_by_key(|c| c.start_ms);
+    for i in 0..cues.len() {
+        if let Some(next) = cues.get(i + 1).map(|c| c.start_ms) {
+            cues[i].end_ms = cues[i].end_ms.min(next);
+        }
+    }
+    cues.retain(|c| c.end_ms > c.start_ms);
+    cues
 }
 
 /// The cues for `segments` (in order, seconds): each at most `max_words` words and
@@ -188,8 +215,16 @@ mod tests {
         assert_eq!(
             w.segments,
             vec![
-                Segment { start: 0.0, end: 2.0, text: "a b".into() },
-                Segment { start: 2.0, end: 4.0, text: "c".into() },
+                Segment {
+                    start: 0.0,
+                    end: 2.0,
+                    text: "a b".into()
+                },
+                Segment {
+                    start: 2.0,
+                    end: 4.0,
+                    text: "c".into()
+                },
             ]
         );
         // Ends cleanly at 4 seconds: the next window starts there.
@@ -199,7 +234,14 @@ mod tests {
     #[test]
     fn text_that_is_cut_short_runs_to_the_end_and_the_whole_window_is_used() {
         let w = parse_window(&[TS + 50, 4, 5], TS, EOT, &text);
-        assert_eq!(w.segments, vec![Segment { start: 1.0, end: 30.0, text: "d e".into() }]);
+        assert_eq!(
+            w.segments,
+            vec![Segment {
+                start: 1.0,
+                end: 30.0,
+                text: "d e".into()
+            }]
+        );
         assert_eq!(w.advance, WINDOW_SECONDS);
         // Nothing said: nothing, and on to the next window.
         let none = parse_window(&[EOT], TS, EOT, &text);
@@ -212,16 +254,51 @@ mod tests {
 
     #[test]
     fn the_same_words_over_and_over_are_cut_down() {
-        let seg = |t: &str, s: f64| Segment { start: s, end: s + 1.0, text: t.into() };
-        let said = vec![seg("Thank you.", 0.0), seg("Thank you.", 1.0), seg("Thank you.", 2.0), seg("Thank you.", 3.0), seg("Goodbye", 4.0), seg("Goodbye", 5.0)];
+        let seg = |t: &str, s: f64| Segment {
+            start: s,
+            end: s + 1.0,
+            text: t.into(),
+        };
+        let said = vec![
+            seg("Thank you.", 0.0),
+            seg("Thank you.", 1.0),
+            seg("Thank you.", 2.0),
+            seg("Thank you.", 3.0),
+            seg("Goodbye", 4.0),
+            seg("Goodbye", 5.0),
+        ];
         let cut = drop_repeats(said);
         let texts: Vec<&str> = cut.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["Thank you.", "Thank you.", "Goodbye", "Goodbye"]);
     }
 
     #[test]
+    fn model_segment_mode_never_apportions_or_extends_word_timing() {
+        let segments = [
+            Segment {
+                start: 1.0,
+                end: 1.2,
+                text: "One actual word".into(),
+            },
+            Segment {
+                start: 1.5,
+                end: 3.0,
+                text: "Several more words together".into(),
+            },
+        ];
+        let cues = pack_model_segments(&segments);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1000, 1200));
+        assert_eq!(cues[1].text, "Several more words together");
+    }
+
+    #[test]
     fn long_segments_are_cut_into_cues_that_share_the_time_by_length() {
-        let seg = Segment { start: 10.0, end: 16.0, text: "one two three four five six seven eight".into() };
+        let seg = Segment {
+            start: 10.0,
+            end: 16.0,
+            text: "one two three four five six seven eight".into(),
+        };
         let cues = pack(&[seg], 4, 6.0);
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].text, "one two three four");
@@ -230,21 +307,64 @@ mod tests {
         assert_eq!(cues[1].end_ms, 16_000);
         // They meet where the first ends, and the first took its share of the letters.
         assert_eq!(cues[0].end_ms, cues[1].start_ms);
-        assert!((cues[0].end_ms as i64 - 13_000).abs() < 800, "{}", cues[0].end_ms);
+        assert!(
+            (cues[0].end_ms as i64 - 13_000).abs() < 800,
+            "{}",
+            cues[0].end_ms
+        );
         // A short segment stays one cue.
-        let one = pack(&[Segment { start: 0.0, end: 2.0, text: "Hello there".into() }], 7, 6.0);
-        assert_eq!(one, vec![Cue { start_ms: 0, end_ms: 2000, text: "Hello there".into() }]);
+        let one = pack(
+            &[Segment {
+                start: 0.0,
+                end: 2.0,
+                text: "Hello there".into(),
+            }],
+            7,
+            6.0,
+        );
+        assert_eq!(
+            one,
+            vec![Cue {
+                start_ms: 0,
+                end_ms: 2000,
+                text: "Hello there".into()
+            }]
+        );
         // A long time cuts a segment that has few words.
-        let slow = pack(&[Segment { start: 0.0, end: 12.0, text: "a b c d".into() }], 7, 5.0);
+        let slow = pack(
+            &[Segment {
+                start: 0.0,
+                end: 12.0,
+                text: "a b c d".into(),
+            }],
+            7,
+            5.0,
+        );
         assert!(slow.len() >= 3, "{slow:?}");
     }
 
     #[test]
     fn cues_do_not_overlap_and_are_not_too_short_where_there_is_room() {
-        let a = Segment { start: 0.0, end: 0.1, text: "Hi".into() };
-        let b = Segment { start: 2.0, end: 3.0, text: "there".into() };
-        let c = Segment { start: 3.0, end: 3.05, text: "now".into() };
-        let d = Segment { start: 3.1, end: 4.0, text: "ok".into() };
+        let a = Segment {
+            start: 0.0,
+            end: 0.1,
+            text: "Hi".into(),
+        };
+        let b = Segment {
+            start: 2.0,
+            end: 3.0,
+            text: "there".into(),
+        };
+        let c = Segment {
+            start: 3.0,
+            end: 3.05,
+            text: "now".into(),
+        };
+        let d = Segment {
+            start: 3.1,
+            end: 4.0,
+            text: "ok".into(),
+        };
         let cues = pack(&[a, b, c, d], 7, 6.0);
         assert_eq!(cues.len(), 4);
         assert!(cues[0].end_ms >= 400, "a short one is made readable");
@@ -253,6 +373,15 @@ mod tests {
         }
         // Nothing, or broken times, make nothing.
         assert!(pack(&[], 7, 6.0).is_empty());
-        assert!(pack(&[Segment { start: f64::NAN, end: 1.0, text: "x".into() }], 7, 6.0).is_empty());
+        assert!(pack(
+            &[Segment {
+                start: f64::NAN,
+                end: 1.0,
+                text: "x".into()
+            }],
+            7,
+            6.0
+        )
+        .is_empty());
     }
 }

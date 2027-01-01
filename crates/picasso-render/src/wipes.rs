@@ -17,7 +17,7 @@
 
 use picasso_core::TransitionKind as K;
 
-use crate::transitions::{cadd, cmix, cscale, fract, smoothstep, v2, Pic, C4, V2};
+use crate::transitions::{cadd, cscale, fract, smoothstep, v2, Pic, C4, V2};
 
 const PI: f32 = std::f32::consts::PI;
 
@@ -446,33 +446,47 @@ impl Wipe {
 }
 
 /// The picture at `uv` for the wipe `w`, the pictures `a` (outgoing) and `b` (incoming).
-fn shade(w: &Wipe, a: &Pic, b: &Pic, uv: V2) -> C4 {
+fn shade(w: &Wipe, a: &Pic, b: &Pic, uv: V2, settings: picasso_core::TransitionSettings) -> C4 {
     let sp = &w.spec;
     let t = w.t;
     match sp.field {
         Field::Push => {
             // A moves out by dir * t, B follows from the opposite side.
-            cadd(a.inside(uv - sp.dir * t), b.inside(uv - sp.dir * (t - 1.0)))
+            let c = cadd(a.inside(uv - sp.dir * t), b.inside(uv - sp.dir * (t - 1.0)));
+            if settings.border == 0 || t <= 0.0 || t >= 1.0 { return c; }
+            let axis = if sp.dir.x.abs() > 0.5 { uv.x } else { uv.y };
+            let edge = if sp.dir.x + sp.dir.y < 0.0 {1.0-t} else {t};
+            let border = f32::from(settings.border)/200.0 * (t*(1.0-t)*4.0).sqrt();
+            let feather = (f32::from(settings.feather)/100.0).max(0.001);
+            let k = 1.0-smoothstep(border,border+feather,(axis-edge).abs());
+            let color = settings.border_color;
+            crate::transitions::cmix(c,[f32::from(color[0])/255.0,f32::from(color[1])/255.0,f32::from(color[2])/255.0,1.0],k)
         }
         Field::Wipe => {
             let p = (uv - v2(0.5, 0.5)) * v2(w.aspect, 1.0);
             let extent = 0.5 * (sp.dir.x.abs() * w.aspect + sp.dir.y.abs());
             let s = 0.5 + p.dot(sp.dir) / (2.0 * extent);
-            let soft = sp.softness.max(1e-4);
-            let edge = t * (1.0 + soft);
-            let incoming = 1.0 - smoothstep(edge - soft, edge, s);
-            cmix(a.tex(uv), b.tex(uv), incoming)
+            border_mix(a.tex(uv), b.tex(uv), s, t, sp.softness, settings)
         }
         _ => {
             let s = w.arrival(uv).clamp(0.0, 1.0);
-            // a small feather keeps the edge from being jagged
-            let feather = 0.003f32;
-            let edge = t * (1.0 + feather);
-            let outgoing = smoothstep(edge - feather, edge, s);
-            let incoming = 1.0 - outgoing;
-            cadd(cscale(a.tex(uv), outgoing), cscale(b.tex(uv), incoming))
+            border_mix(a.tex(uv), b.tex(uv), s, t, 0.003, settings)
         }
     }
+}
+
+fn border_mix(a: C4, b: C4, arrival: f32, t: f32, default_feather: f32,
+    settings: picasso_core::TransitionSettings) -> C4 {
+    let border = f32::from(settings.border) / 100.0;
+    let feather = (if settings.feather == 0 { default_feather } else { f32::from(settings.feather) / 100.0 }).max(1e-4);
+    let edge = t * (1.0 + border + feather);
+    let outgoing = smoothstep(edge - feather, edge, arrival);
+    let incoming = 1.0 - smoothstep(edge - border - feather, edge - border, arrival);
+    let edge_color = [f32::from(settings.border_color[0]) / 255.0,
+                      f32::from(settings.border_color[1]) / 255.0,
+                      f32::from(settings.border_color[2]) / 255.0, 1.0];
+    cadd(cadd(cscale(a, outgoing), cscale(b, incoming)),
+         cscale(edge_color, (1.0 - outgoing - incoming).max(0.0)))
 }
 
 /// Makes `second` (the incoming picture, `width` x `height` RGBA8) the picture `t` (0 to 1) of
@@ -486,9 +500,22 @@ pub(crate) fn mix_into(
     height: usize,
     t: f32,
 ) -> bool {
-    let Some(sp) = spec(kind) else {
-        return false;
-    };
+    mix_configured(kind, first, second, width, height, t, Default::default())
+}
+pub(crate) fn mix_configured(
+    kind: K, first: &[u8], second: &mut [u8], width: usize, height: usize, t: f32,
+    settings: picasso_core::TransitionSettings,
+) -> bool {
+    let Some(mut sp) = spec(kind) else { return false; };
+    let settings=settings.sanitized();
+    if let Some(direction)=settings.direction.filter(|_|kind.supports_direction()){
+        let (x,y)=direction.vector();
+        sp.dir=v2(x,y);
+        if sp.field==Field::Band{sp.flag=y.abs()>0.5;}
+        if matches!(sp.field,Field::CenterWipe|Field::Venetian){sp.angle=y.atan2(x);}
+    }
+    if let Some(n)=settings.elements.filter(|_|kind.default_elements().is_some()){sp.n=i32::from(n);}
+    if let Some(angle)=settings.angle.filter(|_|kind.supports_angle()){sp.angle=f32::from(angle).to_radians();}
     let Some(len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
         return true;
     };
@@ -529,7 +556,7 @@ pub(crate) fn mix_into(
                 (x as f32 + 0.5) / width as f32,
                 (y as f32 + 0.5) / height as f32,
             );
-            let c = shade(wipe, a, b, uv);
+            let c = shade(wipe, a, b, uv, settings.sanitized());
             let alpha = c[3].clamp(0.0, 1.0);
             let k = if alpha > 1e-6 { 1.0 / alpha } else { 0.0 };
             for ch in 0..3 {

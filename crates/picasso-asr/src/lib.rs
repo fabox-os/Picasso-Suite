@@ -9,11 +9,15 @@
 //! * [`cues`]: the model's segments cut into subtitle cues;
 //! * [`engine`]: the model itself and the loop that reads a whole sound with it.
 
+pub mod cloud;
 pub mod cues;
+pub mod diarization;
 pub mod engine;
+pub mod faster;
 pub mod mel;
 pub mod models;
 pub mod rules;
+pub mod sherpa;
 pub mod tokens;
 
 pub use cues::Cue;

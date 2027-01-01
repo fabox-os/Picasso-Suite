@@ -1,0 +1,10 @@
+Shortcut preset|Förinställda kortkommandon
+Custom shortcuts|Egna kortkommandon
+Picasso default|Picasso standard
+Resolve-style essentials|Grunder i Resolve-stil
+Beginner-safe|Säkert för nybörjare
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete lämnar en lucka; Shift+Delete stänger den.
+Apply preset and replace current shortcuts?|Använd förinställningen och ersätt kortkommandon?
+Apply preset|Använd förinställning
+Current page|Aktuell sida
+Open workspace|Öppna arbetsyta

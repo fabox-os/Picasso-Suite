@@ -18,6 +18,7 @@ use crate::app::StudioApp;
 use crate::fps_prompt::prompt_box;
 
 /// How often an autosave is written while there are changes to save.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const EVERY: Duration = Duration::from_secs(60);
 
 /// How many are kept per project.
@@ -41,6 +42,7 @@ pub(crate) struct Found {
 impl StudioApp {
     /// Writes an autosave when one is due. Called every frame; does nothing unless the project
     /// has changes and a minute has passed since the last one.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn tick_autosave(&mut self, ctx: &Context) {
         if !self.session.is_dirty() {
             // Nothing to keep: the timer starts again with the next change.

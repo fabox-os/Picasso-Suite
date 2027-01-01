@@ -1,0 +1,25 @@
+Edit Media Metadata...|Sửa siêu dữ liệu tệp...
+Cut at Nearest Beat|Cắt tại nhịp gần nhất
+Cut Selected Clips on Beats|Cắt clip đã chọn theo nhịp
+Beat and Custom Looks...|Nhịp và kiểu tùy chỉnh...
+Corner Pin (Free)|Ghim góc tự do
+Warper (3×3)|Biến dạng (3×3)
+Production Effects|Hiệu ứng sản xuất
+Drop Shadow|Đổ bóng
+Stop Motion|Hoạt hình tĩnh vật
+Night Vision|Nhìn ban đêm
+Camera Overlays|Lớp phủ máy quay
+Night Vision Overlay|Lớp phủ nhìn ban đêm
+Binoculars Overlay|Lớp phủ ống nhòm
+CCTV Overlay|Lớp phủ CCTV
+DSLR Overlay|Lớp phủ DSLR
+Video Camera Overlay|Lớp phủ máy quay phim
+Video Call Overlay|Lớp phủ gọi video
+Drone Overlay|Lớp phủ drone
+Motion Smoothing|Làm mượt chuyển động
+Audio Spectrum Bars|Thanh phổ âm thanh
+Audio Waveform Line|Đường sóng âm thanh
+Particles|Hạt
+Bus Format...|Định dạng bus...
+AI Editing / MCP Setup...|Dựng phim AI / Thiết lập MCP...
+IMF Package (HD SDR)...|Gói IMF (HD SDR)...

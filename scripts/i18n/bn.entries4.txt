@@ -1,0 +1,25 @@
+Edit Media Metadata...|মিডিয়ার মেটাডেটা সম্পাদনা...
+Cut at Nearest Beat|নিকটতম বিটে কাটুন
+Cut Selected Clips on Beats|নির্বাচিত ক্লিপ বিটে কাটুন
+Beat and Custom Looks...|বিট ও নিজস্ব লুক...
+Corner Pin (Free)|মুক্ত কর্নার পিন
+Warper (3×3)|ওয়ার্প (3×3)
+Production Effects|প্রোডাকশন ইফেক্ট
+Drop Shadow|পতিত ছায়া
+Stop Motion|স্টপ মোশন
+Night Vision|রাতের দৃষ্টি
+Camera Overlays|ক্যামেরা ওভারলে
+Night Vision Overlay|রাতের দৃষ্টি ওভারলে
+Binoculars Overlay|দূরবীন ওভারলে
+CCTV Overlay|CCTV ওভারলে
+DSLR Overlay|DSLR ওভারলে
+Video Camera Overlay|ভিডিও ক্যামেরা ওভারলে
+Video Call Overlay|ভিডিও কল ওভারলে
+Drone Overlay|ড্রোন ওভারলে
+Motion Smoothing|গতি মসৃণকরণ
+Audio Spectrum Bars|অডিও স্পেকট্রাম বার
+Audio Waveform Line|অডিও তরঙ্গরেখা
+Particles|কণা
+Bus Format...|বাস ফরম্যাট...
+AI Editing / MCP Setup...|AI এডিটিং / MCP সেটআপ...
+IMF Package (HD SDR)...|IMF প্যাকেজ (HD SDR)...

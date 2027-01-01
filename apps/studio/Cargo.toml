@@ -20,6 +20,8 @@ picasso-ui.workspace = true
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }  # MIT OR Apache-2.0
 image.workspace = true
 picasso-decode.workspace = true  # the graphics check asks whether video decodes on the card
+picasso-ofx = { path = "../../crates/picasso-ofx" }
+picasso-segment.workspace = true
 pollster = "0.4"  # Apache-2.0 OR MIT; eframe uses it too (the graphics check waits for the card)
 
 # The same winit as eframe's, named to ask for X11 on a Wayland desktop (see main.rs).
@@ -38,6 +40,10 @@ web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElemen
 # Puts the icon into the .exe, for Explorer and the taskbar's pinned entry.
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"  # MIT
+
+[dev-dependencies]
+picasso-core.workspace = true
+picasso-render.workspace = true
 
 [lints]
 workspace = true
@@ -66,6 +72,9 @@ assets = [
     ["../../target/release/picasso-suite", "usr/lib/picasso-suite/", "755"],
     ["../../dist/linux-lib/*", "usr/lib/picasso-suite/", "644"],
     ["../../dist/FFMPEG-LICENSE.txt", "usr/share/doc/picasso-suite/FFMPEG-LICENSE.txt", "644"],
+    ["../../crates/picasso-ui/assets/fonts/OFL.txt", "usr/share/doc/picasso-suite/NOTO-OFL.txt", "644"],
+    ["../../crates/picasso-ui/assets/fonts/Kalam-OFL.txt", "usr/share/doc/picasso-suite/Kalam-OFL.txt", "644"],
+    ["../../third_party/sonora/LICENSE", "usr/share/doc/picasso-suite/SONORA-LICENSE.txt", "644"],
     ["../../packaging/linux/picasso-suite.sh", "usr/bin/picasso-suite", "755"],
     ["../../target/release/picasso-bridge", "usr/bin/", "755"],
     ["../../packaging/linux/io.github.fabox_os.PicassoSuite.desktop", "usr/share/applications/", "644"],
@@ -88,6 +97,9 @@ assets = [
     { source = "../../target/release/picasso-suite", dest = "/usr/lib/picasso-suite/picasso-suite", mode = "755" },
     { source = "../../dist/linux-lib/*", dest = "/usr/lib/picasso-suite/", mode = "644" },
     { source = "../../dist/FFMPEG-LICENSE.txt", dest = "/usr/share/doc/picasso-suite/FFMPEG-LICENSE.txt", mode = "644" },
+    { source = "../../crates/picasso-ui/assets/fonts/OFL.txt", dest = "/usr/share/doc/picasso-suite/NOTO-OFL.txt", mode = "644" },
+    { source = "../../crates/picasso-ui/assets/fonts/Kalam-OFL.txt", dest = "/usr/share/doc/picasso-suite/Kalam-OFL.txt", mode = "644" },
+    { source = "../../third_party/sonora/LICENSE", dest = "/usr/share/doc/picasso-suite/SONORA-LICENSE.txt", mode = "644" },
     { source = "../../packaging/linux/picasso-suite.sh", dest = "/usr/bin/picasso-suite", mode = "755" },
     { source = "../../target/release/picasso-bridge", dest = "/usr/bin/picasso-bridge", mode = "755" },
     { source = "../../packaging/linux/io.github.fabox_os.PicassoSuite.desktop", dest = "/usr/share/applications/io.github.fabox_os.PicassoSuite.desktop", mode = "644" },

@@ -483,6 +483,59 @@ impl StudioApp {
         }
     }
 
+    /// Opens a second, editable view of the same timeline; the native backend gives it its own
+    /// viewport and the browser has a floating in-app fallback. Each view retains its own zoom,
+    /// pan and gesture state, while commands, selection, transport and undo belong to the project.
+    pub(crate) fn toggle_timeline_window(&mut self) {
+        if self.extra.detached_timeline.is_some() {
+            self.extra.detached_timeline = None;
+        } else {
+            let mut view = TimelineView::new(Mode::Edit);
+            view.zoom = self.timeline.zoom;
+            view.fps = self.timeline.fps;
+            view.scroll = self.timeline.scroll;
+            view.snap = self.timeline.snap;
+            self.extra.detached_timeline = Some(view);
+        }
+    }
+
+    pub(crate) fn detached_timeline_window(&mut self, ctx: &Context) {
+        let Some(mut view) = self.extra.detached_timeline.take() else { return; };
+        let mut open = true;
+        let title = format!("Timeline · {}", self.project().name);
+        let mut content = |ui: &mut Ui, native: bool| {
+            let context = ui.ctx().clone();
+            // Native child input belongs to its viewport; the root's shortcut pass cannot see it.
+            if native { self.run_shortcuts(&context); }
+            let close = ui.horizontal(|ui| {
+                if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() { self.toggle_play(); }
+                if ui.button("Undo").clicked() { self.undo(); }
+                if ui.button("Redo").clicked() { self.redo(); }
+                ui.label(self.tc(self.playhead as i64));
+                ui.separator();
+                ui.label("Ctrl + scroll: zoom · scroll: pan / tracks");
+                ui.button("Close").clicked()
+            }).inner;
+            ui.separator();
+            std::mem::swap(&mut self.timeline, &mut view);
+            self.timeline_ui(ui, &context, Mode::Edit);
+            std::mem::swap(&mut self.timeline, &mut view);
+            close
+        };
+        if ctx.embed_viewports() {
+            // Explicit fallback has a real close button and sensible size in the web build.
+            egui::Window::new(title).id(egui::Id::new("detached_timeline_window")).default_size(egui::vec2(920.0, 400.0)).collapsible(false).resizable(true).show(ctx, |ui| {
+                ui.set_min_size(egui::vec2(500.0, 240.0));
+                open = !content(ui, false);
+            });
+        } else {
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("picasso_detached_timeline"), egui::ViewportBuilder::default().with_title(title).with_inner_size([1000.0, 460.0]).with_min_inner_size([500.0, 260.0]), |ui, class| {
+                open = !content(ui, class != egui::ViewportClass::EmbeddedWindow) && !ui.input(|i| i.viewport().close_requested());
+            });
+        }
+        if open { self.extra.detached_timeline = Some(view); }
+    }
+
     /// Shows the timeline in the rest of `ui`; the Edit page's timeline has its column of
     /// track headers on the left.
     pub(crate) fn timeline_ui(&mut self, ui: &mut Ui, ctx: &Context, which: Which) {
@@ -702,11 +755,16 @@ impl StudioApp {
             }
         }
 
+        // The blade is a true click-to-split tool. It never turns a clip drag into a move.
+        let blade=self.extra.blade_mode&&mode!=Mode::Overview
+            &&matches!(self.page,crate::app::Page::Cut|crate::app::Page::Edit|crate::app::Page::Audio);
         // Dragging.
         if resp.drag_started() {
             if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                 let alt = ui.input(|i| i.modifiers.alt);
-                view.drag = self.begin_drag(&geo, p, mode, alt);
+                view.drag = if blade && matches!(self.hit(&geo,p,mode),Hit::Clip{..}) {
+                    Drag::None
+                } else {self.begin_drag(&geo,p,mode,alt)};
             }
         }
         if resp.dragged() {
@@ -723,6 +781,15 @@ impl StudioApp {
                     Hit::Ruler => {
                         self.playing = false;
                         self.go_to(geo.frame(p.x).max(0.0) as u64);
+                    }
+                    Hit::Clip { clip, .. } if blade => {
+                        if self.extra.position_lock {
+                            self.fail("Position Lock is on (Timeline > Timeline Settings)");
+                        } else if let Some(at)=self.blade_frame(&view,&geo,clip,p.x) {
+                            if let Some(Outcome::Split(_,right))=self.run(Command::Split{clip,at}) {
+                                self.select_only(right);
+                            }
+                        }
                     }
                     Hit::Clip { clip, .. } => self.select_only(clip),
                     Hit::Empty => {
@@ -751,6 +818,7 @@ impl StudioApp {
             Drag::None => {
                 if let Some(p) = hover {
                     match self.hit(&geo, p, mode) {
+                        Hit::Clip { .. } if blade => ctx.set_cursor_icon(CursorIcon::Crosshair),
                         Hit::Clip {
                             part: Part::Body, ..
                         } => ctx.set_cursor_icon(CursorIcon::Grab),
@@ -772,6 +840,19 @@ impl StudioApp {
             std::collections::HashMap::new()
         };
         self.paint_timeline(ui, &view, &geo, avail, dropping, &thumbs);
+        if blade && !self.extra.position_lock {
+            if let Some(p)=hover {
+                if let Hit::Clip{clip,track,..}=self.hit(&geo,p,mode) {
+                    if let Some(at)=self.blade_frame(&view,&geo,clip,p.x) {
+                        if let Some((_,c))=self.project().clip(clip) {
+                            let rect=geo.clip_rect(track,c.start,c.end());
+                            let x=geo.x(at as f32);
+                            ui.painter_at(avail).line_segment([pos2(x,rect.top()),pos2(x,rect.bottom())],Stroke::new(1.5,crate::theme::ACCENT));
+                        }
+                    }
+                }
+            }
+        }
         if headers {
             self.track_headers(ui, avail, &geo);
         }
@@ -992,6 +1073,16 @@ impl StudioApp {
         Hit::Empty
     }
 
+    /// The snapped frame must be strictly inside an editable clip. Locked/edge clicks do not
+    /// create a zero-length edit or select/move the clip by accident.
+    fn blade_frame(&self,view:&TimelineView,geo:&Geo,id:ClipId,x:f32)->Option<u64>{
+        let (track,clip)=self.project().clip(id)?;
+        if track.locked||clip.locked{return None;}
+        let frame=geo.frame(x).round().max(0.0) as i64;
+        let at=self.snap_target(view,geo,frame,id).unwrap_or(frame).max(0) as u64;
+        (at>clip.start&&at<clip.end()).then_some(at)
+    }
+
     fn begin_drag(&mut self, geo: &Geo, p: Pos2, mode: Mode, alt: bool) -> Drag {
         match self.hit(geo, p, mode) {
             Hit::Ruler => {
@@ -1076,7 +1167,9 @@ impl StudioApp {
         ok
     }
 
-    /// The edge or playhead nearest to `frame`, if one is within the snapping distance.
+    /// The edge, playhead or timeline marker nearest to `frame`, within snapping distance.
+    /// Existing edge/playhead priority is preserved on ties; only the two closest markers
+    /// need inspection, even with a long beat grid.
     fn snap_target(
         &self,
         view: &TimelineView,
@@ -1095,9 +1188,20 @@ impl StudioApp {
             .flat_map(|t| t.clips.iter())
             .filter(|c| c.id != exclude)
             .flat_map(|c| [c.start as i64, c.end() as i64]);
+        let pivot = project
+            .markers
+            .partition_point(|m| (m.frame as i64) < frame);
+        let markers = [
+            pivot.checked_sub(1).and_then(|i| project.markers.get(i)),
+            project.markers.get(pivot),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|m| m.frame as i64);
         [0, self.playhead as i64]
             .into_iter()
             .chain(edges)
+            .chain(markers)
             .filter(|t| (t - frame).abs() <= reach)
             .min_by_key(|t| (t - frame).abs())
     }
@@ -1977,7 +2081,7 @@ impl StudioApp {
                 color,
                 Stroke::NONE,
             ));
-            if mode == Mode::Detail && !marker.name.is_empty() {
+            if mode == Mode::Detail && !marker.name.is_empty() && !crate::beat_markers::minor_beat_marker(marker) {
                 crate::i18n::paint_text(&painter,
                     pos2(x + 8.0, ruler_bottom + 10.0),
                     Align2::LEFT_CENTER,
@@ -2191,7 +2295,9 @@ impl StudioApp {
                 project.media(clip.media).map(|m| &m.source)
             {
                 if let Some(peaks) = self.sound.peaks(clip.media, path) {
-                    paint_waveform(painter, rect, project, clip, &peaks, dim);
+                    if self.audio_row_h.is_some() {
+                        paint_waveform_in(painter, rect, project, clip, &peaks, dim, false, self.extra.workspace_tools.audio_waveform_scale);
+                    } else { paint_waveform(painter, rect, project, clip, &peaks, dim); }
                 }
             }
         }
@@ -2269,7 +2375,7 @@ impl StudioApp {
                     );
                     let area =
                         Rect::from_min_max(wave.min - vec2(0.0, 19.0), wave.max + vec2(0.0, 3.0));
-                    paint_waveform_in(&painter, area, project, clip, &peaks, dim, true);
+                    paint_waveform_in(&painter, area, project, clip, &peaks, dim, true, 1.0);
                 }
             }
             // The clip's length, without the hours, in a dark box with a link mark.
@@ -2538,7 +2644,7 @@ fn paint_waveform(
     peaks: &[u8],
     dim: bool,
 ) {
-    paint_waveform_in(painter, rect, project, clip, peaks, dim, false);
+    paint_waveform_in(painter, rect, project, clip, peaks, dim, false, 1.0);
 }
 
 /// The waveform of `clip` in `rect` (less a name bar at the top), centred, or rising from the
@@ -2551,6 +2657,7 @@ fn paint_waveform_in(
     peaks: &[u8],
     dim: bool,
     from_bottom: bool,
+    display_gain: f32,
 ) {
     let area = Rect::from_min_max(rect.min + vec2(0.0, 19.0), rect.max - vec2(0.0, 3.0));
     if area.height() < 6.0 {
@@ -2598,6 +2705,7 @@ fn paint_waveform_in(
         // A gentle curve so quiet sound is still visible.
         let h = (f32::from(peak) / 255.0)
             .powf(0.6)
+            .mul_add(display_gain,0.0).min(1.0)
             .mul_add(half, 0.0)
             .max(0.5);
         let bottom = if from_bottom { mid } else { mid + h };
@@ -3066,6 +3174,41 @@ mod drop_tests {
     }
 
     #[test]
+    fn headless_blade_click_splits_linked_picture_sound_and_undoes() {
+        let ctx=Context::default();
+        let mut app=StudioApp::new(&ctx);
+        app.manager.open=false;app.page=crate::app::Page::Edit;
+        let Some(Outcome::Media(media))=app.run(Command::AddMedia{name:"Blade source".into(),source:MediaSource::Video{path:"test.mp4".into()},length:Some(1000),default_duration:96})else{panic!("media")};
+        let track=app.project().tracks[0].id;
+        assert!(matches!(app.run(Command::AddClip{track,media,start:0,duration:None,with_sound:true}),Some(Outcome::Clip(_))));
+        app.do_act(&ctx,crate::menu::Act::BladeMode);
+        assert!(app.extra.blade_mode);
+        let mut time=0.0;
+        let mut run=|app:&mut StudioApp,events:Vec<egui::Event>|{
+            time+=0.016;
+            let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1920.0,1080.0))),events,time:Some(time),..Default::default()};
+            let mut out=ctx.run_ui(input,|ui|app.ui(ui));out.textures_delta.clear();
+        };
+        for _ in 0..4 {run(&mut app,vec![]);}
+        click_at(&mut app,&ctx,&mut run,750.0,800.0);
+        let p=app.project();
+        let video=p.tracks.iter().find(|t|t.kind==TrackKind::Video).unwrap();
+        let audio=p.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap();
+        assert_eq!(video.clips.len(),2);
+        assert_eq!(audio.clips.len(),2);
+        assert_eq!(video.clips[0].end(),audio.clips[0].end());
+        assert_eq!(video.clips[1].source_in,video.clips[0].duration);
+        assert_eq!(p.duration(),96);
+        assert!(app.session.undo());
+        assert_eq!(app.project().tracks[0].clips.len(),1);
+        app.extra.position_lock=true;
+        click_at(&mut app,&ctx,&mut run,750.0,800.0);
+        assert_eq!(app.project().tracks[0].clips.len(),1);
+        app.do_act(&ctx,crate::menu::Act::SelectionMode);
+        assert!(!app.extra.blade_mode);
+    }
+
+    #[test]
     fn headless_click_selects_standalone_video_clip() {
         let ctx = Context::default();
         let mut app = StudioApp::new(&ctx);
@@ -3417,5 +3560,100 @@ mod drop_tests {
             Some(picture),
             "clicking clip on V2 selects it"
         );
+    }
+}
+
+#[cfg(test)]
+mod beat_snap_tests {
+    use super::*;
+
+    #[test]
+    fn moving_clip_snaps_to_beat_marker_and_preserves_standard_targets() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.load_demo();
+        let clip = app.project().tracks[0].clips[2].id;
+        let mut view = TimelineView::new(Mode::Edit);
+        let (order, row_of, videos) = row_order(&app.project().tracks, false);
+        let geo = Geo {
+            left: 100.0,
+            top: 0.0,
+            zoom: 1.0,
+            scroll: 0.0,
+            tracks: app.project().tracks.len(),
+            ruler_h: 20.0,
+            row_h: 80.0,
+            order,
+            row_of,
+            videos,
+            body_top: 20.0,
+            audio_h: 80.0,
+            vscroll: 0.0,
+        };
+        app.session
+            .dispatch(Command::SetMarker {
+                frame: 310,
+                name: "Bar 1".into(),
+                color: 3,
+            })
+            .unwrap();
+        app.session
+            .dispatch(Command::SetMarker {
+                frame: 90,
+                name: "ordinary note".into(),
+                color: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            app.snap_target(&view, &geo, 93, clip),
+            Some(96),
+            "edge wins a tie with marker"
+        );
+        assert_eq!(
+            app.snap_target(&view, &geo, 91, clip),
+            Some(90),
+            "ordinary markers also snap when closer"
+        );
+        view.drag = Drag::Move {
+            clip,
+            grab: 0,
+            track: 0,
+            start: 192,
+            ok: true,
+            new_track: false,
+        };
+        app.update_drag(&mut view, &geo, pos2(geo.x(307.0), geo.row_top(0) + 10.0));
+        assert!(matches!(
+            view.drag,
+            Drag::Move {
+                start: 310,
+                ok: true,
+                ..
+            }
+        ));
+        let before = app.project().clone();
+        app.finish_drag(&mut view);
+        assert_eq!(app.project().clip(clip).unwrap().1.start, 310);
+        assert!(app.session.undo());
+        assert_eq!(app.project(), &before);
+        view.snap = false;
+        assert_eq!(app.snap_target(&view, &geo, 307, clip), None);
+        view.drag = Drag::Move {
+            clip,
+            grab: 0,
+            track: 0,
+            start: 192,
+            ok: true,
+            new_track: false,
+        };
+        app.update_drag(&mut view, &geo, pos2(geo.x(307.0), geo.row_top(0) + 10.0));
+        assert!(matches!(
+            view.drag,
+            Drag::Move {
+                start: 307,
+                ok: true,
+                ..
+            }
+        ));
     }
 }

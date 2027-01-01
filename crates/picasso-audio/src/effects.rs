@@ -114,7 +114,10 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * f64::from(q.max(0.05)));
         let (b, a0) = match shape {
-            Shape::Low => ([(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0], 1.0 + alpha),
+            Shape::Low => (
+                [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0],
+                1.0 + alpha,
+            ),
             Shape::High => (
                 [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0],
                 1.0 + alpha,
@@ -172,7 +175,9 @@ impl Crusher {
                     0.0
                 } else {
                     let steps = (bits * 4.0).max(1.0);
-                    ((magnitude.log2() * steps).round() / steps).exp2().copysign(x)
+                    ((magnitude.log2() * steps).round() / steps)
+                        .exp2()
+                        .copysign(x)
                 }
             } else {
                 let levels = (bits - 1.0).exp2();
@@ -378,7 +383,15 @@ impl Flanger {
 
 impl Stage for Flanger {
     fn process(&mut self, k: &Knobs, buf: &mut [f32]) {
-        self.run(buf, k[0], k[1], k[2], k[3] / 100.0, k[4] / 100.0, k[5] / 360.0);
+        self.run(
+            buf,
+            k[0],
+            k[1],
+            k[2],
+            k[3] / 100.0,
+            k[4] / 100.0,
+            k[5] / 360.0,
+        );
     }
 }
 
@@ -595,7 +608,11 @@ impl Stage for Tape {
             } else {
                 0.0
             };
-            let c = if target < self.envelope { attack } else { release };
+            let c = if target < self.envelope {
+                attack
+            } else {
+                release
+            };
             self.envelope = target + c * (self.envelope - target);
             let gain = from_db(self.envelope);
             for x in frame.iter_mut() {
@@ -766,7 +783,11 @@ impl Stage for Gate {
                 0.0
             };
             // Closing is slow (release), opening is fast (attack).
-            let c = if target < self.envelope { release } else { attack };
+            let c = if target < self.envelope {
+                release
+            } else {
+                attack
+            };
             self.envelope = target + c * (self.envelope - target);
             let gain = from_db(self.envelope);
             frame[0] *= gain;
@@ -794,7 +815,11 @@ impl Stage for DeEsser {
                 self.low[ch] += g * (*x - self.low[ch]);
                 let band = *x - self.low[ch];
                 let magnitude = band.abs();
-                let c = if magnitude > self.envelope[ch] { attack } else { release };
+                let c = if magnitude > self.envelope[ch] {
+                    attack
+                } else {
+                    release
+                };
                 self.envelope[ch] = c * self.envelope[ch] + (1.0 - c) * magnitude;
                 let cut = (intensity * self.envelope[ch] * 4.0).clamp(0.0, max_cut);
                 *x -= band * cut;
@@ -877,7 +902,10 @@ const PITCH_WINDOW: f32 = 0.04;
 impl PitchShift {
     fn new() -> Self {
         Self {
-            lines: [DelayLine::new(PITCH_WINDOW + 0.01), DelayLine::new(PITCH_WINDOW + 0.01)],
+            lines: [
+                DelayLine::new(PITCH_WINDOW + 0.01),
+                DelayLine::new(PITCH_WINDOW + 0.01),
+            ],
             phase: 0.0,
         }
     }
@@ -1049,7 +1077,11 @@ impl EffectChain {
             stage.process(&fx.sanitized().params, buf);
             // Nothing may run away or leave a broken number behind.
             for x in buf.iter_mut() {
-                *x = if x.is_finite() { x.clamp(-LIMIT, LIMIT) } else { 0.0 };
+                *x = if x.is_finite() {
+                    x.clamp(-LIMIT, LIMIT)
+                } else {
+                    0.0
+                };
             }
         }
     }
@@ -1069,7 +1101,11 @@ mod tests {
             .collect()
     }
 
-    fn run_with(kind: AudioEffectKind, edit: impl Fn(&mut [f32; MAX_PARAMS]), input: &[f32]) -> Vec<f32> {
+    fn run_with(
+        kind: AudioEffectKind,
+        edit: impl Fn(&mut [f32; MAX_PARAMS]),
+        input: &[f32],
+    ) -> Vec<f32> {
         let mut fx = AudioEffect::new(kind);
         edit(&mut fx.params);
         let mut out = input.to_vec();
@@ -1140,7 +1176,10 @@ mod tests {
             }
             // With its default knobs it changes the sound (but for the ones that start quiet).
             let out = run(kind, &voice);
-            if !matches!(kind, AudioEffectKind::Gate | AudioEffectKind::Leveler | AudioEffectKind::Limiter) {
+            if !matches!(
+                kind,
+                AudioEffectKind::Gate | AudioEffectKind::Leveler | AudioEffectKind::Limiter
+            ) {
                 assert!(
                     out.iter().zip(&voice).any(|(a, b)| (a - b).abs() > 1e-3),
                     "{kind:?} leaves the sound as it was"
@@ -1172,7 +1211,10 @@ mod tests {
         impulse[0] = 1.0;
         chain.process(&[echo], &mut impulse);
         let mut next = vec![0.0f32; 24_000];
-        chain.process(&[echo, AudioEffect::new(AudioEffectKind::Tremolo)], &mut next);
+        chain.process(
+            &[echo, AudioEffect::new(AudioEffectKind::Tremolo)],
+            &mut next,
+        );
         assert!(next[0] > 0.3, "{}", next[0]);
         // A different effect at the same place starts over: nothing is left of the echo.
         let mut other = vec![0.0f32; 24_000];
@@ -1220,7 +1262,11 @@ mod tests {
         assert!(loud > 0.3 && quiet < loud * 0.1, "{loud} {quiet}");
         // A steady sound: when the left is full the right is gone.
         let steady = vec![0.5f32; 2 * 48_000];
-        let pan = run_with(AudioEffectKind::AutoPan, |p| *p = [0.5, 1.0, 0.0, 0.0, 0.0, 0.0], &steady);
+        let pan = run_with(
+            AudioEffectKind::AutoPan,
+            |p| *p = [0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+            &steady,
+        );
         let (i, left) = pan
             .iter()
             .step_by(2)
@@ -1253,24 +1299,41 @@ mod tests {
 
     #[test]
     fn bitcrush_quantises_and_holds() {
-        let ramp: Vec<f32> = (0..2000).flat_map(|i| {
-            let v = i as f32 / 1000.0 - 1.0;
-            [v, v]
-        }).collect();
-        let out = run_with(AudioEffectKind::Bitcrush, |p| *p = [3.0, 1.0, 1.0, 0.0, 0.0, 0.0], &ramp);
+        let ramp: Vec<f32> = (0..2000)
+            .flat_map(|i| {
+                let v = i as f32 / 1000.0 - 1.0;
+                [v, v]
+            })
+            .collect();
+        let out = run_with(
+            AudioEffectKind::Bitcrush,
+            |p| *p = [3.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            &ramp,
+        );
         // Three bits: steps of a quarter, nine values at most.
         let mut values: Vec<i32> = out.iter().map(|v| (v * 1000.0).round() as i32).collect();
         values.sort_unstable();
         values.dedup();
         assert!(values.len() <= 9, "{values:?}");
         // Held for four samples at a time.
-        let held = run_with(AudioEffectKind::Bitcrush, |p| *p = [16.0, 4.0, 1.0, 0.0, 0.0, 0.0], &ramp);
+        let held = run_with(
+            AudioEffectKind::Bitcrush,
+            |p| *p = [16.0, 4.0, 1.0, 0.0, 0.0, 0.0],
+            &ramp,
+        );
         for group in held.chunks(8) {
-            assert!(group.iter().step_by(2).all(|v| (*v - group[0]).abs() < 1e-6));
+            assert!(group
+                .iter()
+                .step_by(2)
+                .all(|v| (*v - group[0]).abs() < 1e-6));
         }
         // 8-Bit crushes quiet sounds as hard as loud ones.
         let source = tone(300.0, 0.01, 0.1);
-        let quiet = run_with(AudioEffectKind::EightBit, |p| *p = [2.0, 1.0, 1.0, 0.0, 0.0, 0.0], &source);
+        let quiet = run_with(
+            AudioEffectKind::EightBit,
+            |p| *p = [2.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            &source,
+        );
         for (a, b) in source.iter().zip(&quiet).filter(|(a, _)| a.abs() > 1e-5) {
             // Every sample lands on the grid of eighths of an octave, within 4.5% of the source.
             let octaves = b.abs().log2() * 8.0;
@@ -1278,19 +1341,37 @@ mod tests {
             assert!((b / a - 1.0).abs() < 0.05, "{a} {b}");
         }
         // Crystalizer: only a few levels remain.
-        let crystal = run_with(AudioEffectKind::Crystalizer, |p| *p = [0.0, 4.0, 0.0, 0.0, 0.0, 0.0], &tone(200.0, 0.9, 0.1));
-        assert!(crystal.iter().all(|v| ((v / 0.5).round() * 0.5 - v).abs() < 1e-5));
+        let crystal = run_with(
+            AudioEffectKind::Crystalizer,
+            |p| *p = [0.0, 4.0, 0.0, 0.0, 0.0, 0.0],
+            &tone(200.0, 0.9, 0.1),
+        );
+        assert!(crystal
+            .iter()
+            .all(|v| ((v / 0.5).round() * 0.5 - v).abs() < 1e-5));
     }
 
     #[test]
     fn the_limiter_never_goes_over_its_ceiling() {
         let loud = tone(300.0, 2.5, 0.5);
-        let out = run_with(AudioEffectKind::Limiter, |p| *p = [0.0, -6.0, 0.0, 0.0, 0.0, 0.0], &loud);
+        let out = run_with(
+            AudioEffectKind::Limiter,
+            |p| *p = [0.0, -6.0, 0.0, 0.0, 0.0, 0.0],
+            &loud,
+        );
         let ceiling = 10f32.powf(-6.0 / 20.0);
-        assert!(peak_after(&out, 0.0) <= ceiling + 1e-4, "{}", peak_after(&out, 0.0));
+        assert!(
+            peak_after(&out, 0.0) <= ceiling + 1e-4,
+            "{}",
+            peak_after(&out, 0.0)
+        );
         // And it does not touch what is under it.
         let quiet = tone(300.0, 0.2, 0.2);
-        let same = run_with(AudioEffectKind::Limiter, |p| *p = [0.0, -0.5, 0.0, 0.0, 0.0, 0.0], &quiet);
+        let same = run_with(
+            AudioEffectKind::Limiter,
+            |p| *p = [0.0, -0.5, 0.0, 0.0, 0.0, 0.0],
+            &quiet,
+        );
         assert!(quiet.iter().zip(&same).all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
@@ -1298,7 +1379,11 @@ mod tests {
     fn the_gate_shuts_on_quiet_sound_and_opens_for_loud() {
         let quiet = tone(300.0, 0.001, 1.0);
         let out = run(AudioEffectKind::Gate, &quiet);
-        assert!(peak_after(&out, 0.5) < 0.001 * 0.1, "{}", peak_after(&out, 0.5));
+        assert!(
+            peak_after(&out, 0.5) < 0.001 * 0.1,
+            "{}",
+            peak_after(&out, 0.5)
+        );
         let loud = tone(300.0, 0.5, 0.5);
         let out = run(AudioEffectKind::Gate, &loud);
         assert!((peak_after(&out, 0.25) - 0.5).abs() < 0.03);
@@ -1352,14 +1437,30 @@ mod tests {
         let mut impulse = vec![0.0f32; 2 * 48_000];
         impulse[0] = 1.0;
         impulse[1] = 1.0;
-        let wet = run_with(AudioEffectKind::Reverb, |p| *p = [0.8, 0.3, 1.0, 1.0, 0.0, 0.0], &impulse);
+        let wet = run_with(
+            AudioEffectKind::Reverb,
+            |p| *p = [0.8, 0.3, 1.0, 1.0, 0.0, 0.0],
+            &impulse,
+        );
         // Half a second on there is still a tail.
         assert!(energy(&wet[2 * 24_000..2 * 30_000]) > 1e-6);
-        let dry = run_with(AudioEffectKind::Reverb, |p| *p = [0.8, 0.3, 1.0, 0.0, 0.0, 0.0], &impulse);
+        let dry = run_with(
+            AudioEffectKind::Reverb,
+            |p| *p = [0.8, 0.3, 1.0, 0.0, 0.0, 0.0],
+            &impulse,
+        );
         assert_eq!(dry, impulse);
         // A bigger room rings longer.
-        let small = run_with(AudioEffectKind::Reverb, |p| *p = [0.0, 0.5, 1.0, 1.0, 0.0, 0.0], &impulse);
-        let big = run_with(AudioEffectKind::Reverb, |p| *p = [1.0, 0.5, 1.0, 1.0, 0.0, 0.0], &impulse);
+        let small = run_with(
+            AudioEffectKind::Reverb,
+            |p| *p = [0.0, 0.5, 1.0, 1.0, 0.0, 0.0],
+            &impulse,
+        );
+        let big = run_with(
+            AudioEffectKind::Reverb,
+            |p| *p = [1.0, 0.5, 1.0, 1.0, 0.0, 0.0],
+            &impulse,
+        );
         assert!(energy(&big[2 * 40_000..]) > energy(&small[2 * 40_000..]));
     }
 

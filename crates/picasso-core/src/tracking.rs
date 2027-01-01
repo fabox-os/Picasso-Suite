@@ -104,6 +104,9 @@ pub enum TrackerType {
     Planar,
     Surface,
     MatchMove,
+    /// A measured motion path that does not alter the source picture.
+    MotionPoint,
+    MotionSurface,
 }
 
 /// One point tracked through a clip.
@@ -238,6 +241,31 @@ impl StabilizationSettings {
     }
 }
 
+impl crate::Clip {
+    /// Source paths describe the original shown frame sequence. An edit that changes that
+    /// sequence invalidates analysis; copied overlay motion is clip-local and independent.
+    pub(crate) fn invalidate_raster_motion(&mut self) {
+        for grade in std::iter::once(&mut self.grade).chain(&mut self.nodes) {
+            grade.depth=None;
+            for window in &mut grade.windows {
+                if window.shape == picasso_color::WindowShape::Raster {
+                    window.invalidate_raster_motion();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_source_motion(&mut self) {
+        self.invalidate_raster_motion();
+        for track in &mut self.tracking_data {
+            if track.tracker_type != TrackerType::MatchMove {
+                track.analyzed_frames.clear();
+            }
+        }
+        self.stabilization.analyzed_transforms.clear();
+    }
+}
+
 impl TrackData {
     /// The matrix that holds the tracked point still for clip frame `frame`: the point's
     /// position in the first frame is where it is drawn in every frame. `None` when nothing
@@ -342,7 +370,7 @@ pub fn warp_for_frame(
     }
     if let Some(lock) = tracking
         .iter()
-        .find(|t| t.tracker_type == TrackerType::Point)
+        .find(|t| matches!(t.tracker_type, TrackerType::Point | TrackerType::Surface))
         .and_then(|t| t.lock_matrix(frame))
     {
         matrix = Some(match matrix {
@@ -362,6 +390,40 @@ pub fn warp_for_frame(
         1.0
     };
     Some(PictureWarp { matrix, zoom })
+}
+
+/// A copied motion path on an overlay is applied after its normal placement, in timeline
+/// picture coordinates. Inverse sampling moves the overlay *with*, not against, the feature.
+pub fn overlay_warp(tracking: &[TrackData], frame: i64) -> Option<PictureWarp> {
+    let motion = tracking
+        .iter()
+        .find(|t| t.tracker_type == TrackerType::MatchMove)?
+        .lock_matrix(frame)?;
+    Some(PictureWarp {
+        matrix: inverse(&motion)?,
+        zoom: 1.0,
+    })
+}
+
+/// Rebase a source path to the overlay's first frame. The overlay's existing placement at
+/// that frame stays unchanged; every subsequent matrix moves it with the tracked feature.
+pub fn overlay_track(source: &TrackData, offset: usize, duration: usize) -> Option<TrackData> {
+    let end = offset.checked_add(duration)?;
+    if duration == 0 || end > source.analyzed_frames.len() {
+        return None;
+    }
+    let base = inverse(&source.analyzed_frames[offset].matrix)?;
+    let mut result = source.clone();
+    result.tracker_type = TrackerType::MatchMove;
+    result.analyzed_frames = source.analyzed_frames[offset..end]
+        .iter()
+        .enumerate()
+        .map(|(i, f)| FrameTransform {
+            frame_number: i as i64,
+            matrix: multiply(&f.matrix, &base),
+        })
+        .collect();
+    Some(result)
 }
 
 /// The zoom for a stabilized picture. `AutoZoom` is the smallest zoom (about the centre) at which

@@ -62,9 +62,20 @@ impl Tokens {
         let size = vocab
             .values()
             .filter_map(Value::as_u64)
-            .chain(added.iter().filter_map(|t| t.get("id").and_then(Value::as_u64)))
+            .chain(
+                added
+                    .iter()
+                    .filter_map(|t| t.get("id").and_then(Value::as_u64)),
+            )
             .max()
-            .map_or(0, |m| m as usize + 1);
+            .unwrap_or(0);
+        // Safeguard against an untrusted local tokenizer asking for an enormous allocation.
+        if size >= 65_536 {
+            return Err(AsrError::msg(
+                "tokenizer vocabulary is larger than Whisper supports",
+            ));
+        }
+        let size = size as usize + 1;
         let mut pieces: Vec<Option<Vec<u8>>> = vec![None; size];
         for (piece, id) in vocab {
             let Some(id) = id.as_u64().map(|i| i as usize).filter(|i| *i < size) else {
@@ -128,7 +139,10 @@ impl Tokens {
 
     /// The language token of `code` ("en", "de"...).
     pub fn language(&self, code: &str) -> Option<u32> {
-        self.languages.iter().find(|(c, _)| c == code).map(|(_, id)| *id)
+        self.languages
+            .iter()
+            .find(|(c, _)| c == code)
+            .map(|(_, id)| *id)
     }
 
     /// Whether the model knows more than one language (it has language tokens to start with).
@@ -140,6 +154,12 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_token_id_is_rejected_before_allocation() {
+        let json = serde_json::json!({"model":{"vocab":{"a":999999999999u64}},"added_tokens":[]});
+        assert!(Tokens::from_json(&json.to_string()).is_err());
+    }
 
     /// A tokenizer of a few pieces, written as the real file is.
     pub(crate) fn tiny_json() -> String {
@@ -164,7 +184,10 @@ mod tests {
     #[test]
     fn the_special_numbers_are_found_by_name() {
         let t = Tokens::from_json(&tiny_json()).unwrap();
-        assert_eq!((t.sot, t.eot, t.no_timestamps, t.timestamp_begin), (11, 10, 15, 16));
+        assert_eq!(
+            (t.sot, t.eot, t.no_timestamps, t.timestamp_begin),
+            (11, 10, 15, 16)
+        );
         assert_eq!(t.transcribe, Some(14));
         assert_eq!(t.language("de"), Some(13));
         assert_eq!(t.language("fr"), None);
@@ -190,8 +213,12 @@ mod tests {
     fn a_tokenizer_that_lacks_what_is_needed_is_refused_in_words() {
         assert!(Tokens::from_json("not json").is_err());
         assert!(Tokens::from_json("{}").is_err());
-        let no_sot = r#"{"added_tokens":[{"id":1,"content":"<|endoftext|>"}],"model":{"vocab":{"a":0}}}"#;
+        let no_sot =
+            r#"{"added_tokens":[{"id":1,"content":"<|endoftext|>"}],"model":{"vocab":{"a":0}}}"#;
         let e = Tokens::from_json(no_sot).unwrap_err().to_string();
-        assert!(e.contains("notimestamps") || e.contains("startoftranscript"), "{e}");
+        assert!(
+            e.contains("notimestamps") || e.contains("startoftranscript"),
+            "{e}"
+        );
     }
 }

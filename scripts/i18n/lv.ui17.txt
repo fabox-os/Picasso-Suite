@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|MI montāža / MCP
+Connect an MCP-compatible AI client|Savienot MI klientu ar MCP atbalstu
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Mākoņa montāža izmanto jūsu MCP klienta API atslēgu un modeli. Picasso tiltam nevajag piekļuves datus vai tīkla portu.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Mākoņa subtitri izmanto atsevišķu izvēles pakalpojumu sadaļā Izveidot subtitrus no audio. Lokālie modeļi ir pēc izvēles un nav iekļauti.
+1. Dedicated project workspace|1. Projekta darba mape
+Choose workspace…|Izvēlēties mapi…
+Not selected|Nav izvēlēts
+Copy your saved project and media into this folder to scope the client's access.|Kopējiet saglabāto projektu un failus šajā mapē, lai ierobežotu klienta piekļuvi.
+2. Picasso bridge executable|2. Picasso tilta programma
+Choose executable…|Izvēlēties programmu…
+Select an installed bridge|Izvēlieties uzstādītu tiltu
+3. Client connection|3. Klienta savienojums
+Copy MCP configuration|Kopēt MCP iestatījumus
+Show configuration|Rādīt iestatījumus
+4. Open an AI-edited snapshot|4. Atvērt MI rediģētu kopiju
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Klients rediģē atsevišķu projektu. Saglabāto kopiju atveriet pats; jūsu projekts nekad nemainās pats.
+Save the current project first.|Vispirms saglabājiet projektu.
+Open saved snapshot…|Atvērt saglabāto kopiju…
+5. Review and apply to this project|5. Pārskatīt un lietot šim projektam
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Eksportējiet pamata kopiju. Palūdziet klientam izmaiņu pieprasījumu (.picasso-edit.json), pārskatiet to un lietojiet kā vienu atsaucamu soli.
+Export review base…|Eksportēt pamatu…
+Review edit request…|Pārskatīt pieprasījumu…
+Color Keyframes|Krāsu atslēgkadri
+Parameter|Parametrs
+Value|Vērtība
+Exposure (stops)|Ekspozīcija (pakāpes)
+Linear|Lineāra
+Smooth|Gluda
+◆ Update key|◆ Atjaunot atslēgu
+◇ Add key|◇ Pievienot atslēgu
+← Previous|← Iepriekšējā
+Next →|Nākamā →
+Frame {} / {}|Kadrs {} / {}
+{} key(s) · click graph to scrub|{} atslēgas · klikšķiniet grafikā, lai ritinātu
+Audio output buses|Audio izvades kopnes
+Stereo submixes → Main|Stereo apakšmiksi → Galvenā
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Katram celiņam ir viena izvade. Kopnes līmenis, balanss, klusināšana un inserti ietekmē atskaņošanu un eksportu. Fiziskā izvade paliek izvēlētā stereo ierīce.
+Buses|Kopnes
++ Add bus|+ Pievienot kopni
+Name|Vārds
+Output|Izvade
+Main|Galvenā
+Balance|Balanss
+Mute bus|Klusināt kopni
+Bus equalizer|Kopnes ekvalaizers
+Bus dynamics|Kopnes dinamika
+Bus inserts ({})|Kopnes inserti ({})
+Add sound effect|Pievienot efektu
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Inserti apstrādā visu kopni pirms līmeņa un balansa. Lietojiet, lai dzirdētu un saglabātu. 1× salikti klipi patur savus insertus. Paātrinātus vai apgrieztus vispirms apvienojiet.
+Apply|Lietot
+Remove bus|Noņemt kopni
+Track outputs|Celiņu izvades
+{} track(s) → {}|{} celiņi → {}
+Ring out after last clip (extend timeline)|Ļaut izskanēt astei pēc pēdējā klipa
+Up|Augšup
+Down|Lejup
+Drive|Drive
+Ceiling|Griesti
+Search for a menu command|Meklēt izvēlnes komandu
+Matching menu commands|Atrastās komandas
+No commands match your search|Neviena komanda neatbilst
+Source Tape|Avota lente
+Pool order · picture and audio|Failu secība · attēls un skaņa
+Play tape|Atskaņot
+Previous clip|Iepriekšējais klips
+Next clip|Nākamais klips
+In|Sāk.
+Out|Beig.
+Clear|Notīrīt
+Full source|Viss klips
+Shot Match - Reference Still|Kadru saskaņošana - Atsauces attēls
+Match a shot to a gallery reference|Saskaņot kadru ar galerijas attēlu
+Robust dark/light and median channel matching, applied in a new editable node.|Saskaņo ēnas, gaišumus un kanālu mediānas jaunā rediģējamā mezglā.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Izvēlieties attēlu ar līdzīgu gaismu un kadrējumu; tā nav kalibrēšana ar krāsu karti.
+Reference still|Atsauces attēls
+Grab current frame as reference|Ņemt pašreizējo kadru
+Match strength|Stiprums
+Add match node|Pievienot mezglu
+Color Warper - Hue / Saturation|Krāsu deformētājs - Tonis / Piesātinājums
+HUE / SATURATION MESH|TOŅA / PIESĀTINĀJUMA TĪKLS
+Move a point to change nearby colours; the centre stays neutral.|Pārvietojiet punktu, lai mainītu tuvās krāsas; centrs paliek neitrāls.
+Preserve luminance|Saglabāt spilgtumu
+Hue (degrees)|Tonis (grādi)
+Saturation|Piesātinājums
+Reset selected|Atiestatīt punktu
+Double-click any point to restore its original colour.|Dubultklikšķis uz punkta atjauno sākotnējo krāsu.
+BRANCHED COMPOSITION|SAZAROTA KOMPOZĪCIJA
+SERIAL COMPOSITION|SECĪGA KOMPOZĪCIJA
++ Add tool…|+ Rīks…
+Edit merge…|Rediģēt apvienošanu…
++ Split / Merge|+ Sadalīt / Apvienot
+{} effect(s) · select a node to edit|{} efekti · izvēlieties rediģējamo mezglu
+Clip Blur Effects|Klipa izpludinājumi
+Clip-level native effects. Order and composition routing are available in Spectra.|Klipa iebūvētie efekti. Secību un maršrutu maina sadaļā Spectra.
+Add effect|Pievienot
+Open Spectra|Atvērt Spectra
+Enable effect|Ieslēgt efektu
+Remove this effect|Noņemt efektu
+Optional local speech recognition|Lokālā runa (izvēles)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Atslēgas pie {} s · ◇ pievieno / ◆ noņem pie atskaņošanas galviņas; starp tām lineāri.
+Selected: {}° / {}%|Punkts: {}° / {}%
+Primaries|Primārie

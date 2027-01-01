@@ -71,23 +71,24 @@ pub struct EdlEvent {
     pub duration: u64,
 }
 
-/// Frames of a `HH:MM:SS:FF` (or `;` drop-frame) timecode.
-fn frames(fps: Fps, tc: &str) -> Option<u64> {
-    let parts: Vec<u64> = tc
-        .split([':', ';', '.'])
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    let [h, m, s, f] = parts[..] else {
+/// Frames of a timecode, including CMX files carrying the drop-frame flag with colon separators.
+fn frames(fps: Fps, tc: &str, drop: bool) -> Option<u64> {
+    let mut tc = tc.replace('.', ":");
+    if drop && !tc.contains(';') {
+        let at = tc.rfind(':')?;
+        tc.replace_range(at..at + 1, ";");
+    }
+    if tc.contains(';') && !matches!(fps, Fps::FPS_2997 | Fps::FPS_5994) {
         return None;
-    };
-    let n = fps.nominal();
-    (m < 60 && s < 60 && f < n.max(1)).then(|| ((h * 60 + m) * 60 + s) * n + f)
+    }
+    fps.parse_timecode(&tc)
 }
 
-/// Reads the events of an EDL. Record times are made relative to the first event's, so a list
-/// that starts at 01:00:00:00 (or anywhere) lands at the start of the timeline. Lines that are
-/// not events are skipped; a list without events is an error.
-pub fn parse_edl(text: &str, fps: Fps) -> Result<Vec<EdlEvent>, String> {
+/// The unnormalized record times, needed when the EDL is cut against an already conformed master.
+fn absolute_events(text: &str, fps: Fps, preconformed: bool) -> Result<Vec<EdlEvent>, String> {
+    let drop = text
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("FCM: DROP FRAME"));
     let mut events: Vec<EdlEvent> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -107,11 +108,11 @@ pub fn parse_edl(text: &str, fps: Fps) -> Result<Vec<EdlEvent>, String> {
         // The four times are the last four words (a dissolve adds its length before them).
         let times: Vec<u64> = words[words.len() - 4..]
             .iter()
-            .map(|t| frames(fps, t))
+            .map(|t| frames(fps, t, drop))
             .collect::<Option<_>>()
             .ok_or_else(|| format!("a bad timecode in: {line}"))?;
         let (src_in, src_out, rec_in, rec_out) = (times[0], times[1], times[2], times[3]);
-        if rec_out <= rec_in || src_out < src_in {
+        if rec_out <= rec_in || (!preconformed && src_out < src_in) {
             continue;
         }
         let channel = words[2].to_ascii_uppercase();
@@ -129,6 +130,15 @@ pub fn parse_edl(text: &str, fps: Fps) -> Result<Vec<EdlEvent>, String> {
             duration: rec_out - rec_in,
         });
     }
+    if events.is_empty() {
+        return Err("there are no events in the list".into());
+    }
+    Ok(events)
+}
+
+/// Reads the events relative to the first record time for ordinary source-based EDL import.
+pub fn parse_edl(text: &str, fps: Fps) -> Result<Vec<EdlEvent>, String> {
+    let mut events = absolute_events(text, fps, false)?;
     let first = events
         .iter()
         .map(|e| e.record)
@@ -140,10 +150,125 @@ pub fn parse_edl(text: &str, fps: Fps) -> Result<Vec<EdlEvent>, String> {
     Ok(events)
 }
 
+/// Reconstructs editable cuts from one flattened picture-and-sound master. Source timecodes and
+/// reel names are intentionally ignored; the record time identifies the already rendered frame.
+/// If no master timecode is known, the first video event is assumed to start at source frame zero.
+/// Events must describe non-overlapping picture edits; transitions already baked into the master
+/// are not rendered twice. Fails before creating a timeline if any edit is outside the master.
+pub fn preconformed_edl(
+    text: &str,
+    fps: Fps,
+    media: crate::MediaId,
+    master_length: u64,
+    master_timecode: Option<&str>,
+) -> Result<Vec<crate::ImportedTrack>, String> {
+    let mut events: Vec<_> = absolute_events(text, fps, true)?
+        .into_iter()
+        .filter(|e| !e.audio)
+        .collect();
+    events.sort_by_key(|e| e.record);
+    let first = events.first().ok_or("the EDL has no picture cuts")?.record;
+    let origin = match master_timecode {
+        Some(tc) => fps
+            .parse_timecode(tc)
+            .ok_or("the master has invalid timecode")?,
+        None => first,
+    };
+    let mut previous_end = 0;
+    let mut clips = Vec::new();
+    for e in events {
+        let start = e.record.checked_sub(first).ok_or("invalid record range")?;
+        let source_in = e
+            .record
+            .checked_sub(origin)
+            .ok_or("an edit starts before the selected master")?;
+        if start < previous_end {
+            return Err(
+                "overlapping picture events: use a pre-conformed single-track cut EDL".into(),
+            );
+        }
+        if source_in
+            .checked_add(e.duration)
+            .is_none_or(|end| end > master_length)
+        {
+            return Err("an edit extends beyond the selected master".into());
+        }
+        previous_end = start + e.duration;
+        clips.push(crate::ImportedClip {
+            media,
+            name: e.name,
+            start,
+            source_in,
+            duration: e.duration,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only: false, audio_gain_db: None,
+            transition: None,
+        });
+    }
+    Ok(vec![
+        crate::ImportedTrack {
+            kind: TrackKind::Video,
+            muted: false,
+            clips: clips.clone(),
+        },
+        crate::ImportedTrack {
+            kind: TrackKind::Audio,
+            muted: false,
+            clips,
+        },
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Command;
+
+    #[test]
+    fn preconformed_uses_the_record_frames_not_original_reels_and_links_sound() {
+        let text = "001 R1 V C 00:01:00:00 00:01:01:00 01:00:01:00 01:00:02:00
+002 R2 V C 00:00:10:00 00:00:09:00 01:00:03:00 01:00:04:00
+003 R2 A C 00:00:10:00 00:00:11:00 01:00:01:00 01:00:02:00";
+        let tracks = preconformed_edl(
+            text,
+            Fps::FPS_24,
+            crate::MediaId(7),
+            120,
+            Some("01:00:00:00"),
+        )
+        .unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].clips.len(), 2);
+        assert_eq!(tracks[0].clips, tracks[1].clips);
+        let first = &tracks[0].clips[0];
+        let second = &tracks[0].clips[1];
+        assert_eq!((first.start, first.source_in, first.duration), (0, 24, 24));
+        assert_eq!(
+            (second.start, second.source_in, second.duration),
+            (48, 72, 24)
+        );
+        assert!(preconformed_edl(
+            text,
+            Fps::FPS_24,
+            crate::MediaId(7),
+            90,
+            Some("01:00:00:00")
+        )
+        .is_err());
+        let tracks = preconformed_edl(text, Fps::FPS_24, crate::MediaId(7), 120, None).unwrap();
+        assert_eq!(tracks[0].clips[0].source_in, 0);
+    }
+
+    #[test]
+    fn drop_frame_edl_converts_minute_boundaries() {
+        let text = "FCM: DROP FRAME
+001 R1 V C 00:00:59:29 00:01:00:02 01:00:59:29 01:01:00:02";
+        let events = parse_edl(text, Fps::FPS_2997).unwrap();
+        assert_eq!(events[0].duration, 1);
+    }
 
     #[test]
     fn a_timeline_round_trips_through_an_edl() {

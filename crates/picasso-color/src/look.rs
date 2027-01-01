@@ -213,8 +213,8 @@ fn exposure(rgba: &mut [u8], a: f32) {
     }
 }
 
-fn posterize(rgba: &mut [u8], a: f32) {
-    let n = (16.0 - a * 14.0).round().clamp(2.0, 16.0);
+fn posterize(rgba: &mut [u8], a: f32, p: [f32; 9]) {
+    let n = (p[0] - a * (p[0] - p[1].min(p[0]))).round().clamp(2., 64.);
     pointwise(rgba, |c| {
         c.map(|v| ((v.clamp(0.0, 1.0) * n).floor().min(n - 1.0)) / (n - 1.0))
     });
@@ -235,8 +235,8 @@ fn vibrance(rgba: &mut [u8], a: f32) {
     });
 }
 
-fn duotone(rgba: &mut [u8], a: f32) {
-    let (shadow, highlight) = ([0.07, 0.05, 0.30], [1.0, 0.82, 0.5]);
+fn duotone(rgba: &mut [u8], a: f32, p: [f32; 9]) {
+    let (shadow, highlight) = ([p[0], p[1], p[2]], [p[3], p[4], p[5]]);
     pointwise(rgba, |c| {
         let y = luma(c).clamp(0.0, 1.0);
         let tone = [0, 1, 2].map(|i| mix(shadow[i], highlight[i], y));
@@ -245,11 +245,16 @@ fn duotone(rgba: &mut [u8], a: f32) {
 }
 
 fn luma_key(rgba: &mut [u8], a: f32) {
+    luma_key_with(rgba, a, 0.1, false);
+}
+
+pub(crate) fn luma_key_with(rgba: &mut [u8], a: f32, softness: f32, invert: bool) {
     // The picture is kept where it is brighter than a threshold (softly).
-    let (low, soft) = (a * 0.9, 0.1);
+    let (low, soft) = (a * 0.9, softness.max(0.001));
     for px in rgba.chunks_exact_mut(4) {
         let y = luma(rgb_of(px));
         let matte = smoothstep(low - soft, low, y);
+        let matte = if invert { 1.0 - matte } else { matte };
         px[3] = (f32::from(px[3]) * matte).round() as u8;
     }
 }
@@ -278,9 +283,9 @@ fn value_noise(t: f32, seed: u32) -> f32 {
     a + (b - a) * f
 }
 
-fn flicker(rgba: &mut [u8], a: f32, frame: u64, rate: f32) {
+fn flicker(rgba: &mut [u8], a: f32, frame: u64, rate: f32, p: [f32; 9]) {
     let t = frame as f32 / rate;
-    let (freq, random) = (8.0, 0.7);
+    let (freq, random) = (p[0], p[1]);
     let wave = (std::f32::consts::TAU * freq * t).sin();
     let noise = value_noise(freq * t, 1);
     let gain = (1.0 + a * 0.5 * (wave * (1.0 - random) + noise * random)).max(0.0);
@@ -289,9 +294,9 @@ fn flicker(rgba: &mut [u8], a: f32, frame: u64, rate: f32) {
 
 // ---- distortions ----
 
-fn twirl(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let radius = (0.28 * h as f32).max(1.0);
+fn twirl(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
+    let radius = (p[2] * h as f32).max(1.0);
     let angle = a * std::f32::consts::TAU;
     remap(rgba, w, h, &move |x, y| {
         let (px, py) = (x - cx, y - cy);
@@ -306,9 +311,9 @@ fn twirl(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn bulge(rgba: &mut [u8], w: usize, h: usize, exponent: f32) {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let radius = (0.28 * h as f32).max(1.0);
+fn bulge(rgba: &mut [u8], w: usize, h: usize, exponent: f32, p: [f32; 9]) {
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
+    let radius = (p[2] * h as f32).max(1.0);
     remap(rgba, w, h, &move |x, y| {
         let (px, py) = (x - cx, y - cy);
         let r = px.hypot(py);
@@ -320,15 +325,15 @@ fn bulge(rgba: &mut [u8], w: usize, h: usize, exponent: f32) {
     });
 }
 
-fn kaleidoscope(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let segments = (2.0 + (a * 10.0).round()).max(2.0);
+fn kaleidoscope(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
+    let segments = (2.0 + (a * p[2]).round()).max(2.0);
     let segment = std::f32::consts::TAU / segments;
     let (wf, hf) = (w as f32, h as f32);
     remap(rgba, w, h, &move |x, y| {
         let (px, py) = (x - cx, y - cy);
         let r = px.hypot(py);
-        let mut ang = modulo(py.atan2(px), segment);
+        let mut ang = modulo(py.atan2(px) - p[3].to_radians(), segment);
         if ang > 0.5 * segment {
             ang = segment - ang; // every other copy mirrored: seamless edges
         }
@@ -403,9 +408,9 @@ fn camera_shake(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, rate: f
 
 // ---- looks ----
 
-fn scanlines(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let spacing = (4.0 * h as f32 / 1080.0).max(2.0);
-    let thickness = 0.5;
+fn scanlines(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let spacing = (p[0] * h as f32 / 1080.).max(2.);
+    let thickness = p[1];
     par_pixels(rgba, w, h, &|_, y, px| {
         let s = y as f32 + 0.5;
         let phase = fract(s / spacing) * spacing;
@@ -418,9 +423,9 @@ fn scanlines(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn halftone(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let cell = (8.0 * h as f32 / 1080.0).max(1.5);
-    let (sn, cs) = 45f32.to_radians().sin_cos();
+fn halftone(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let cell = (p[0] * h as f32 / 1080.).max(1.5);
+    let (sn, cs) = p[1].to_radians().sin_cos();
     let (ox, oy) = (w as f32 / 2.0, h as f32 / 2.0);
     let original = rgba.to_vec();
     let src = Src {
@@ -444,16 +449,19 @@ fn halftone(rgba: &mut [u8], w: usize, h: usize, a: f32) {
             [0.0; 3]
         };
         let ink = 1.0 - luma(straight).clamp(0.0, 1.0);
-        let radius = ink.sqrt() * std::f32::consts::FRAC_1_SQRT_2 * cell;
+        let radius = ink.sqrt() * std::f32::consts::FRAC_1_SQRT_2 * cell * p[2];
         let d = (qx - cqx).hypot(qy - cqy) * cell;
         let dot = 1.0 - smoothstep(radius - 0.5, radius + 0.5, d);
         let orig = rgb_of(px);
-        set_rgb(px, orig.map(|v| mix(v, 1.0 - dot, a)));
+        set_rgb(
+            px,
+            [0, 1, 2].map(|i| mix(orig[i], (1. - dot) + p[3 + i] * dot, a)),
+        );
     });
 }
 
-fn pixelate_hexagons(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let cell = ((4.0 + a * 60.0) * h as f32 / 1080.0).max(2.0);
+fn pixelate_hexagons(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let cell = ((4.0 + a * p[0]) * h as f32 / 1080.).max(2.);
     let (ox, oy) = (w as f32 / 2.0, h as f32 / 2.0);
     let (rx, ry) = (1.0f32, 1.732_050_8f32);
     remap(rgba, w, h, &move |x, y| {
@@ -472,8 +480,8 @@ fn pixelate_hexagons(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     });
 }
 
-fn pixelate_dots(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let cell = ((4.0 + a * 60.0) * h as f32 / 1080.0).max(2.0);
+fn pixelate_dots(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let cell = ((4.0 + a * p[0]) * h as f32 / 1080.).max(2.);
     let (ox, oy) = (w as f32 / 2.0, h as f32 / 2.0);
     let original = rgba.to_vec();
     let src = Src {
@@ -490,18 +498,18 @@ fn pixelate_dots(rgba: &mut [u8], w: usize, h: usize, a: f32) {
         );
         // Round dots, antialiased over one pixel, on black.
         let d = (qx - cqx).hypot(qy - cqy) * cell;
-        let cover = 1.0 - smoothstep(0.47 * cell - 0.5, 0.47 * cell + 0.5, d);
+        let cover = 1.0 - smoothstep(p[1] * cell - 0.5, p[1] * cell + 0.5, d);
         put(px, [c[0] * cover, c[1] * cover, c[2] * cover, c[3]]);
     });
 }
 
-fn pencil_sketch(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn pencil_sketch(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let mut blurred = rgba.to_vec();
     gaussian(
         &mut blurred,
         w,
         h,
-        (8.0 * h as f32 / 1080.0).round().max(2.0) as usize,
+        (p[0] * h as f32 / 1080.).round().max(2.) as usize,
     );
     for (px, b) in rgba.chunks_exact_mut(4).zip(blurred.chunks_exact(4)) {
         let c = rgb_of(px);
@@ -509,7 +517,7 @@ fn pencil_sketch(rgba: &mut [u8], w: usize, h: usize, a: f32) {
         // Colour dodge of the grey picture with its blurred inverse: flat areas become paper
         // white, edges lines. Strength 100 % is three times the plain dodge's darkness.
         let sketch = (g / bl.max(1e-3)).clamp(0.0, 1.0);
-        let sketch = (1.0 - (1.0 - sketch) * 3.0).clamp(0.0, 1.0);
+        let sketch = (1. - (1. - sketch) * p[1]).clamp(0., 1.);
         set_rgb(px, c.map(|v| mix(v, sketch, a)));
     }
 }
@@ -641,28 +649,29 @@ pub(crate) fn apply(
     rgba: &mut [u8],
     w: usize,
     h: usize,
-    frame: u64,
-    rate: f32,
+    time: (u64, f32),
+    p: [f32; 9],
 ) {
+    let (frame, rate) = time;
     match kind {
         EffectKind::Exposure => exposure(rgba, a),
-        EffectKind::Posterize => posterize(rgba, a),
+        EffectKind::Posterize => posterize(rgba, a, p),
         EffectKind::Vibrance => vibrance(rgba, a),
-        EffectKind::Duotone => duotone(rgba, a),
+        EffectKind::Duotone => duotone(rgba, a, p),
         EffectKind::LumaKey => luma_key(rgba, a),
-        EffectKind::Flicker => flicker(rgba, a, frame, rate),
-        EffectKind::Twirl => twirl(rgba, w, h, a),
-        EffectKind::Bulge => bulge(rgba, w, h, 0.7 * a),
-        EffectKind::Pinch => bulge(rgba, w, h, -0.7 * a),
-        EffectKind::Kaleidoscope => kaleidoscope(rgba, w, h, a),
+        EffectKind::Flicker => flicker(rgba, a, frame, rate, p),
+        EffectKind::Twirl => twirl(rgba, w, h, a, p),
+        EffectKind::Bulge => bulge(rgba, w, h, 0.7 * a, p),
+        EffectKind::Pinch => bulge(rgba, w, h, -0.7 * a, p),
+        EffectKind::Kaleidoscope => kaleidoscope(rgba, w, h, a, p),
         EffectKind::MirrorSplit => mirror_split(rgba, w, h, a),
         EffectKind::Tile => tile(rgba, w, h, a),
         EffectKind::CameraShake => camera_shake(rgba, w, h, a, frame, rate),
-        EffectKind::Scanlines => scanlines(rgba, w, h, a),
-        EffectKind::Halftone => halftone(rgba, w, h, a),
-        EffectKind::HexagonPixelate => pixelate_hexagons(rgba, w, h, a),
-        EffectKind::DotPixelate => pixelate_dots(rgba, w, h, a),
-        EffectKind::PencilSketch => pencil_sketch(rgba, w, h, a),
+        EffectKind::Scanlines => scanlines(rgba, w, h, a, p),
+        EffectKind::Halftone => halftone(rgba, w, h, a, p),
+        EffectKind::HexagonPixelate => pixelate_hexagons(rgba, w, h, a, p),
+        EffectKind::DotPixelate => pixelate_dots(rgba, w, h, a, p),
+        EffectKind::PencilSketch => pencil_sketch(rgba, w, h, a, p),
         EffectKind::Abstraction => abstraction(rgba, w, h, a),
         EffectKind::Prism => prism(rgba, w, h, a),
         _ => {}

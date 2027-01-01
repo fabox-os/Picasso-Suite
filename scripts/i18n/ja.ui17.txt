@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI編集 / MCP設定
+Connect an MCP-compatible AI client|MCP対応のAIクライアントを接続
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|クラウド編集はMCPクライアントのAPIキーとモデルを使います。Picassoブリッジには認証情報もネットワークポートも不要です。
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|クラウド字幕は「音声から字幕を作成」の別の任意サービスを使います。ローカルモデルは任意で、同梱されません。
+1. Dedicated project workspace|1. プロジェクト専用の作業フォルダ
+Choose workspace…|フォルダを選択…
+Not selected|未選択
+Copy your saved project and media into this folder to scope the client's access.|クライアントのアクセスを限定するため、保存したプロジェクトと素材をこのフォルダにコピーします。
+2. Picasso bridge executable|2. Picassoブリッジの実行ファイル
+Choose executable…|実行ファイルを選択…
+Select an installed bridge|インストール済みのブリッジを選択
+3. Client connection|3. クライアント接続
+Copy MCP configuration|MCP設定をコピー
+Show configuration|設定を表示
+4. Open an AI-edited snapshot|4. AIが編集したコピーを開く
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|クライアントは別のプロジェクトを編集します。保存されたコピーは自分で開きます。今のプロジェクトは自動では変わりません。
+Save the current project first.|先にプロジェクトを保存してください。
+Open saved snapshot…|保存コピーを開く…
+5. Review and apply to this project|5. 確認してこのプロジェクトに適用
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|基準コピーを書き出します。クライアントに編集リクエスト（.picasso-edit.json）を作らせ、確認して1回の取り消しで戻せる形で適用します。
+Export review base…|基準を書き出す…
+Review edit request…|リクエストを確認…
+Color Keyframes|カラーキーフレーム
+Parameter|項目
+Value|値
+Exposure (stops)|露出（段）
+Linear|直線
+Smooth|なめらか
+◆ Update key|◆ キーを更新
+◇ Add key|◇ キーを追加
+← Previous|← 前へ
+Next →|次へ →
+Frame {} / {}|フレーム {} / {}
+{} key(s) · click graph to scrub|キー{}個 · グラフをクリックして移動
+Audio output buses|音声出力バス
+Stereo submixes → Main|ステレオサブミックス → メイン
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|各トラックの出力は1つです。バスの音量、バランス、ミュート、インサートは再生と書き出しに反映されます。実際の出力は選択中のステレオ機器です。
+Buses|バス
++ Add bus|+ バスを追加
+Name|名前
+Output|出力先
+Main|メイン
+Balance|バランス
+Mute bus|バスをミュート
+Bus equalizer|バスのEQ
+Bus dynamics|バスのダイナミクス
+Bus inserts ({})|バスのインサート（{}）
+Add sound effect|効果を追加
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|インサートは音量とバランスの前でバス全体を処理します。適用すると試聴して保存できます。1×の複合クリップは内部のインサートを保ちます。速度変更や逆再生は先にバウンスしてください。
+Apply|適用
+Remove bus|バスを削除
+Track outputs|トラックの出力先
+{} track(s) → {}|{}トラック → {}
+Ring out after last clip (extend timeline)|最後のクリップ後も余韻を残す
+Up|上へ
+Down|下へ
+Drive|ドライブ
+Ceiling|上限
+Search for a menu command|メニューコマンドを検索
+Matching menu commands|一致したコマンド
+No commands match your search|一致するコマンドはありません
+Source Tape|ソーステープ
+Pool order · picture and audio|素材順 · 映像と音声
+Play tape|再生
+Previous clip|前のクリップ
+Next clip|次のクリップ
+In|イン
+Out|アウト
+Clear|消去
+Full source|全体
+Shot Match - Reference Still|ショットマッチ - 参照スチル
+Match a shot to a gallery reference|ギャラリーのスチルに色を合わせる
+Robust dark/light and median channel matching, applied in a new editable node.|各チャンネルの暗部・明部・中央値を新しいノードで合わせます。
+Choose a still with comparable lighting and framing; not a colour chart calibration.|光と構図が近いスチルを選んでください。カラーチャートでの校正ではありません。
+Reference still|参照スチル
+Grab current frame as reference|今のフレームを参照に
+Match strength|適用の強さ
+Add match node|ノードを追加
+Color Warper - Hue / Saturation|カラーワーパー - 色相 / 彩度
+HUE / SATURATION MESH|色相 / 彩度メッシュ
+Move a point to change nearby colours; the centre stays neutral.|点を動かすと近い色が変わります。中心は無彩色のままです。
+Preserve luminance|輝度を保つ
+Hue (degrees)|色相（度）
+Saturation|彩度
+Reset selected|点をリセット
+Double-click any point to restore its original colour.|点をダブルクリックすると元の色に戻ります。
+BRANCHED COMPOSITION|分岐コンポジション
+SERIAL COMPOSITION|直列コンポジション
++ Add tool…|+ ツール追加…
+Edit merge…|合成を編集…
++ Split / Merge|+ 分岐 / 合成
+{} effect(s) · select a node to edit|効果{}個 · 編集するノードを選択
+Clip Blur Effects|クリップのブラー
+Clip-level native effects. Order and composition routing are available in Spectra.|クリップの内蔵効果です。順序と接続はSpectraで変更します。
+Add effect|追加
+Open Spectra|Spectraを開く
+Enable effect|効果を有効化
+Remove this effect|この効果を削除
+Optional local speech recognition|ローカル音声認識（任意）
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{}秒のキー · 再生ヘッドで◇追加 / ◆削除。キー間は直線で補間します。
+Selected: {}° / {}%|選択: {}° / {}%
+Primaries|プライマリー

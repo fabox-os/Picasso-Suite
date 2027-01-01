@@ -8,9 +8,13 @@ rust-version.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10" # MIT OR Apache-2.0; approval fingerprint
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libloading = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.4", features = ["signal", "process"] }
 
 [build-dependencies]
 cc = "1"

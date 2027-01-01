@@ -233,7 +233,10 @@ impl StudioApp {
 
     /// Says that a control is not built yet, in the status line.
     pub(crate) fn planned(&mut self, what: &str) {
-        self.info(format!("{what} is planned and does not work yet"));
+        // Old toolbar hitboxes share a semantic dispatcher rather than silently doing nothing.
+        if !self.workspace_toolbar_action(what) {
+            self.info(format!("{what} is not implemented in this build"));
+        }
     }
 
     // ----- title and menu row -----
@@ -333,19 +336,15 @@ impl StudioApp {
             );
         }
 
-        // What just happened.
-        if !self.status.text.is_empty() {
-            let color = if self.status.error {
-                theme::ERROR
-            } else {
-                theme::TEXT_DIM
-            };
+        // Only what went wrong is written here; like Resolve, the menu bar keeps no note of what
+        // just happened (the session log still has it).
+        if self.status.error && !self.status.text.is_empty() {
             crate::i18n::paint_text(&painter,
                 s.p(1700.0, 19.0),
                 Align2::RIGHT_CENTER,
                 &self.status.text,
                 regular(15.0),
-                color,
+                theme::ERROR,
             );
         }
 
@@ -920,12 +919,15 @@ impl StudioApp {
             );
         };
         let mut clicked = None;
+        let active_page = self.page;
         let mut item = |ui: &mut Ui, icon_x: f32, it: &ToolbarItem, n: (bool, usize)| -> f32 {
             let label_x = icon_x + 22.0 * R;
             let end = label_x + width(it.label);
             let rect = s.r(icon_x - 14.0 * R, top + 2.0, end + 6.0 * R, top + 37.0 * R);
-            let r = ui.interact(rect, ui.id().with(("toolbar", n.0, n.1)), Sense::click());
-            let color = if it.lit {
+            let unavailable = matches!((active_page,it.label),(Page::Deliver,"Tape")) || (cfg!(target_arch="wasm32") && it.label=="Clone Tool") || (cfg!(target_arch="wasm32") && it.label=="Asset Library");
+            let r = ui.interact(rect, ui.id().with(("toolbar", n.0, n.1)), if unavailable { Sense::hover() } else { Sense::click() });
+            let r = if unavailable { r.on_hover_text("Unavailable in this build") } else { r };
+            let color = if unavailable { Color32::from_rgb(77,80,84) } else if it.lit {
                 Color32::from_rgb(244, 246, 248)
             } else if r.hovered() {
                 theme::ICON_HOVER
@@ -1109,33 +1111,37 @@ impl StudioApp {
         match (page, name) {
             #[cfg(not(target_arch = "wasm32"))]
             (_, "Asset Library") => self.asset_library.show(ctx, false),
-            (P::Edit, "Media Pool") => {
-                self.effects_library_open = false;
-                ctx.request_repaint();
-            }
-            (P::Edit, "Effects") => {
-                self.effects_library_open = !self.effects_library_open;
-                ctx.request_repaint();
-            }
-            (_, "Media Pool") | (_, "Media Storage") => self.import_dialog(ctx),
-            (_, "Effects") if page != P::Color => self.page = P::Effects,
-            (_, "Effects") => self.page = P::Effects,
-            (_, "Quick Export") | (P::Deliver, _) if name != "Clips" && name != "Tape" => {
-                self.page = P::Deliver
-            }
-            (_, "Mixer") => self.page = P::Audio,
-            (_, "Inspector") => {
-                if page == P::Edit {
-                    self.inspector_open = !self.inspector_open;
-                } else {
-                    self.do_act(ctx, Act::ShowInspector);
-                }
-            }
-            (_, "Keyframes") if page == P::Edit => self.inspector_open = true,
-            (_, "LUTs") => self.lut_dialog(ctx),
-            (_, "Timeline") => self.page = P::Edit,
-            (_, "Capture") => self.page = P::Capture,
-            (_, other) => self.planned(other),
+            #[cfg(not(target_arch="wasm32"))]
+            (P::Media,"Clone Tool") => self.open_clone_tool(ctx),
+            (P::Media,"Media Storage") => self.media.toggle_storage(),
+            (P::Media,"Audio") => self.media.toggle_audio_display(),
+            (P::Media,"Metadata" | "Inspector") => self.open_media_notes(),
+            (P::Capture,"Photo Album" | "Effects" | "Inspector" | "Quick Export") => self.photo_top_action(ctx,name),
+            (P::Edit,"Media Pool") => { self.effects_library_open=false; ctx.request_repaint(); },
+            (P::Edit,"Effects") => { self.effects_library_open=!self.effects_library_open; ctx.request_repaint(); },
+            (P::Effects,"Effects" | "Nodes") => self.open_compositing_tool(ctx),
+            (P::Effects,"Spline" | "Keyframes") => { self.go_to_page(P::Edit); self.inspector_open=true; },
+            (P::Color,"Gallery") => self.toggle_gallery_search(),
+            (P::Color,"Nodes") => { self.workspace_toolbar_action(name); },
+            (P::Color,"Lightbox") => self.do_act(ctx,Act::ToggleLightbox),
+            (_,"Clips" | "Index" | "Edit Index") => self.do_act(ctx,Act::ShowEditIndex),
+            (_,"Media Pool" | "Media Storage") => self.import_dialog(ctx),
+            (_,"Effects") => self.go_to_page(P::Effects),
+            (_,"Quick Export") => self.do_act(ctx,Act::QuickExport),
+            (P::Deliver,"Render Queue" | "Render Settings") | (P::Audio,"Mixer" | "Meters" | "Groups") => { self.workspace_toolbar_action(name); },
+            (_,"Mixer") => self.go_to_page(P::Audio),
+            (_,"ADR") => self.do_act(ctx,Act::Adr),
+            (_,"Sound Library") => self.do_act(ctx,Act::SoundLibrary),
+            (P::Audio,"Inspector") => self.do_act(ctx,Act::TrackEq),
+            (P::Effects,"Inspector") => self.open_compositing_tool(ctx),
+            (_,"Inspector") if page==P::Edit => self.inspector_open=!self.inspector_open,
+            (_,"Inspector" | "Keyframes") => self.do_act(ctx,Act::ShowInspector),
+            (_,"Metadata") => self.open_media_notes(),
+            (_,"LUTs") => self.lut_dialog(ctx),
+            (_,"Timeline") => self.go_to_page(P::Edit),
+            (_,"Capture") => self.go_to_page(P::Capture),
+            _ => {}, // The explicitly unavailable entries are not clickable.
+
         }
     }
 }

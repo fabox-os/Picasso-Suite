@@ -23,6 +23,50 @@ pub(crate) fn translate_frame(ctx: &Context) {
     translate_frame_in(ctx, super::current());
 }
 
+/// Arabic table entries are pre-shaped and reversed per logical paragraph. A normal left-to-right
+/// wrap puts the end of the paragraph at the top. Build lines starting at the visual right end,
+/// checking the width with the same font. Explicit paragraphs remain in sequence. Do not split
+/// overlong words (or mirror the surrounding workspace) here.
+fn arabic_wrapped_text(
+    text: &str,
+    width: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Option<String> {
+    if !width.is_finite() || width <= 0.0 || !text.chars().any(|c| matches!(c, '\u{0600}'..='\u{06ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}')) { return None; }
+    let mut output = Vec::new();
+    let mut changed = false;
+    for paragraph in text.split('\n') {
+        if measure(paragraph) <= width {
+            output.push(paragraph.to_owned());
+            continue;
+        }
+        let mut line = String::new();
+        for word in paragraph
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            if measure(word) > width {
+                return None;
+            }
+            let candidate = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{word} {line}")
+            };
+            if !line.is_empty() && measure(&candidate) > width {
+                output.push(std::mem::replace(&mut line, word.to_owned()));
+                changed = true;
+            } else {
+                line = candidate;
+            }
+        }
+        output.push(line);
+    }
+    changed.then(|| output.join("\n"))
+}
+
 pub(crate) fn translate_frame_in(ctx: &Context, language: Language) {
     if language == Language::English {
         return;
@@ -76,6 +120,27 @@ pub(crate) fn translate_frame_in(ctx: &Context, language: Language) {
             .iter()
             .map(|(_, _, job, was)| {
                 let galley = fonts.layout_job(job.clone());
+                if language == Language::Arabic && galley.rows.len() > 1 && !galley.elided {
+                    let format = job.sections[0].format.clone();
+                    if let Some(text) = arabic_wrapped_text(&job.text, job.wrap.max_width, |text| {
+                        fonts
+                            .layout_job(LayoutJob::single_section(text.to_owned(), format.clone()))
+                            .rect
+                            .width()
+                    }) {
+                        let mut arranged =
+                            LayoutJob::single_section(text, job.sections[0].format.clone());
+                        arranged.wrap = job.wrap.clone();
+                        // Every row was measured against the original width, so prevent a second
+                        // reflow of those explicitly ordered rows.
+                        arranged.wrap.max_width = f32::INFINITY;
+                        arranged.halign = job.halign;
+                        arranged.justify = false;
+                        arranged.break_on_newline = true;
+                        arranged.first_row_min_height = job.first_row_min_height;
+                        return fonts.layout_job(arranged);
+                    }
+                }
                 // A sentence on one row that is wider than the English one is drawn smaller; a short
                 // label never is (see `super::paint_text`).
                 if job.text.chars().count() < super::LONG || galley.rows.len() > 1 {
@@ -104,4 +169,24 @@ pub(crate) fn translate_frame_in(ctx: &Context, language: Language) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wrapped_arabic_reverses_soft_rows_not_explicit_paragraphs() {
+        let measure = |s: &str| s.chars().count() as f32;
+        let ordered = arabic_wrapped_text("ﺙ ﺏ ﺍ\nﺝ ﺡ ﺥ", 1.0, measure).unwrap();
+        assert_eq!(
+            ordered.lines().collect::<Vec<_>>(),
+            ["ﺍ", "ﺏ", "ﺙ", "ﺥ", "ﺡ", "ﺝ"]
+        );
+        assert_eq!(
+            arabic_wrapped_text("ﺙ ﺏ ﺍ", 3.0, measure).unwrap(),
+            "ﺏ ﺍ\nﺙ"
+        );
+        assert!(arabic_wrapped_text("one two three", 3.0, measure).is_none());
+        assert!(arabic_wrapped_text("ﺍﺏﺙ", 1.0, measure).is_none());
+    }
 }

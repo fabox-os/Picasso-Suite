@@ -31,6 +31,10 @@ pub(crate) struct Done {
     pub id: u64,
     pub viewer: ViewerKey,
     pub key: FrameKey,
+    pub result: Result<Rendered, String>,
+}
+
+pub(crate) struct Rendered {
     pub frame: Arc<Frame>,
     /// The picture as the viewer's texture takes it: turning every pixel into egui's colours
     /// costs about a millisecond at 960 x 540, so it is done here too.
@@ -58,32 +62,21 @@ pub(crate) struct Composer {
     done: Option<Done>,
 }
 
-/// Puts the picture of `job` together, or `None` when it cannot be.
-fn compose(job: &Job) -> Option<Done> {
+/// Every request completes with a picture or an explicit error. A failed frame must never
+/// leave the previous picture pretending to represent the requested timeline frame.
+fn compose(job: &Job) -> Done {
     #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
-    let (frame, exact) = picasso_render::render_frame_alpha(
-        &job.project,
-        &job.media,
-        job.key.frame,
-        job.key.width,
-        job.key.height,
-        job.key.alpha,
-    )
-    .ok()?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let slow = started.elapsed() >= crate::render_cache::SLOW;
-    #[cfg(target_arch = "wasm32")]
-    let slow = false;
-    Some(Done {
-        id: job.id,
-        viewer: job.viewer.clone(),
-        key: job.key,
-        image: crate::viewer::color_image(&frame),
-        frame: Arc::new(frame),
-        exact,
-        slow,
-    })
+    let result=picasso_render::render_frame_alpha(
+        &job.project,&job.media,job.key.frame,job.key.width,job.key.height,job.key.alpha,
+    ).map(|(frame,exact)|{
+        #[cfg(not(target_arch = "wasm32"))]
+        let slow=started.elapsed() >= crate::render_cache::SLOW;
+        #[cfg(target_arch = "wasm32")]
+        let slow=false;
+        Rendered { image:crate::viewer::color_image(&frame), frame:Arc::new(frame), exact,slow }
+    }).map_err(|error| error.to_string());
+    Done {id:job.id,viewer:job.viewer.clone(),key:job.key,result}
 }
 
 impl Composer {
@@ -102,7 +95,7 @@ impl Composer {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ctx;
-            self.done = compose(&job);
+            self.done = Some(compose(&job));
         }
     }
 
@@ -210,11 +203,9 @@ mod native {
                     slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            // A picture that cannot be put together leaves the one on show.
-            if let Some(done) = compose(&job) {
-                shared.lock().done = Some(done);
-                ctx.request_repaint();
-            }
+            let done=compose(&job);
+            shared.lock().done = Some(done);
+            ctx.request_repaint();
         }
     }
 }

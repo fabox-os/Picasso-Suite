@@ -1,0 +1,23 @@
+Edit Media Metadata...|Modifier métadonnées...
+Cut at Nearest Beat|Couper au rythme proche
+Cut Selected Clips on Beats|Couper clips au rythme
+Beat and Custom Looks...|Rythme et looks perso...
+Corner Pin (Free)|Coins libres
+Warper (3×3)|Déformation (3×3)
+Production Effects|Effets de production
+Drop Shadow|Ombre portée
+Stop Motion|Stop motion
+Night Vision|Vision nocturne
+Camera Overlays|Surimpressions caméra
+Night Vision Overlay|Cadre vision nocturne
+Binoculars Overlay|Cadre jumelles
+CCTV Overlay|Cadre CCTV
+DSLR Overlay|Cadre DSLR
+Video Camera Overlay|Cadre caméra vidéo
+Video Call Overlay|Cadre appel vidéo
+Drone Overlay|Cadre drone
+Motion Smoothing|Lisser mouvement
+Audio Spectrum Bars|Barres de spectre
+Audio Waveform Line|Ligne de forme d’onde
+Particles|Particules
+Bus Format...|Format de bus...

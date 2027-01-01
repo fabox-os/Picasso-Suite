@@ -124,6 +124,175 @@ pub fn map_to_sdr(rgb: [f32; 3], mapping: HdrMapping) -> [f32; 3] {
     out
 }
 
+/// Native HDR mastering transfer. These describe real encoded HDR source signals, not tags
+/// to attach to an ordinary SDR render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrSignal {
+    Pq,
+    Hlg,
+}
+impl HdrSignal {
+    pub fn ffmpeg_transfer(self) -> &'static str {
+        match self {
+            Self::Pq => "smpte2084",
+            Self::Hlg => "arib-std-b67",
+        }
+    }
+}
+
+/// Native HDR mastering controls stored separately from SDR ColorGrade. Integer units make
+/// project/Handoff validation exact: exposure/channel balance are hundredths of a stop, and
+/// saturation is percent of BT.2020 linear-light chroma. PQ is display light; HLG is scene light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HdrGrade {
+    pub exposure: i16,
+    pub balance: [i16; 3],
+    pub saturation: u16,
+}
+impl Default for HdrGrade {
+    fn default() -> Self {
+        Self {
+            exposure: 0,
+            balance: [0; 3],
+            saturation: 100,
+        }
+    }
+}
+impl HdrGrade {
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn is_valid(&self) -> bool {
+        (-400..=400).contains(&self.exposure)
+            && self.balance.iter().all(|v| (-200..=200).contains(v))
+            && self.saturation <= 200
+    }
+}
+
+/// A prepared true HDR grade. No SDR tone mapping or gamma-domain saturation: decode into
+/// source BT.2020 linear light, grade in that space and re-encode to the same transfer.
+pub struct PreparedHdrGrade {
+    signal: HdrSignal,
+    grade: HdrGrade,
+    gains: [f64; 3],
+    saturation: f64,
+    master_gain: f64,
+    decode: Vec<f64>,
+}
+impl PreparedHdrGrade {
+    pub fn new(signal: HdrSignal, grade: HdrGrade, master_exposure: i16) -> Option<Self> {
+        if !grade.is_valid() || !(-400..=400).contains(&master_exposure) {
+            return None;
+        }
+        let gains = grade
+            .balance
+            .map(|b| 2f64.powf(f64::from(grade.exposure + b) / 100.));
+        let master_gain = 2f64.powf(f64::from(master_exposure) / 100.);
+        let decode = (0..=65535)
+            .map(|i| {
+                let code = f64::from(i) / 65535.;
+                match signal {
+                    HdrSignal::Pq => pq_eotf_nits(code) / 10000.,
+                    HdrSignal::Hlg => hlg_inverse_oetf(code),
+                }
+            })
+            .collect();
+        Some(Self {
+            signal,
+            grade,
+            gains,
+            saturation: f64::from(grade.saturation) / 100.,
+            master_gain,
+            decode,
+        })
+    }
+    pub fn grade(&self) -> HdrGrade {
+        self.grade
+    }
+    pub fn apply_rgba64le(&self, bytes: &mut [u8]) {
+        if self.grade.is_identity() && self.master_gain == 1. {
+            return;
+        }
+        for p in bytes.chunks_exact_mut(8) {
+            let mut rgb = [0, 1, 2].map(|c| {
+                let code = u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+                self.decode[usize::from(code)] * self.gains[c]
+            });
+            let y = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2];
+            for c in 0..3 {
+                // Out-of-gamut negatives and highlights above physical signal ceiling clip;
+                // there is no hidden SDR compression or gamut/transfer substitution.
+                rgb[c] = ((y + (rgb[c] - y) * self.saturation) * self.master_gain).clamp(0., 1.);
+                let encoded = match self.signal {
+                    HdrSignal::Pq => {
+                        let lin = rgb[c].powf(PQ_M1);
+                        ((PQ_C1 + PQ_C2 * lin) / (1. + PQ_C3 * lin)).powf(PQ_M2)
+                    }
+                    HdrSignal::Hlg if rgb[c] <= 1. / 12. => (3. * rgb[c]).sqrt(),
+                    HdrSignal::Hlg => HLG_A * (12. * rgb[c] - HLG_B).ln() + HLG_C,
+                };
+                p[c * 2..c * 2 + 2].copy_from_slice(
+                    &((encoded.clamp(0., 1.) * 65535.).round() as u16).to_le_bytes(),
+                );
+            }
+        }
+    }
+}
+
+/// Global HDR exposure applied directly to a high-depth signal. PQ gain is in absolute display
+/// light (nits); HLG gain is in scene-linear light before the HLG OOTF. Zero is exact passthrough.
+/// No intermediate SDR tone map, and highlights clip only at the physical encoded signal limit.
+pub struct HdrExposure {
+    table: Option<Vec<u16>>,
+}
+impl HdrExposure {
+    pub fn new(signal: HdrSignal, hundredths: i16) -> Self {
+        let stops = f64::from(hundredths.clamp(-400, 400)) / 100.0;
+        let gain = 2f64.powf(stops);
+        let table = (hundredths != 0).then(|| {
+            (0..=65535)
+                .map(|i| {
+                    let x = f64::from(i) / 65535.0;
+                    let result = match signal {
+                        HdrSignal::Pq => {
+                            let lin = (pq_eotf_nits(x) * gain / 10000.0)
+                                .clamp(0.0, 1.0)
+                                .powf(PQ_M1);
+                            ((PQ_C1 + PQ_C2 * lin) / (1.0 + PQ_C3 * lin)).powf(PQ_M2)
+                        }
+                        HdrSignal::Hlg => {
+                            let lin = (hlg_inverse_oetf(x) * gain).clamp(0.0, 1.0);
+                            if lin <= 1.0 / 12.0 {
+                                (3.0 * lin).sqrt()
+                            } else {
+                                HLG_A * (12.0 * lin - HLG_B).ln() + HLG_C
+                            }
+                        }
+                    };
+                    (result.clamp(0.0, 1.0) * 65535.0).round() as u16
+                })
+                .collect()
+        });
+        Self { table }
+    }
+    pub fn is_identity(&self) -> bool {
+        self.table.is_none()
+    }
+    pub fn apply_rgba64le(&self, bytes: &mut [u8]) {
+        let Some(table) = &self.table else {
+            return;
+        };
+        for p in bytes.chunks_exact_mut(8) {
+            for c in p[..6].chunks_exact_mut(2) {
+                c.copy_from_slice(
+                    &table[usize::from(u16::from_le_bytes([c[0], c[1]]))].to_le_bytes(),
+                );
+            }
+        }
+    }
+}
+
 /// Lookup tables of [`map_rgba8_to_sdr`] for one mapping.
 struct Tables {
     decode: [f32; 256],
@@ -209,9 +378,174 @@ pub fn map_rgba8_to_sdr(rgba: &mut [u8], mapping: HdrMapping) {
     }
 }
 
+/// Converts little-endian RGBA64 (16 bits per component) to display-referred SDR RGBA8.
+/// Unlike converting to RGBA8 first, this retains the original HDR signal until after
+/// transfer, gamut and tone mapping. An alpha component is always simply normalized.
+/// The square-root-indexed output table retains fine shadow resolution while avoiding
+/// expensive transfer powers for every pixel of UHD video.
+pub fn map_rgba64le_to_sdr(bytes: &[u8], mapping: HdrMapping, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(bytes.len() / 2);
+    let read = |px: &[u8], i: usize| u16::from_le_bytes([px[i], px[i + 1]]);
+    let byte = |v: u16| ((u32::from(v) * 255 + 32767) / 65535) as u8;
+    let Some(t) = precise_tables_for(mapping) else {
+        for px in bytes.chunks_exact(8) {
+            out.extend([
+                byte(read(px, 0)),
+                byte(read(px, 2)),
+                byte(read(px, 4)),
+                byte(read(px, 6)),
+            ]);
+        }
+        return;
+    };
+    let hlg = mapping == HdrMapping::Hlg;
+    let matrix = BT2020_TO_709.map(|row| row.map(|v| v as f32));
+    for px in bytes.chunks_exact(8) {
+        let mut rgb = [0, 2, 4].map(|i| t.decode[usize::from(read(px, i))]);
+        if hlg {
+            let y = LUMA[0] as f32 * rgb[0] + LUMA[1] as f32 * rgb[1] + LUMA[2] as f32 * rgb[2];
+            // OOTF gain = y^0.2. Use the same high-resolution table as the transfer.
+            let scaled = y.clamp(0.0, 1.0).sqrt() * 65535.0;
+            let i = scaled as usize;
+            let gain = t.gain[i] + (t.gain[(i + 1).min(65535)] - t.gain[i]) * (scaled - i as f32);
+            rgb = rgb.map(|v| v * gain);
+        }
+        let rgb = matrix.map(|row| {
+            let linear = (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).max(0.0);
+            // PQ reaches ~49x SDR reference white. The 64x table retains all legal code values.
+            let scaled = (linear.min(64.0) / 64.0).sqrt() * 65535.0;
+            let i = scaled as usize;
+            let value =
+                t.encode[i] + (t.encode[(i + 1).min(65535)] - t.encode[i]) * (scaled - i as f32);
+            (value * 255.0).round() as u8
+        });
+        out.extend([rgb[0], rgb[1], rgb[2], byte(read(px, 6))]);
+    }
+}
+
+struct PreciseTables {
+    decode: Vec<f32>,
+    gain: Vec<f32>,
+    encode: Vec<f32>,
+}
+
+impl PreciseTables {
+    fn new(mapping: HdrMapping) -> Self {
+        let values = || (0..=65535).map(|i| f64::from(i) / 65535.0);
+        Self {
+            decode: values().map(|x| linearise(x, mapping) as f32).collect(),
+            gain: if mapping == HdrMapping::Hlg {
+                values().map(|x| hlg_gain(x * x) as f32).collect()
+            } else {
+                Vec::new()
+            },
+            encode: values()
+                .map(|x| {
+                    let lin = x * x * 64.0;
+                    encode(if mapping == HdrMapping::WideGamut {
+                        lin
+                    } else {
+                        tone_map(lin)
+                    }) as f32
+                })
+                .collect(),
+        }
+    }
+}
+
+fn precise_tables_for(mapping: HdrMapping) -> Option<&'static PreciseTables> {
+    static HLG: OnceLock<PreciseTables> = OnceLock::new();
+    static PQ: OnceLock<PreciseTables> = OnceLock::new();
+    static WIDE: OnceLock<PreciseTables> = OnceLock::new();
+    match mapping {
+        HdrMapping::None => None,
+        HdrMapping::Hlg => Some(HLG.get_or_init(|| PreciseTables::new(mapping))),
+        HdrMapping::Pq => Some(PQ.get_or_init(|| PreciseTables::new(mapping))),
+        HdrMapping::WideGamut => Some(WIDE.get_or_init(|| PreciseTables::new(mapping))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_grade_combines_master_exposure_in_linear_light_and_preserves_alpha() {
+        let input = [32000_u16, 32000, 32000, 12345];
+        for signal in [HdrSignal::Pq, HdrSignal::Hlg] {
+            let bytes = || {
+                input
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>()
+            };
+            let mut identity = bytes();
+            PreparedHdrGrade::new(signal, HdrGrade::default(), 0)
+                .unwrap()
+                .apply_rgba64le(&mut identity);
+            assert_eq!(identity, bytes());
+            let mut combined = bytes();
+            let grade = HdrGrade {
+                exposure: 25,
+                saturation: 0,
+                ..Default::default()
+            };
+            PreparedHdrGrade::new(signal, grade, 75)
+                .unwrap()
+                .apply_rgba64le(&mut combined);
+            let mut expected = bytes();
+            HdrExposure::new(signal, 100).apply_rgba64le(&mut expected);
+            assert_eq!(combined, expected);
+            assert_eq!(&combined[6..8], &12345_u16.to_le_bytes());
+            assert!(PreparedHdrGrade::new(
+                signal,
+                HdrGrade {
+                    balance: [201, 0, 0],
+                    ..grade
+                },
+                0
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn precise_hdr_maps_full_signal_and_preserves_alpha() {
+        let mut bytes = Vec::new();
+        for i in 0..=1023u16 {
+            let value = ((u32::from(i) * 65535 + 511) / 1023) as u16;
+            for v in [value, value, value, 0x8040] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for mapping in [
+            HdrMapping::Hlg,
+            HdrMapping::Pq,
+            HdrMapping::WideGamut,
+            HdrMapping::None,
+        ] {
+            let mut out = Vec::new();
+            map_rgba64le_to_sdr(&bytes, mapping, &mut out);
+            let mut previous = 0;
+            for (i, px) in out.chunks_exact(4).enumerate() {
+                let expected = map_to_sdr([i as f32 / 1023.0; 3], mapping);
+                assert!(px[0] >= previous, "{mapping:?} {i}");
+                assert!(
+                    (f32::from(px[0]) - expected[0] * 255.0).abs() <= 0.6,
+                    "{mapping:?} {i}: {px:?} {expected:?}"
+                );
+                assert_eq!(px[3], 128);
+                previous = px[0];
+            }
+        }
+        let mut old = Vec::new();
+        map_rgba64le_to_sdr(&bytes, HdrMapping::None, &mut old);
+        map_rgba8_to_sdr(&mut old, HdrMapping::Hlg);
+        let mut precise = Vec::new();
+        map_rgba64le_to_sdr(&bytes, HdrMapping::Hlg, &mut precise);
+        assert_ne!(old, precise);
+    }
 
     #[test]
     fn none_leaves_the_picture_alone() {

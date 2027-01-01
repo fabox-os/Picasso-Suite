@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|MI-vágás / MCP
+Connect an MCP-compatible AI client|MCP-kompatibilis MI-kliens csatlakoztatása
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|A felhős vágás az MCP-kliensed API-kulcsát és modelljét használja. A Picasso-hídnak nem kell hitelesítő adat vagy hálózati port.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|A felhős feliratozás külön, választható szolgáltatást használ a Feliratok készítése hangból menüben. A helyi modellek választhatók, nincsenek mellékelve.
+1. Dedicated project workspace|1. A projekt munkamappája
+Choose workspace…|Mappa választása…
+Not selected|Nincs kiválasztva
+Copy your saved project and media into this folder to scope the client's access.|Másold a mentett projektet és a médiát ebbe a mappába, hogy korlátozd a kliens hozzáférését.
+2. Picasso bridge executable|2. A Picasso-híd programja
+Choose executable…|Program választása…
+Select an installed bridge|Válassz telepített hidat
+3. Client connection|3. Kliens kapcsolata
+Copy MCP configuration|MCP-beállítás másolása
+Show configuration|Beállítás mutatása
+4. Open an AI-edited snapshot|4. MI által szerkesztett másolat megnyitása
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|A kliens külön projektet szerkeszt. A mentett másolatot te nyisd meg; a projekted sosem változik magától.
+Save the current project first.|Előbb mentsd a projektet.
+Open saved snapshot…|Mentett másolat megnyitása…
+5. Review and apply to this project|5. Átnézés és alkalmazás erre a projektre
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Exportálj alapmásolatot. Kérj a klienstől módosítási kérést (.picasso-edit.json), nézd át, és alkalmazd egyetlen visszavonható lépésként.
+Export review base…|Alap exportálása…
+Review edit request…|Kérés átnézése…
+Color Keyframes|Szín-kulcsképkockák
+Parameter|Paraméter
+Value|Érték
+Exposure (stops)|Expozíció (fényérték)
+Linear|Lineáris
+Smooth|Sima
+◆ Update key|◆ Kulcs frissítése
+◇ Add key|◇ Új kulcs
+← Previous|← Előző
+Next →|Következő →
+Frame {} / {}|Képkocka {} / {}
+{} key(s) · click graph to scrub|{} kulcs · a grafikonra kattintva léptethetsz
+Audio output buses|Hangkimeneti buszok
+Stereo submixes → Main|Sztereó almixek → Fő
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Minden sávnak egy kimenete van. A busz szintje, balansza, némítása és insertjei a lejátszásra és az exportra hatnak. A fizikai kimenet a választott sztereó eszköz marad.
+Buses|Buszok
++ Add bus|+ Új busz
+Name|Név
+Output|Kimenet
+Main|Fő
+Balance|Balansz
+Mute bus|Busz némítása
+Bus equalizer|Busz hangszínszabályzó
+Bus dynamics|Busz dinamika
+Bus inserts ({})|Busz insertek ({})
+Add sound effect|Effekt hozzáadása
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Az insertek az egész buszt a szint és a balansz előtt dolgozzák fel. Alkalmazd a meghallgatáshoz és mentéshez. Az 1× összetett klipek megtartják insertjeiket. A gyorsítottakat vagy fordítottakat előbb keverd le.
+Apply|Alkalmaz
+Remove bus|Busz törlése
+Track outputs|Sávkimenetek
+{} track(s) → {}|{} sáv → {}
+Ring out after last clip (extend timeline)|Lecsengés az utolsó klip után
+Up|Fel
+Down|Le
+Drive|Drive
+Ceiling|Plafon
+Search for a menu command|Menüparancs keresése
+Matching menu commands|Talált parancsok
+No commands match your search|Nincs egyező parancs
+Source Tape|Forrásszalag
+Pool order · picture and audio|Médiasorrend · kép és hang
+Play tape|Lejátszás
+Previous clip|Előző klip
+Next clip|Következő klip
+In|Be
+Out|Ki
+Clear|Törlés
+Full source|Teljes klip
+Shot Match - Reference Still|Snittigazítás - Referenciakép
+Match a shot to a gallery reference|Snitt igazítása galériaképhez
+Robust dark/light and median channel matching, applied in a new editable node.|Az árnyékokat, fényeket és csatornamediánokat új szerkeszthető node-ban igazítja.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Hasonló fényű és kivágású képet válassz; ez nem színtáblás kalibráció.
+Reference still|Referenciakép
+Grab current frame as reference|Jelenlegi kocka használata
+Match strength|Erősség
+Add match node|Node hozzáadása
+Color Warper - Hue / Saturation|Színtorzító - Árnyalat / Telítettség
+HUE / SATURATION MESH|ÁRNYALAT- / TELÍTETTSÉGHÁLÓ
+Move a point to change nearby colours; the centre stays neutral.|Egy pont mozgatása a közeli színeket módosítja; a közép semleges marad.
+Preserve luminance|Fényesség megtartása
+Hue (degrees)|Árnyalat (fok)
+Saturation|Telítettség
+Reset selected|Pont visszaállítása
+Double-click any point to restore its original colour.|Dupla kattintás a ponton visszaadja a színét.
+BRANCHED COMPOSITION|ELÁGAZÓ KOMPOZÍCIÓ
+SERIAL COMPOSITION|SOROS KOMPOZÍCIÓ
++ Add tool…|+ Eszköz…
+Edit merge…|Egyesítés szerk.…
++ Split / Merge|+ Bontás / Egyesítés
+{} effect(s) · select a node to edit|{} effekt · válassz szerkesztendő node-ot
+Clip Blur Effects|Klip elmosásai
+Clip-level native effects. Order and composition routing are available in Spectra.|A klip beépített effektjei. A sorrend és az útvonal a Spectrában állítható.
+Add effect|Hozzáadás
+Open Spectra|Spectra megnyitása
+Enable effect|Effekt bekapcsolva
+Remove this effect|Effekt eltávolítása
+Optional local speech recognition|Helyi beszéd (választható)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Kulcsok: {} s · ◇ hozzáad / ◆ töröl a lejátszófejnél; közöttük lineáris.
+Selected: {}° / {}%|Pont: {}° / {}%
+Primaries|Elsődleges

@@ -185,6 +185,18 @@ pub fn set_scaler_colorspace(
     }
 }
 
+/// Explicit BT.2020 non-constant-luminance conversion in both directions. A failure is fatal
+/// for the native HDR path, rather than silently using an SDR conversion matrix/range.
+pub(crate) fn set_hdr_scaler_colorspace(scaler:&mut ff::software::scaling::Context, source_full:bool, destination_full:bool)->Result<(),String>{
+    // SAFETY: scaler is live, coefficients are FFmpeg's own static SWS_CS_BT2020 table.
+    unsafe {
+        let coefficients=ffi::sws_getCoefficients(9);
+        if coefficients.is_null(){return Err("BT.2020 scaler coefficients unavailable".into());}
+        let status=ffi::sws_setColorspaceDetails(scaler.as_mut_ptr(),coefficients,i32::from(source_full),coefficients,i32::from(destination_full),0,1<<16,1<<16);
+        if status<0{Err("BT.2020 scaler rejected the required color matrix/range".into())}else{Ok(())}
+    }
+}
+
 /// The graphics cards' render nodes (`/dev/dri/renderD128`, `renderD129`, ...) in order; none off
 /// Linux. A computer with two cards (a processor's graphics and a separate card) has two, and the
 /// default one is not always the card that can encode or decode a codec.

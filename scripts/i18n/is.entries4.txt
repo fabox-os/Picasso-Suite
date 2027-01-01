@@ -1,0 +1,25 @@
+Edit Media Metadata...|Breyta lýsigögnum miðils...
+Cut at Nearest Beat|Klippa á næsta slag
+Cut Selected Clips on Beats|Klippa valin klipp á slög
+Beat and Custom Looks...|Slög og sérsniðið útlit...
+Corner Pin (Free)|Frjáls horn
+Warper (3×3)|Bjögun (3×3)
+Production Effects|Framleiðslubrellur
+Drop Shadow|Fallskuggi
+Stop Motion|Stopphreyfing
+Night Vision|Nætursjón
+Camera Overlays|Yfirlög myndavéla
+Night Vision Overlay|Nætursjónaryfirlag
+Binoculars Overlay|Sjónaukayfirlag
+CCTV Overlay|CCTV-yfirlag
+DSLR Overlay|DSLR-yfirlag
+Video Camera Overlay|Myndbandsvélaryfirlag
+Video Call Overlay|Myndsímtalsyfirlag
+Drone Overlay|Drónayfirlag
+Motion Smoothing|Mýking hreyfingar
+Audio Spectrum Bars|Hljóðrófssúlur
+Audio Waveform Line|Hljóðbylgjulína
+Particles|Agnir
+Bus Format...|Rásarsnið...
+AI Editing / MCP Setup...|AI-klipping / MCP-stilling...
+IMF Package (HD SDR)...|IMF-pakki (HD SDR)...

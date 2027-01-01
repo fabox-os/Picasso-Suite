@@ -1,0 +1,10 @@
+Shortcut preset|Sneltoetsprofiel
+Custom shortcuts|Eigen sneltoetsen
+Picasso default|Picasso standaard
+Resolve-style essentials|Resolve-stijl basis
+Beginner-safe|Veilig voor beginners
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete laat een gat; Shift+Delete sluit het.
+Apply preset and replace current shortcuts?|Profiel toepassen en huidige sneltoetsen vervangen?
+Apply preset|Profiel toepassen
+Current page|Huidige pagina
+Open workspace|Werkruimte openen

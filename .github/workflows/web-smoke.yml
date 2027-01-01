@@ -1,0 +1,50 @@
+name: WebAssembly browser smoke
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: web-wasm-${{ hashFiles('Cargo.lock') }}
+      - name: Compile the real browser app
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p picasso-suite
+      - name: Generate the matching wasm-bindgen bundle
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          mkdir -p web-smoke
+          wasm-bindgen --target web --out-dir web-smoke --out-name picasso-suite --no-typescript target/wasm32-unknown-unknown/release/picasso-suite.wasm
+          python3 - <<'PY'
+          from pathlib import Path
+          template=Path('apps/studio/index.html').read_text()
+          marker='<link data-trunk rel="rust" data-bin="picasso-suite" />'
+          assert marker in template
+          Path('web-smoke/index.html').write_text(template.replace(marker,'<script type="module">import init from "./picasso-suite.js"; await init();</script>'))
+          PY
+      - name: Install pinned browser test runner
+        run: |
+          python3 -m venv /tmp/picasso-web-ci
+          /tmp/picasso-web-ci/bin/pip install playwright==1.66.1
+          /tmp/picasso-web-ci/bin/python -m playwright install --with-deps chromium
+      - name: Start and exercise all eight workspaces
+        run: /tmp/picasso-web-ci/bin/python scripts/check_web_smoke.py web-smoke
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: web-smoke-screenshot
+          path: picasso-web-smoke.png
+          if-no-files-found: ignore

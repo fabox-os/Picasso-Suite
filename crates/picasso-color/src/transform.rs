@@ -28,10 +28,10 @@ struct Sides {
 }
 
 /// Crops the chosen edges with a soft feather running inwards from the crop line.
-fn feathered_crop(rgba: &mut [u8], w: usize, h: usize, a: f32, sides: Sides) {
-    let cut = a * 0.34;
+fn feathered_crop(rgba: &mut [u8], w: usize, h: usize, a: f32, sides: Sides, p: [f32; 9]) {
+    let cut = a * p[0];
     let (wf, hf) = (w as f32, h as f32);
-    let feather = (20.0 * unit(h)).max(1.0);
+    let feather = (p[1] * unit(h)).max(1.);
     let x0 = if sides.left { cut * wf } else { 0.0 };
     let x1 = wf - if sides.right { cut * wf } else { 0.0 };
     let y0 = if sides.top { cut * hf } else { 0.0 };
@@ -55,28 +55,40 @@ fn feathered_crop(rgba: &mut [u8], w: usize, h: usize, a: f32, sides: Sides) {
 
 /// The picture again and again in `n` columns and rows of tiles, each with a soft shadow down and
 /// to the right, over a clear background.
-fn collage(rgba: &mut [u8], w: usize, h: usize, a: f32, n: usize) {
-    let spacing = 16.0 * unit(h) * a;
+pub(crate) fn collage_params(rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     let (wf, hf) = (w as f32, h as f32);
-    let grid = n as f32;
-    let (cell_w, cell_h) = (wf / grid, hf / grid);
+    let (cols, rows) = (p[0], p[1]);
+    let (cell_w, cell_h) = (wf / cols, hf / rows);
+    let spacing = (p[2] * unit(h)).min(cell_w.min(cell_h) * 0.9);
     let tile = [(cell_w - spacing).max(1.0), (cell_h - spacing).max(1.0)];
     let half = [tile[0] / 2.0, tile[1] / 2.0];
+    let radius = (p[3] * unit(h)).min(half[0].min(half[1]));
     let soft = spacing * 0.4 + 1.0;
     let shadow_strength = 0.3;
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
+    // Contain/cover use one scale on both axes. Legacy stretch keeps the original look.
+    let fit_scale = if p[4] == 1.0 {
+        (tile[0] / wf).min(tile[1] / hf)
+    } else {
+        (tile[0] / wf).max(tile[1] / hf)
+    };
+    let picture = if p[4] == 0.0 {
+        tile
+    } else {
+        [wf * fit_scale, hf * fit_scale]
+    };
     let box_distance = |q: [f32; 2]| {
-        let d = [q[0].abs() - half[0], q[1].abs() - half[1]];
-        d[0].max(0.0).hypot(d[1].max(0.0)) + d[0].max(d[1]).min(0.0)
+        let d = [q[0].abs() - half[0] + radius, q[1].abs() - half[1] + radius];
+        d[0].max(0.0).hypot(d[1].max(0.0)) + d[0].max(d[1]).min(0.0) - radius
     };
     par_pixels(rgba, w, h, &|x, y, px| {
         let (xf, yf) = (x as f32 + 0.5, y as f32 + 0.5);
-        let cx = (xf / cell_w).floor().min(grid - 1.0);
-        let cy = (yf / cell_h).floor().min(grid - 1.0);
+        let cx = (xf / cell_w).floor().min(cols - 1.0);
+        let cy = (yf / cell_h).floor().min(rows - 1.0);
         let q = [xf - (cx + 0.5) * cell_w, yf - (cy + 0.5) * cell_h];
         let cover = (0.5 - box_distance(q)).clamp(0.0, 1.0);
-        let t = [q[0] / tile[0] + 0.5, q[1] / tile[1] + 0.5];
+        let t = [q[0] / picture[0] + 0.5, q[1] / picture[1] + 0.5];
         let tex = if (0.0..=1.0).contains(&t[0]) && (0.0..=1.0).contains(&t[1]) {
             src.at(t[0] * wf, t[1] * hf)
         } else {
@@ -98,7 +110,7 @@ fn collage(rgba: &mut [u8], w: usize, h: usize, a: f32, n: usize) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
@@ -115,9 +127,9 @@ pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usiz
         bottom: false,
     };
     match kind {
-        EffectKind::FeatheredCrop => feathered_crop(rgba, w, h, a, all),
+        EffectKind::FeatheredCrop => feathered_crop(rgba, w, h, a, all, p),
         EffectKind::FeatheredCropLeft => {
-            feathered_crop(rgba, w, h, a, Sides { left: true, ..none })
+            feathered_crop(rgba, w, h, a, Sides { left: true, ..none }, p)
         }
         EffectKind::FeatheredCropRight => feathered_crop(
             rgba,
@@ -128,8 +140,11 @@ pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usiz
                 right: true,
                 ..none
             },
+            p,
         ),
-        EffectKind::FeatheredCropTop => feathered_crop(rgba, w, h, a, Sides { top: true, ..none }),
+        EffectKind::FeatheredCropTop => {
+            feathered_crop(rgba, w, h, a, Sides { top: true, ..none }, p)
+        }
         EffectKind::FeatheredCropBottom => feathered_crop(
             rgba,
             w,
@@ -139,10 +154,8 @@ pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usiz
                 bottom: true,
                 ..none
             },
+            p,
         ),
-        EffectKind::Collage2x2 => collage(rgba, w, h, a, 2),
-        EffectKind::Collage3x3 => collage(rgba, w, h, a, 3),
-        EffectKind::Collage4x4 => collage(rgba, w, h, a, 4),
         _ => {}
     }
 }
@@ -251,6 +264,55 @@ mod tests {
         }
         // Between the tiles the picture is gone (a shadow at most).
         assert!(at(&out, w / 2, h / 2)[3] < 100);
+    }
+
+    #[test]
+    fn collage_custom_grid_spacing_radius_fit_and_saved_params_change_pixels() {
+        let w = 480;
+        let h = 270;
+        let mut original = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                original.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, 90, 255]);
+            }
+        }
+        let mut effect = Effect::new(EffectKind::Collage2x2);
+        // Existing presets continue using their exact columns/rows and amount-based spacing.
+        assert_eq!(
+            &effect.collage_params().unwrap()[..5],
+            &[2., 2., 8., 0., 0.]
+        );
+        effect.params = [3., 1., 40., 0., 0., 0., 0., 0., 1.];
+        let saved = serde_json::to_string(&effect).unwrap();
+        let mut effect: Effect = serde_json::from_str(&saved).unwrap();
+        let render = |e: Effect| {
+            let mut p = original.clone();
+            e.apply(&mut p, w, h, 0);
+            p
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * w + x) * 4 + 3];
+        let stretch = render(effect);
+        // Three columns and a single row; tile centres opaque, spacing transparent.
+        for x in [80, 240, 400] {
+            assert_eq!(at(&stretch, x, 135), 255);
+        }
+        assert!(at(&stretch, 160, 135) < 100);
+        assert_eq!(at(&stretch, 80, 10), 255);
+        effect.params[4] = 1.;
+        let contain = render(effect);
+        assert!(at(&contain, 80, 10) < 100);
+        assert_eq!(at(&contain, 80, 135), 255);
+        effect.params[4] = 2.;
+        let cover = render(effect);
+        assert_eq!(at(&cover, 80, 10), 255);
+        assert_ne!(cover, stretch);
+        effect.params[4] = 0.;
+        effect.params[3] = 100.;
+        let rounded = render(effect);
+        assert!(at(&rounded, 8, 8) < at(&stretch, 8, 8));
+        effect.params[0] = 1000.;
+        effect.params[1] = -5.;
+        assert_eq!(&effect.sanitized().params[..2], &[8., 1.]);
     }
 
     #[test]

@@ -12,6 +12,22 @@ path = "src/main.rs"
 
 [dependencies]
 picasso-drp.workspace = true
+picasso-aaf.workspace = true
+picasso-core.workspace = true
+picasso-audio.workspace = true
+picasso-media.workspace = true
+serde_json.workspace = true
+picasso-render.workspace = true
+picasso-export.workspace = true
+image.workspace = true
+same-file = "1.0.6"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+picasso-asr.workspace = true
 
 [lints]
 workspace = true

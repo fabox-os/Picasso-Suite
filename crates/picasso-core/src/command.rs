@@ -12,6 +12,8 @@ use crate::project::{
 };
 use crate::time::Fps;
 use picasso_color::ColorGrade;
+#[path = "ripple_overwrite.rs"]
+mod ripple_overwrite;
 
 /// What a command made, so the caller can select it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,14 @@ pub enum Command {
         track: TrackId,
         muted: bool,
     },
+    /// Link independent audio mixer tracks, or dissolve their existing mixer groups.
+    SetAudioLinkGroup { tracks: Vec<TrackId>, linked: bool },
+    /// Assign a physical recording channel/pair on the selected capture device.
+    SetTrackRecordingInput { track: TrackId, input: Option<crate::project::RecordingInput> },
+    AddAudioBus { name: String },
+    SetAudioBus { bus: crate::project::AudioBus },
+    RemoveAudioBus { id: u64 },
+    SetTrackOutputBus { track: TrackId, bus: Option<u64> },
     /// Solo: with any track soloed, only the soloed tracks are heard.
     SetTrackSolo {
         track: TrackId,
@@ -182,6 +192,10 @@ pub enum Command {
     RippleDelete {
         clip: ClipId,
     },
+    /// Replace an entire cut with a source range and ripple synchronized picture/sound tails.
+    RippleOverwrite { clip: ClipId, media: MediaId, source_in: u64, duration: Option<u64>, #[serde(default)] with_sound: bool },
+    /// Add or smart-insert a selected source range with exact picture/sound source offsets.
+    PlaceSourceRange { track: TrackId, media: MediaId, start: u64, source_in: u64, duration: Option<u64>, #[serde(default)] insert: bool, #[serde(default)] with_sound: bool },
     SetOpacity {
         clip: ClipId,
         opacity: f32,
@@ -193,6 +207,20 @@ pub enum Command {
         #[serde(default)]
         node: usize,
     },
+    /// Inserts/replaces or removes one key on the current color node. Frames are clip-local.
+    SetGradeKey {
+        clip: ClipId,
+        node: usize,
+        param: picasso_color::GradeParam,
+        at: u64,
+        value: Option<f32>,
+        #[serde(default)]
+        curve: picasso_color::GradeCurve,
+    },
+    /// Enables float carry between compatible serial Color nodes on this clip.
+    SetGradePrecision{clip:ClipId,high_precision:bool},
+    /// Clip-local native HDR mastering controls (separate from SDR Color).
+    SetHdrGrade { clip: ClipId, grade: crate::HdrGrade },
     /// Adds a neutral serial node after node `after` (Color › Nodes › Add Serial Node).
     AddSerialNode {
         clip: ClipId,
@@ -265,10 +293,19 @@ pub enum Command {
         clip: ClipId,
         index: usize,
     },
+    InsertEffect {clip:ClipId,index:usize,kind:crate::EffectKind},
+    SwapEffects {clip:ClipId,first:usize,second:usize},
+    /// Configure or remove the single bounded native split/merge group.
+    SetSpectraBranch {clip:ClipId,branch:Option<crate::SpectraBranch>},
     /// Replaces the entire effects list of a clip (used by presets).
     SetEffects {
         clip: ClipId,
         effects: Vec<crate::Effect>,
+    },
+    /// Updates the native OpenFX stack with one undo step. Only the data is persisted.
+    SetOpenFxEffects {
+        clip: ClipId,
+        effects: Vec<crate::project::OpenFxEffect>,
     },
     /// Takes away every keyframe of `param`: the property holds its value again.
     ClearKeyframes {
@@ -303,6 +340,8 @@ pub enum Command {
         clip: ClipId,
         audio: ClipAudio,
     },
+    /// Enables/disables only this clip's source audio without hiding its picture or changing linked clips.
+    SetClipSound { clip: ClipId, sound: bool },
     /// Sets (or, with `None`, takes away) the voice dip of a clip's sound: where it is taken down,
     /// in frames of the timeline.
     SetVoiceDip {
@@ -338,6 +377,10 @@ pub enum Command {
         sound: bool,
         #[serde(default)]
         nodes: Vec<ColorGrade>,
+        #[serde(default)]
+        high_precision_grade:bool,
+        #[serde(default)]
+        hdr_grade:crate::HdrGrade,
         #[serde(default)]
         reverse: bool,
         #[serde(default)]
@@ -404,9 +447,21 @@ pub enum Command {
         angle: usize,
         offset: i64,
     },
+    /// Places the common synchronized stretch of all cameras, with linked sound, in one edit.
+    PlaceMulticam {
+        multicam: u64,
+        track: TrackId,
+        start: u64,
+    },
     /// From frame `at` on, the video clip of the multicam shows another angle (the clip is cut
     /// there).
     SwitchAngle {
+        multicam: u64,
+        angle: usize,
+        at: u64,
+    },
+    /// A cut of picture and linked sound to the same synchronized angle.
+    SwitchAngleWithSound {
         multicam: u64,
         angle: usize,
         at: u64,
@@ -457,6 +512,12 @@ pub enum Command {
         media: MediaId,
         title: crate::TitleText,
     },
+    /// Edits an imported still in the Photo page without modifying its source or timeline clips.
+    SetPhotoEdit { media: MediaId, edit: crate::PhotoEdit },
+    SetMediaNotes { media: MediaId, notes: crate::MediaNotes },
+    ApplyBeatLook { clip: ClipId, kind: crate::BeatLookKind, beats: Vec<u64>, strength: f32 },
+    /// Edits an existing generator with a single undoable command.
+    SetGenerator { media: MediaId, colors: [[u8;3];4], settings: crate::GeneratorSettings },
     /// Locks a clip in place, or unlocks it.
     SetClipLocked {
         clip: ClipId,
@@ -513,6 +574,14 @@ pub enum Command {
         tracks: Vec<crate::ImportedTrack>,
         markers: Vec<Marker>,
     },
+    /// Imports a nested composition into a detached, real compound media item. The active
+    /// timeline is unchanged; the caller can place the compound with ImportTimeline.
+    ImportCompound {
+        name: String,
+        tracks: Vec<crate::ImportedTrack>,
+        markers: Vec<Marker>,
+        length: u64,
+    },
     /// Records the start timecode a media file carries, so clips of it can be aligned by
     /// timecode (Audio > Auto Align Clips).
     SetMediaTimecode {
@@ -550,6 +619,12 @@ impl Command {
             Self::RemoveTrack { .. } => "track.remove",
             Self::SetTrackLocked { .. } => "track.set_locked",
             Self::SetTrackMuted { .. } => "track.set_muted",
+            Self::SetAudioLinkGroup { .. } => "track.set_audio_link_group",
+            Self::SetTrackRecordingInput { .. } => "track.set_recording_input",
+            Self::AddAudioBus { .. } => "audio.bus_add",
+            Self::SetAudioBus { .. } => "audio.bus_set",
+            Self::RemoveAudioBus { .. } => "audio.bus_remove",
+            Self::SetTrackOutputBus { .. } => "track.set_output_bus",
             Self::SetTrackSolo { .. } => "track.set_solo",
             Self::SetTrackPicture { .. } => "track.set_picture",
             Self::AddClip { .. } => "clip.add",
@@ -561,8 +636,13 @@ impl Command {
             Self::Split { .. } => "clip.split",
             Self::Delete { .. } => "clip.delete",
             Self::RippleDelete { .. } => "clip.ripple_delete",
+            Self::RippleOverwrite { .. } => "clip.ripple_overwrite",
+            Self::PlaceSourceRange { .. } => "clip.place_source_range",
             Self::SetOpacity { .. } => "clip.set_opacity",
             Self::SetGrade { .. } => "clip.set_grade",
+            Self::SetGradePrecision{..}=>"clip.set_grade_precision",
+            Self::SetHdrGrade{..}=>"clip.set_hdr_grade",
+            Self::SetGradeKey { .. } => "color.set_grade_key",
             Self::SetClipEnabled { .. } => "clip.set_enabled",
             Self::SetClipTransform { .. } => "clip.set_transform",
             Self::SetBlend { .. } => "clip.set_blend",
@@ -574,7 +654,11 @@ impl Command {
             Self::SetTrackFx { .. } => "track.set_fx",
             Self::SetEffect { .. } => "clip.set_effect",
             Self::RemoveEffect { .. } => "clip.remove_effect",
+            Self::InsertEffect { .. } => "clip.insert_effect",
+            Self::SwapEffects { .. } => "clip.swap_effects",
+            Self::SetSpectraBranch{..}=>"clip.set_spectra_branch",
             Self::SetEffects { .. } => "clip.set_effects",
+            Self::SetOpenFxEffects { .. } => "clip.set_openfx_effects",
             Self::ClearKeyframes { .. } => "clip.clear_keyframes",
             Self::SetStabilization { .. } => "clip.set_stabilization",
             Self::SetTrackingData { .. } => "clip.set_tracking_data",
@@ -585,6 +669,7 @@ impl Command {
             Self::SlipClip { .. } => "clip.slip",
             Self::SlideClip { .. } => "clip.slide",
             Self::SetClipAudio { .. } => "clip.set_audio",
+            Self::SetClipSound { .. } => "clip.set_sound",
             Self::SetVoiceDip { .. } => "clip.set_voice_dip",
             Self::SetTrackMix { .. } => "track.set_mix",
             Self::PasteClip { .. } => "clip.paste",
@@ -594,11 +679,17 @@ impl Command {
             Self::RenameClip { .. } => "clip.rename",
             Self::RenderInPlace { .. } => "clip.render_in_place",
             Self::SetTitle { .. } => "media.set_title",
+            Self::SetGenerator { .. } => "media.set_generator",
+            Self::SetPhotoEdit { .. } => "photo.edit",
+            Self::SetMediaNotes { .. } => "media.notes",
+            Self::ApplyBeatLook { .. } => "clip.beat_look",
             Self::GrabStill { .. } => "gallery.grab_still",
             Self::CreateMulticam { .. } => "multicam.create",
             Self::DeleteMulticam { .. } => "multicam.delete",
             Self::SetAngleOffset { .. } => "multicam.set_offset",
+            Self::PlaceMulticam { .. } => "multicam.place",
             Self::SwitchAngle { .. } => "multicam.switch_angle",
+            Self::SwitchAngleWithSound { .. } => "multicam.switch_with_sound",
             Self::AddBin { .. } => "bin.add",
             Self::RenameBin { .. } => "bin.rename",
             Self::DeleteBin { .. } => "bin.delete",
@@ -611,6 +702,7 @@ impl Command {
             Self::InsertGap { .. } => "track.insert_gap",
             Self::NewTimeline { .. } => "timeline.new",
             Self::ImportTimeline { .. } => "timeline.import",
+            Self::ImportCompound { .. } => "timeline.import_compound",
             Self::SetMediaTimecode { .. } => "media.set_timecode",
             Self::RelinkMedia { .. } => "media.relink",
             Self::AlignClips { .. } => "clip.align",
@@ -647,6 +739,12 @@ impl Command {
             Self::RemoveTrack { .. } => "Delete track",
             Self::SetTrackLocked { .. } => "Lock track",
             Self::SetTrackMuted { .. } => "Mute track",
+            Self::SetAudioLinkGroup { .. } => "Audio link group",
+            Self::SetTrackRecordingInput { .. } => "Recording input",
+            Self::AddAudioBus { .. } => "Add audio bus",
+            Self::SetAudioBus { .. } => "Change audio bus",
+            Self::RemoveAudioBus { .. } => "Remove audio bus",
+            Self::SetTrackOutputBus { .. } => "Track output bus",
             Self::SetTrackSolo { .. } => "Solo track",
             Self::SetTrackPicture { .. } => "Picture track",
             Self::AddClip { .. } => "Add clip",
@@ -657,8 +755,13 @@ impl Command {
             Self::Split { .. } => "Split clip",
             Self::Delete { .. } => "Delete clip",
             Self::RippleDelete { .. } => "Ripple delete",
+            Self::RippleOverwrite { .. } => "Ripple overwrite",
+            Self::PlaceSourceRange { .. } => "Place source range",
             Self::SetOpacity { .. } => "Change opacity",
             Self::SetGrade { .. } => "Change grade",
+            Self::SetGradePrecision{..}=>"Change grading precision",
+            Self::SetHdrGrade{..}=>"Change native HDR grade",
+            Self::SetGradeKey { .. } => "Grade keyframe",
             Self::SetClipEnabled { .. } => "Enable or disable clip",
             Self::SetClipTransform { .. } => "Clip transform",
             Self::SetBlend { .. } => "Blend mode",
@@ -670,7 +773,11 @@ impl Command {
             Self::SetTrackFx { .. } => "Track EQ and dynamics",
             Self::SetEffect { .. } => "Change effect",
             Self::RemoveEffect { .. } => "Remove effect",
+            Self::InsertEffect { .. } => "Insert effect",
+            Self::SwapEffects { .. } => "Reorder effects",
+            Self::SetSpectraBranch{..}=>"Change Spectra routing",
             Self::SetEffects { .. } => "Replace effects",
+            Self::SetOpenFxEffects { .. } => "Change OpenFX filters",
             Self::ClearKeyframes { .. } => "Clear keyframes",
             Self::SetStabilization { .. } => "Stabilize clip",
             Self::SetTrackingData { .. } => "Track clip",
@@ -681,6 +788,7 @@ impl Command {
             Self::SlipClip { .. } => "Slip clip",
             Self::SlideClip { .. } => "Slide clip",
             Self::SetClipAudio { .. } => "Clip audio",
+            Self::SetClipSound { .. } => "Clip source audio",
             Self::SetVoiceDip { .. } => "Voice dip",
             Self::SetTrackMix { .. } => "Track mix",
             Self::PasteClip { .. } => "Paste clip",
@@ -690,11 +798,17 @@ impl Command {
             Self::RenameClip { .. } => "Rename clip",
             Self::RenderInPlace { .. } => "Render in place",
             Self::SetTitle { .. } => "Edit title",
+            Self::SetGenerator { .. } => "Edit generator",
+            Self::SetPhotoEdit { .. } => "Edit photo",
+            Self::SetMediaNotes { .. } => "Edit media metadata",
+            Self::ApplyBeatLook { .. } => "Apply beat look",
             Self::GrabStill { .. } => "Grab still",
             Self::CreateMulticam { .. } => "New multicam clip",
             Self::DeleteMulticam { .. } => "Delete multicam clip",
             Self::SetAngleOffset { .. } => "Sync angle",
+            Self::PlaceMulticam { .. } => "Place multicam",
             Self::SwitchAngle { .. } => "Switch angle",
+            Self::SwitchAngleWithSound { .. } => "Switch angle and sound",
             Self::AddBin { .. } => "New bin",
             Self::RenameBin { .. } => "Rename bin",
             Self::DeleteBin { .. } => "Delete bin",
@@ -707,6 +821,7 @@ impl Command {
             Self::InsertGap { .. } => "Insert gap",
             Self::NewTimeline { .. } => "New timeline",
             Self::ImportTimeline { .. } => "Import timeline",
+            Self::ImportCompound { .. } => "Import compound composition",
             Self::SetMediaTimecode { .. } => "Media timecode",
             Self::RelinkMedia { .. } => "Relink media",
             Self::AlignClips { .. } => "Align by timecode",
@@ -752,6 +867,11 @@ impl Command {
                 if !fps.is_valid() {
                     return Err(EditError::Invalid("the frame rate"));
                 }
+                if p.fps!=fps || u64::from(p.width)*u64::from(height)!=u64::from(width)*u64::from(p.height) {
+                    for clip in p.tracks.iter_mut().chain(p.timelines.iter_mut().flat_map(|t|t.tracks.iter_mut())).flat_map(|t|t.clips.iter_mut()) {
+                        clip.invalidate_raster_motion();
+                    }
+                }
                 (p.width, p.height, p.fps) = (width, height, fps);
                 Ok(Outcome::Nothing)
             }
@@ -794,12 +914,14 @@ impl Command {
                 if p.uses_media(media) || p.multicams.iter().any(|m| m.angle_of(media).is_some()) {
                     return Err(EditError::MediaInUse);
                 }
-                if let Some(MediaSource::Compound { timeline }) =
+                if let Some(MediaSource::Compound { timeline, .. }) =
                     p.media(media).map(|m| m.source.clone())
                 {
                     p.timelines.retain(|t| t.id != timeline);
                 }
                 p.media.retain(|m| m.id != media);
+                p.photo_edits.remove(&media);
+                p.media_notes.remove(&media);
                 Ok(Outcome::Nothing)
             }
             Self::AddTrack { kind } => {
@@ -824,6 +946,9 @@ impl Command {
                     gain_db: 0.0,
                     pan: 0.0,
                     fx: Default::default(),
+                    audio_link: None,
+                    audio_input: None,
+                    audio_output: None,
                 });
                 Ok(Outcome::Track(id))
             }
@@ -843,6 +968,7 @@ impl Command {
                     ));
                 }
                 p.tracks.remove(i);
+                p.normalize_audio_links();
                 Ok(Outcome::Nothing)
             }
             Self::SetTrackLocked { track, locked } => {
@@ -850,11 +976,82 @@ impl Command {
                 Ok(Outcome::Nothing)
             }
             Self::SetTrackMuted { track, muted } => {
-                p.track_mut(track).ok_or(EditError::NoSuchTrack)?.muted = muted;
+                let members = p.audio_link_members(track);
+                if members.is_empty() { return Err(EditError::NoSuchTrack); }
+                for t in &mut p.tracks { if members.contains(&t.id) { t.muted = muted; } }
                 Ok(Outcome::Nothing)
             }
             Self::SetTrackSolo { track, solo } => {
-                p.track_mut(track).ok_or(EditError::NoSuchTrack)?.solo = solo;
+                let members = p.audio_link_members(track);
+                if members.is_empty() { return Err(EditError::NoSuchTrack); }
+                for t in &mut p.tracks { if members.contains(&t.id) { t.solo = solo; } }
+                Ok(Outcome::Nothing)
+            }
+            Self::AddAudioBus { name } => {
+                let name = crate::project::AudioBus::clean_name(&name);
+                if p.audio_buses.len() >= crate::project::MAX_AUDIO_BUSES || name.is_empty()
+                    || p.audio_buses.iter().any(|b| b.name.to_lowercase()==name.to_lowercase()) {
+                    return Err(EditError::Invalid("choose a unique audio bus name; up to 16 buses"));
+                }
+                let id = p.fresh_id();
+                p.audio_buses.push(crate::project::AudioBus { id,name,gain_db:0.0,pan:0.0,muted:false,parent:None,fx:Default::default() });
+                Ok(Outcome::Nothing)
+            }
+            Self::SetAudioBus { mut bus } => {
+                bus.name = crate::project::AudioBus::clean_name(&bus.name);
+                if bus.name.is_empty() || !bus.gain_db.is_finite() || !bus.pan.is_finite()
+                    || !p.can_route_bus(bus.id,bus.parent)
+                    || p.audio_buses.iter().any(|b| b.id != bus.id && b.name.to_lowercase()==bus.name.to_lowercase()) {
+                    return Err(EditError::Invalid("invalid audio bus name, mix or cyclic route"));
+                }
+                bus.gain_db = bus.gain_db.clamp(crate::MIN_GAIN_DB,crate::MAX_GAIN_DB);
+                bus.pan = bus.pan.clamp(-1.0,1.0);
+                bus.fx = bus.fx.sanitized();
+                let target = p.audio_buses.iter_mut().find(|b| b.id == bus.id).ok_or(EditError::Invalid("audio bus not found"))?;
+                *target = bus;
+                Ok(Outcome::Nothing)
+            }
+            Self::RemoveAudioBus { id } => {
+                let parent = p.audio_bus(id).ok_or(EditError::Invalid("audio bus not found"))?.parent;
+                p.audio_buses.retain(|b| b.id != id);
+                for b in &mut p.audio_buses { if b.parent == Some(id) { b.parent = parent; } }
+                for t in p.tracks.iter_mut().chain(p.timelines.iter_mut().flat_map(|t| t.tracks.iter_mut())) {
+                    if t.audio_output == Some(id) { t.audio_output = parent; }
+                }
+                Ok(Outcome::Nothing)
+            }
+            Self::SetTrackOutputBus { track, bus } => {
+                if bus.is_some_and(|id| p.audio_bus(id).is_none()) { return Err(EditError::Invalid("audio bus not found")); }
+                p.track_mut(track).ok_or(EditError::NoSuchTrack)?.audio_output = bus;
+                Ok(Outcome::Nothing)
+            }
+            Self::SetTrackRecordingInput { track, input } => {
+                if input.is_some_and(|route| route.required_channels().is_none()) {
+                    return Err(EditError::Invalid("invalid recording input channel"));
+                }
+                let t = p.tracks.iter_mut().find(|t| t.id == track && t.kind == TrackKind::Audio)
+                    .ok_or(EditError::Invalid("choose an audio track"))?;
+                t.audio_input = input;
+                Ok(Outcome::Nothing)
+            }
+            Self::SetAudioLinkGroup { mut tracks, linked } => {
+                tracks.sort_by_key(|t| t.0);
+                tracks.dedup();
+                if tracks.is_empty() || tracks.iter().any(|id| p.track(*id).is_none_or(|t| t.kind != TrackKind::Audio)) {
+                    return Err(EditError::Invalid("choose audio tracks"));
+                }
+                if linked {
+                    if tracks.len() < 2 { return Err(EditError::Invalid("choose at least two audio tracks")); }
+                    if tracks.iter().any(|id| p.track(*id).is_some_and(|t| t.audio_link.is_some())) {
+                        return Err(EditError::Invalid("decompose an existing link group first"));
+                    }
+                    let group = p.fresh_id();
+                    for t in &mut p.tracks { if tracks.contains(&t.id) { t.audio_link = Some(group); } }
+                } else {
+                    let groups: Vec<_> = tracks.iter().filter_map(|id| p.track(*id).and_then(|t| t.audio_link)).collect();
+                    if groups.is_empty() { return Err(EditError::Invalid("the tracks are not linked")); }
+                    for t in &mut p.tracks { if t.audio_link.is_some_and(|g| groups.contains(&g)) { t.audio_link = None; } }
+                }
                 Ok(Outcome::Nothing)
             }
             Self::SetTrackPicture { track, picture } => {
@@ -901,6 +1098,8 @@ impl Command {
                 q.tracks[ti].clips.remove(ci);
                 Ok(())
             }),
+            Self::RippleOverwrite { clip, media, source_in, duration, with_sound } => ripple_overwrite::apply(p,clip,media,source_in,duration,with_sound),
+            Self::PlaceSourceRange { track, media,start,source_in,duration,insert,with_sound }=>ripple_overwrite::place_range(p,track,media,start,source_in,duration,insert,with_sound),
             Self::RippleDelete { clip } => with_partners(p, clip, |q, id| {
                 let (ti, ci) = editable(q, id)?;
                 let removed = q.tracks[ti].clips.remove(ci);
@@ -945,6 +1144,29 @@ impl Command {
                     .ok_or(EditError::Invalid("there is no such node"))? = grade.sanitized();
                 Ok(Outcome::Nothing)
             }
+            Self::SetGradeKey { clip, node, param, at, value, curve } => {
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                let c=&mut p.tracks[ti].clips[ci];
+                if value.is_some() && at>=c.duration { return Err(EditError::Invalid("grade keyframe must be inside the clip")); }
+                let grade=c.node_mut(node).ok_or(EditError::Invalid("there is no such node"))?;
+                grade.animation.set_key(param,at,value,curve).map_err(EditError::Invalid)?;
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SetGradePrecision{clip,high_precision}=>{
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if p.tracks[ti].kind!=TrackKind::Video{return Err(EditError::WrongTrackKind);}
+                p.tracks[ti].clips[ci].high_precision_grade=high_precision;
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SetHdrGrade { clip, grade } => {
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if p.tracks[ti].kind != TrackKind::Video || !p.media(p.tracks[ti].clips[ci].media).is_some_and(|m|matches!(m.source,MediaSource::Video{..})) {
+                    return Err(EditError::WrongTrackKind);
+                }
+                if !grade.is_valid(){return Err(EditError::Invalid("native HDR grade is out of range"));}
+                p.tracks[ti].clips[ci].hdr_grade=grade;
+                Ok(Outcome::Clip(clip))
+            }
             Self::AddSerialNode { clip, after } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
                 let c = &mut p.tracks[ti].clips[ci];
@@ -971,7 +1193,12 @@ impl Command {
                 }
                 if node == 0 {
                     c.grade = c.nodes.remove(0);
-                    c.grade.mode = picasso_color::NodeMode::Serial;
+                    // A first parallel/layer node has no preceding branch. In contrast an
+                    // RGB channel branch remains meaningful as the first node, so deleting
+                    // a preceding neutral correction must not silently break the splitter.
+                    if c.grade.mode.channel().is_none() {
+                        c.grade.mode = picasso_color::NodeMode::Serial;
+                    }
                 } else {
                     c.nodes.remove(node - 1);
                 }
@@ -1020,7 +1247,7 @@ impl Command {
                 overwrite_clip(q, track, media, start, duration)
             }),
             Self::ReplaceClip { clip, media } => replace_clip(p, clip, media),
-            Self::RollTrim { left, right, to } => roll_trim(p, left, right, to),
+            Self::RollTrim { left, right, to } => linked_roll_trim(p, left, right, to),
             Self::SetTransition { clip, transition } => {
                 let (ti, ci) = editable(p, clip)?;
                 if let Some(t) = transition {
@@ -1100,11 +1327,21 @@ impl Command {
                 );
                 Ok(Outcome::Nothing)
             }
+            Self::PlaceMulticam {
+                multicam,
+                track,
+                start,
+            } => place_multicam(p, multicam, track, start),
             Self::SwitchAngle {
                 multicam,
                 angle,
                 at,
-            } => switch_angle(p, multicam, angle, at),
+            } => switch_angle(p, multicam, angle, at, false),
+            Self::SwitchAngleWithSound {
+                multicam,
+                angle,
+                at,
+            } => switch_angle(p, multicam, angle, at, true),
             Self::AddBin { name } => {
                 if p.bins.len() >= crate::project::MAX_BINS {
                     return Err(EditError::Invalid("too many bins"));
@@ -1240,6 +1477,29 @@ impl Command {
                 item.source = MediaSource::Title(title.sanitized());
                 Ok(Outcome::Nothing)
             }
+            Self::ApplyBeatLook { clip,kind,beats,strength } => crate::beat_looks::apply(p,clip,kind,beats,strength),
+            Self::SetMediaNotes { media, notes } => {
+                if p.media(media).is_none() { return Err(EditError::NoSuchMedia); }
+                let notes = notes.sanitized();
+                if notes == crate::MediaNotes::default() { p.media_notes.remove(&media); } else { p.media_notes.insert(media, notes); }
+                Ok(Outcome::Nothing)
+            }
+            Self::SetPhotoEdit {media,edit} => {
+                if !p.media(media).is_some_and(|m|matches!(m.source,MediaSource::Image{..})) {
+                    return Err(EditError::Invalid("photo edits require an imported still image"));
+                }
+                let edit=edit.sanitized();
+                if edit==crate::PhotoEdit::default() {p.photo_edits.remove(&media);} else {p.photo_edits.insert(media,edit);}
+                Ok(Outcome::Nothing)
+            }
+            Self::SetGenerator { media, colors, settings } => {
+                let item = p.media.iter_mut().find(|m| m.id == media).ok_or(EditError::NoSuchMedia)?;
+                let MediaSource::Generator { pattern, .. } = item.source else {
+                    return Err(EditError::Invalid("that media is not a generator"));
+                };
+                item.source = MediaSource::Generator { pattern, colors, settings: settings.sanitized() };
+                Ok(Outcome::Nothing)
+            }
             Self::SetClipLocked { clip, locked } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
                 p.tracks[ti].clips[ci].locked = locked;
@@ -1289,13 +1549,16 @@ impl Command {
                 c.grade = ColorGrade::default();
                 c.nodes.clear();
                 c.effects.clear();
+                c.spectra_branch=None;
                 c.keyframes.clear();
                 c.transform = crate::Transform::default();
                 Ok(Outcome::Clip(clip))
             }
             Self::SetReverse { clip, reverse } => {
                 let (ti, ci) = editable(p, clip)?;
-                p.tracks[ti].clips[ci].reverse = reverse;
+                let c = &mut p.tracks[ti].clips[ci];
+                if c.reverse != reverse { c.invalidate_source_motion(); }
+                c.reverse = reverse;
                 Ok(Outcome::Clip(clip))
             }
             Self::SetFreeze { clip, frame } => set_freeze(p, clip, frame),
@@ -1305,6 +1568,9 @@ impl Command {
                 tracks,
                 markers,
             } => import_timeline(p, name, tracks, markers),
+            Self::ImportCompound { name, tracks, markers, length } => {
+                import_compound(p, name, tracks, markers, length)
+            },
             Self::SetMediaTimecode { media, timecode } => {
                 let item = p
                     .media
@@ -1321,14 +1587,21 @@ impl Command {
                     .iter_mut()
                     .find(|m| m.id == media)
                     .ok_or(EditError::NoSuchMedia)?;
-                match &mut item.source {
+                let changed=match &mut item.source {
                     MediaSource::Video { path: at }
                     | MediaSource::Audio { path: at }
-                    | MediaSource::Image { path: at } => *at = path,
+                    | MediaSource::Image { path: at } => {
+                        let changed=*at!=path;*at=path;changed
+                    },
                     _ => {
                         return Err(EditError::Invalid(
                             "that media is made by the program and has no file to relink",
                         ))
+                    }
+                };
+                if changed {
+                    for clip in p.tracks.iter_mut().chain(p.timelines.iter_mut().flat_map(|t|t.tracks.iter_mut())).flat_map(|t|t.clips.iter_mut()).filter(|c|c.media==media) {
+                        clip.invalidate_raster_motion();
                     }
                 }
                 Ok(Outcome::Nothing)
@@ -1417,6 +1690,22 @@ impl Command {
             } => {
                 // Like a grade, animation can change on a locked track.
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if let crate::KeyParam::Generator(parameter)=param {
+                    let media=p.tracks[ti].clips[ci].media;
+                    if !p.media(media).is_some_and(|m| matches!(&m.source,MediaSource::Generator{pattern,..} if pattern.supports_param(parameter))) {
+                        return Err(EditError::Invalid("that generator does not use this parameter"));
+                    }
+                }
+                if matches!(param,crate::KeyParam::Title(_)) {
+                    let media=p.tracks[ti].clips[ci].media;
+                    if !p.media(media).is_some_and(|m|matches!(&m.source,MediaSource::Title(_))) {return Err(EditError::Invalid("typography keyframes require title media"));}
+                }
+                if value.is_some_and(|v|!v.is_finite()){return Err(EditError::Invalid("the keyframe's value"));}
+                let value=if let crate::KeyParam::Effect{index,property}=param {
+                    let e=p.tracks[ti].clips[ci].effects.get(usize::from(index)).ok_or(EditError::Invalid("there is no such effect"))?;
+                    let (_,lo,hi)=property.descriptor(e.kind).ok_or(EditError::Invalid("effect does not use this parameter"))?;
+                    value.map(|v|v.clamp(lo,hi))
+                }else{value};
                 let c = &mut p.tracks[ti].clips[ci];
                 if at >= c.duration {
                     return Err(EditError::Invalid("the keyframe must be inside the clip"));
@@ -1472,11 +1761,7 @@ impl Command {
                     .find(|t| t.param == param)
                     .and_then(|t| t.keys.iter_mut().find(|k| k.at == at))
                     .ok_or(EditError::Invalid("there is no keyframe there"))?;
-                if let crate::KeyCurve::Bezier(h) = curve {
-                    if h.iter().any(|v| !v.is_finite()) {
-                        return Err(EditError::Invalid("the curve"));
-                    }
-                }
+                if !curve.valid() { return Err(EditError::Invalid("the curve")); }
                 key.curve = curve;
                 Ok(Outcome::Clip(clip))
             }
@@ -1502,29 +1787,85 @@ impl Command {
                 effect,
             } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
-                let slot = p.tracks[ti].clips[ci]
-                    .effects
-                    .get_mut(index)
-                    .ok_or(EditError::Invalid("there is no such effect"))?;
-                *slot = effect.sanitized();
+                let c=&mut p.tracks[ti].clips[ci];
+                if c.spectra_branch.is_some_and(|branch|branch.contains(index)&&!crate::SpectraBranch::supports(effect.kind)){
+                    return Err(EditError::Invalid("temporal effects and source motion smoothing belong outside Spectra branches"));
+                }
+                let slot=c.effects.get_mut(index).ok_or(EditError::Invalid("there is no such effect"))?;
+                let kind_changed=slot.kind!=effect.kind;
+                *slot=effect.sanitized();
+                if kind_changed{c.remap_effect_keys(|i|(i!=index).then_some(i));}
                 Ok(Outcome::Clip(clip))
             }
             Self::RemoveEffect { clip, index } => {
-                let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
-                let effects = &mut p.tracks[ti].clips[ci].effects;
-                if index >= effects.len() {
-                    return Err(EditError::Invalid("there is no such effect"));
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                let c=&mut p.tracks[ti].clips[ci];
+                if index>=c.effects.len(){return Err(EditError::Invalid("there is no such effect"));}
+                c.effects.remove(index);
+                c.spectra_branch=c.spectra_branch.and_then(|branch|branch.removed(index));
+                c.remap_effect_keys(|i|if i==index{None}else{Some(i-if i>index{1}else{0})});
+                Ok(Outcome::Clip(clip))
+            }
+            Self::InsertEffect{clip,index,kind}=>{
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                let c=&mut p.tracks[ti].clips[ci];
+                if index>c.effects.len()||c.effects.len()>=crate::MAX_EFFECTS{return Err(EditError::Invalid("invalid effect insertion"));}
+                let branch=c.spectra_branch.map(|branch|branch.inserted(index));
+                if branch.is_some_and(|branch|branch.contains(index)&&!crate::SpectraBranch::supports(kind)){
+                    return Err(EditError::Invalid("temporal effects and source motion smoothing belong outside Spectra branches"));
                 }
-                effects.remove(index);
+                c.effects.insert(index,crate::Effect::new(kind));
+                c.spectra_branch=branch;
+                c.remap_effect_keys(|i|Some(i+usize::from(i>=index)));
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SwapEffects{clip,first,second}=>{
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                let c=&mut p.tracks[ti].clips[ci];
+                if first>=c.effects.len()||second>=c.effects.len(){return Err(EditError::Invalid("there is no such effect"));}
+                if c.spectra_branch.is_some_and(|branch|
+                    (branch.contains(first)&&!crate::SpectraBranch::supports(c.effects[second].kind))||
+                    (branch.contains(second)&&!crate::SpectraBranch::supports(c.effects[first].kind))
+                ){
+                    return Err(EditError::Invalid("temporal effects and source motion smoothing belong outside Spectra branches"));
+                }
+                c.effects.swap(first,second);
+                c.remap_effect_keys(|i|Some(if i==first{second}else if i==second{first}else{i}));
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SetSpectraBranch{clip,branch}=>{
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if p.tracks[ti].kind!=TrackKind::Video{return Err(EditError::WrongTrackKind);}
+                let c=&mut p.tracks[ti].clips[ci];
+                if branch.is_some_and(|branch|!branch.is_valid(&c.effects)){
+                    return Err(EditError::Invalid("invalid Spectra branch: use spatial native effects; temporal effects must be outside"));
+                }
+                c.spectra_branch=branch;
                 Ok(Outcome::Clip(clip))
             }
             Self::SetEffects { clip, effects } => {
+                let (ti,ci)=p.locate(clip).ok_or(EditError::NoSuchClip)?;
+                if effects.len()>crate::MAX_EFFECTS{return Err(EditError::Invalid("a clip has at most 16 effects"));}
+                let c=&mut p.tracks[ti].clips[ci];
+                let effects:Vec<_>=effects.into_iter().map(crate::Effect::sanitized).collect();
+                // Appending an exact unchanged old prefix is unambiguous (ApplyLook).
+                // Other replacements lack identity; even equal-looking duplicates can have
+                // different curves. Explicit insert/reorder/remove commands remap instead.
+                if !effects.starts_with(&c.effects) {c.remap_effect_keys(|_|None);c.spectra_branch=None;}
+                c.effects=effects;
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SetOpenFxEffects { clip, effects } => {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
-                if effects.len() > crate::MAX_EFFECTS {
-                    return Err(EditError::Invalid("a clip has at most 16 effects"));
+                if p.tracks[ti].kind != TrackKind::Video {
+                    return Err(EditError::WrongTrackKind);
                 }
-                p.tracks[ti].clips[ci].effects =
-                    effects.into_iter().map(crate::Effect::sanitized).collect();
+                if effects.len() > crate::project::MAX_OPENFX_EFFECTS
+                    || effects.iter().any(|effect| !effect.is_valid() || effect.auxiliary.as_ref().is_some_and(|a|p.media(a.media).is_none_or(|m|!matches!(m.source,MediaSource::Image{..}))))
+                {
+                    return Err(EditError::Invalid("invalid OpenFX effect settings"));
+                }
+                p.tracks[ti].clips[ci].ofx_effects = effects;
                 Ok(Outcome::Clip(clip))
             }
             Self::ClearKeyframes { clip, param } => {
@@ -1547,6 +1888,15 @@ impl Command {
                 let (ti, ci) = p.locate(clip).ok_or(EditError::NoSuchClip)?;
                 let c = &mut p.tracks[ti].clips[ci];
                 c.tracking_data = tracking_data.into_iter().map(crate::TrackData::sanitized).collect();
+                Ok(Outcome::Clip(clip))
+            }
+            Self::SetClipSound { clip, sound } => {
+                let (track, current)=p.clip(clip).ok_or(EditError::NoSuchClip)?;
+                let media=current.media;
+                if !p.media(media).is_some_and(|m| matches!(m.source,MediaSource::Video{..}|MediaSource::Audio{..}|MediaSource::Compound{..})) {return Err(EditError::Invalid("this clip has no source audio"));}
+                // A linked picture + separate sound clip must not accidentally play the same file twice.
+                if sound && !current.sound && p.linked_to(clip).iter().any(|id|p.clip(*id).is_some_and(|(other,c)|c.media==media&&c.sound&&other.kind!=track.kind)) {return Err(EditError::Invalid("disable the linked clip's source audio before enabling this one"));}
+                p.clip_mut(clip).ok_or(EditError::NoSuchClip)?.sound=sound;
                 Ok(Outcome::Clip(clip))
             }
             Self::SetClipAudio { clip, audio } => {
@@ -1597,9 +1947,14 @@ impl Command {
                 if !gain_db.is_finite() || !pan.is_finite() {
                     return Err(EditError::Invalid("the track mix"));
                 }
-                let t = p.track_mut(track).ok_or(EditError::NoSuchTrack)?;
-                t.gain_db = gain_db.clamp(crate::MIN_GAIN_DB, crate::MAX_GAIN_DB);
-                t.pan = pan.clamp(-1.0, 1.0);
+                let members = p.audio_link_members(track);
+                let prior = p.track(track).ok_or(EditError::NoSuchTrack)?.gain_db;
+                let wanted = gain_db.clamp(crate::MIN_GAIN_DB, crate::MAX_GAIN_DB);
+                let delta = wanted - prior;
+                for t in &mut p.tracks {
+                    if members.contains(&t.id) { t.gain_db = (t.gain_db + delta).clamp(crate::MIN_GAIN_DB, crate::MAX_GAIN_DB); }
+                    if t.id == track { t.gain_db = wanted; t.pan = pan.clamp(-1.0, 1.0); }
+                }
                 Ok(Outcome::Nothing)
             }
             Self::PasteClip {
@@ -1618,6 +1973,8 @@ impl Command {
                 blend,
                 sound,
                 nodes,
+                high_precision_grade,
+                hdr_grade,
                 reverse,
                 freeze,
             } => {
@@ -1644,6 +2001,11 @@ impl Command {
                 let target = p.track(track).ok_or(EditError::NoSuchTrack)?;
                 if target.locked {
                     return Err(EditError::Locked);
+                }
+                if high_precision_grade && target.kind!=TrackKind::Video{return Err(EditError::WrongTrackKind);}
+                if !hdr_grade.is_valid() {return Err(EditError::Invalid("native HDR grade is out of range"));}
+                if !hdr_grade.is_identity() && (target.kind!=TrackKind::Video || !matches!(item.source,MediaSource::Video{..})) {
+                    return Err(EditError::WrongTrackKind);
                 }
                 if !item.source.fits(target.kind) {
                     return Err(EditError::WrongTrackKind);
@@ -1682,6 +2044,8 @@ impl Command {
                     link: None,
                     sound,
                     nodes: nodes.into_iter().map(ColorGrade::sanitized).collect(),
+                    high_precision_grade,
+                    hdr_grade,
                     reverse,
                     freeze,
                     transition: None,
@@ -1689,6 +2053,8 @@ impl Command {
                     color: None,
                     keyframes: Vec::new(),
                     effects: Vec::new(),
+                    spectra_branch:None,
+                    ofx_effects: Vec::new(),
                     stabilization: crate::StabilizationSettings::default(),
                     tracking_data: Vec::new(),
                     voice_dip: None,
@@ -2093,6 +2459,8 @@ fn plain_clip(id: ClipId, media: MediaId, name: String, start: u64, duration: u6
         link: None,
         sound: true,
         nodes: Vec::new(),
+        high_precision_grade:false,
+            hdr_grade:Default::default(),
         reverse: false,
         freeze: false,
         transition: None,
@@ -2100,6 +2468,8 @@ fn plain_clip(id: ClipId, media: MediaId, name: String, start: u64, duration: u6
         color: None,
         keyframes: Vec::new(),
         effects: Vec::new(),
+        spectra_branch:None,
+        ofx_effects: Vec::new(),
         stabilization: crate::StabilizationSettings::default(),
         tracking_data: Vec::new(),
         voice_dip: None,
@@ -2189,6 +2559,8 @@ fn new_clip(
         link: None,
         sound: true,
         nodes: Vec::new(),
+        high_precision_grade:false,
+            hdr_grade:Default::default(),
         reverse: false,
         freeze: false,
         transition: None,
@@ -2196,6 +2568,8 @@ fn new_clip(
         color: None,
         keyframes: Vec::new(),
         effects: Vec::new(),
+        spectra_branch:None,
+        ofx_effects: Vec::new(),
         stabilization: crate::StabilizationSettings::default(),
         tracking_data: Vec::new(),
         voice_dip: None,
@@ -2389,10 +2763,34 @@ fn replace_clip(p: &mut Project, clip: ClipId, media: MediaId) -> Result<Outcome
     if item.length.is_some_and(|l| c.source_span() > l) {
         return Err(EditError::OutOfRange);
     }
+    if c.media!=media || c.source_in!=0 {c.invalidate_raster_motion();}
     c.media = media;
     c.name = item.name;
     c.source_in = 0;
     Ok(Outcome::Clip(clip))
+}
+
+/// Rolls the adjoining picture cut and any linked audio edges at that exact cut, atomically.
+/// A J- or L-cut whose linked audio edge is elsewhere must not be moved.
+fn linked_roll_trim(p: &mut Project, left: ClipId, right: ClipId, to: u64) -> Result<Outcome, EditError> {
+    let at = p.clip(right).ok_or(EditError::NoSuchClip)?.1.start;
+    let left_partners: Vec<ClipId> = p.partners(left).into_iter().filter(|id| p.clip(*id).is_some_and(|(_, c)| c.end() == at)).collect();
+    let mut right_partners: Vec<ClipId> = p.partners(right).into_iter().filter(|id| p.clip(*id).is_some_and(|(_, c)| c.start == at)).collect();
+    if left_partners.is_empty() && right_partners.is_empty() { return roll_trim(p, left, right, to); }
+    let mut q = p.clone();
+    let out = roll_trim(&mut q, left, right, to)?;
+    for id in left_partners {
+        let track = q.clip(id).ok_or(EditError::NoSuchClip)?.0.id;
+        if let Some(i) = right_partners.iter().position(|other| q.clip(*other).is_some_and(|(t, _)| t.id == track)) {
+            let partner = right_partners.remove(i);
+            roll_trim(&mut q, id, partner, to)?;
+        } else {
+            trim_end(&mut q, id, to)?;
+        }
+    }
+    for id in right_partners { trim_start(&mut q, id, to)?; }
+    *p = q;
+    Ok(out)
 }
 
 fn roll_trim(p: &mut Project, left: ClipId, right: ClipId, to: u64) -> Result<Outcome, EditError> {
@@ -2408,28 +2806,11 @@ fn roll_trim(p: &mut Project, left: ClipId, right: ClipId, to: u64) -> Result<Ou
     if to <= l.start || to >= r.end() {
         return Err(EditError::Invalid("a clip needs at least one frame"));
     }
-    let still = |c: &Clip| p.media(c.media).is_none_or(|m| m.length.is_none());
-    // Left clip: its end moves, so it must still have footage to show.
+    // Use the same source-edge arithmetic as ordinary trims, including reverse and frozen
+    // clips, and check both ends before changing either. Fractional speeds use the clip's span.
     let new_left_duration = to - l.start;
-    let left_length = p.media(l.media).and_then(|m| m.length);
-    if left_length.is_some_and(|len| {
-        l.source_in
-            .saturating_add(l.source_frames(new_left_duration))
-            > len
-    }) {
-        return Err(EditError::OutOfRange);
-    }
-    // Right clip: its start moves, so its first frame moves with it.
-    let new_right_source_in = if to >= r.start {
-        r.source_in + r.source_frames(to - r.start)
-    } else {
-        let back = r.source_frames(r.start - to);
-        if still(r) {
-            r.source_in.saturating_sub(back)
-        } else {
-            r.source_in.checked_sub(back).ok_or(EditError::OutOfRange)?
-        }
-    };
+    let new_left_source_in = source_in_after_trim(p, l, l.start, new_left_duration)?;
+    let new_right_source_in = source_in_after_trim(p, r, to, r.end() - to)?;
     let right_end = r.end();
     let (rc, lc) = (ri, li);
     let c = &mut p.tracks[rt].clips[rc];
@@ -2437,6 +2818,7 @@ fn roll_trim(p: &mut Project, left: ClipId, right: ClipId, to: u64) -> Result<Ou
     (c.start, c.source_in, c.duration) = (to, new_right_source_in, right_end - to);
     c.audio = c.audio.sanitized(c.duration);
     let c = &mut p.tracks[lt].clips[lc];
+    c.source_in = new_left_source_in;
     c.duration = new_left_duration;
     c.audio = c.audio.sanitized(c.duration);
     Ok(Outcome::Clip(left))
@@ -2476,11 +2858,9 @@ fn create_compound(p: &mut Project, ids: &[ClipId], name: String) -> Result<Outc
         .flat_map(|(_, c)| c.iter().map(Clip::end))
         .max()
         .unwrap_or(0);
-    let base = by_track
-        .iter()
-        .find(|(ti, _)| q.tracks[*ti].kind == TrackKind::Video)
-        .map(|(ti, _)| q.tracks[*ti].id)
-        .ok_or(EditError::Invalid("a compound clip needs a video clip"))?;
+    let video_base = by_track.iter().find(|(ti, _)| q.tracks[*ti].kind == TrackKind::Video);
+    let audio_only=video_base.is_none();
+    let base = video_base.or_else(||by_track.first()).map(|(ti,_)|q.tracks[*ti].id).ok_or(EditError::Invalid("a compound clip needs clips"))?;
     let mut nested = Vec::new();
     for (ti, mut clips) in by_track {
         let gone: Vec<ClipId> = clips.iter().map(|c| c.id).collect();
@@ -2503,6 +2883,9 @@ fn create_compound(p: &mut Project, ids: &[ClipId], name: String) -> Result<Outc
             gain_db: 0.0,
             pan: 0.0,
             fx: Default::default(),
+            audio_link: None,
+                    audio_input: None,
+                    audio_output: None,
         });
     }
     let timeline = q.fresh_id();
@@ -2520,7 +2903,7 @@ fn create_compound(p: &mut Project, ids: &[ClipId], name: String) -> Result<Outc
     q.media.push(MediaItem {
         id: media,
         name,
-        source: MediaSource::Compound { timeline },
+        source: MediaSource::Compound { timeline, audio_only },
         length: Some(length),
         default_duration: length,
         bin: None,
@@ -2566,7 +2949,7 @@ fn create_effects_clip(p: &mut Project, start: u64, name: String) -> Result<Outc
 fn decompose_compound(p: &mut Project, clip: ClipId) -> Result<Outcome, EditError> {
     let (ti, ci) = editable(p, clip)?;
     let outer = p.tracks[ti].clips[ci].clone();
-    let Some(MediaSource::Compound { timeline }) = p.media(outer.media).map(|m| m.source.clone())
+    let Some(MediaSource::Compound { timeline, .. }) = p.media(outer.media).map(|m| m.source.clone())
     else {
         return Err(EditError::Invalid("that is not a compound clip"));
     };
@@ -2586,7 +2969,7 @@ fn decompose_compound(p: &mut Project, clip: ClipId) -> Result<Outcome, EditErro
     // Nested tracks of each kind go on the outer tracks of that kind in order: the video ones
     // from the compound clip's own track up, the audio ones from the first audio track on.
     let next_of_kind = |q: &mut Project, kind: TrackKind, n: usize| -> Result<TrackId, EditError> {
-        let from = if kind == TrackKind::Video { ti } else { 0 };
+        let from = if kind == p.tracks[ti].kind { ti } else { 0 };
         let found = q
             .tracks
             .iter()
@@ -2754,6 +3137,11 @@ fn import_timeline(
             let mut clip = plain_clip(ClipId(0), c.media, c.name, c.start, c.duration);
             (clip.source_in, clip.speed) = (c.source_in, speed);
             (clip.reverse, clip.freeze, clip.enabled) = (c.reverse, c.freeze, c.enabled);
+            if imported.kind == TrackKind::Video && c.picture_only { clip.sound = false; }
+            if let Some(gain)=c.audio_gain_db {
+                if !gain.is_finite() || !(crate::MIN_GAIN_DB..=crate::MAX_GAIN_DB).contains(&gain) {continue;}
+                clip.audio.gain_db=gain;
+            }
             let fits = item.source.fits(imported.kind)
                 && item
                     .length
@@ -2799,6 +3187,40 @@ fn import_timeline(
     Ok(Outcome::Nothing)
 }
 
+/// Build the nested timeline using the same placement rules as ordinary imported timelines,
+/// then restore the active one atomically. No dangling references on failure.
+fn import_compound(
+    p: &mut Project,
+    name: String,
+    tracks: Vec<crate::ImportedTrack>,
+    markers: Vec<Marker>,
+    length: u64,
+) -> Result<Outcome, EditError> {
+    if !(1..=MAX_FRAMES).contains(&length) || p.media.len() >= 100_000 {
+        return Err(EditError::Invalid("the nested timeline length or media count"));
+    }
+    let mut q = p.clone();
+    import_timeline(&mut q, name.clone(), tracks, markers)?;
+    if q.tracks.iter().all(|t| t.clips.is_empty()) || q.duration() > length {
+        return Err(EditError::Invalid("the nested timeline has no valid clips or exceeds its length"));
+    }
+    let Some(mut previous) = q.timelines.pop() else {
+        return Err(EditError::Invalid("the nested timeline"));
+    };
+    q.swap_timeline(&mut previous);
+    previous.compound = true;
+    let audio_only=previous.tracks.iter().all(|t|t.kind!=TrackKind::Video || t.clips.is_empty());
+    let timeline = previous.id;
+    q.timelines.push(previous);
+    let id = MediaId(q.fresh_id());
+    q.media.push(MediaItem {
+        id, name, source: MediaSource::Compound { timeline, audio_only }, length: Some(length),
+        default_duration: length, bin: None, timecode: None,
+    });
+    *p = q;
+    Ok(Outcome::Media(id))
+}
+
 /// Links each picture of an imported timeline to the sound clips of the same file at the same
 /// place (start, length and in point), as the timeline links a video and its sound: other
 /// editors keep a video's sound on a track of its own, and unlinked the picture would play its
@@ -2836,9 +3258,12 @@ fn link_imported_sound(q: &mut Project) {
         links.insert(picture, link);
         links.extend(partners.into_iter().map(|id| (id, link)));
     }
-    for c in q.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
-        if let Some(link) = links.get(&c.id) {
-            c.link = Some(*link);
+    for t in &mut q.tracks {
+        for c in &mut t.clips {
+            if let Some(link) = links.get(&c.id) {
+                c.link = Some(*link);
+                if t.kind == TrackKind::Video { c.sound = false; }
+            }
         }
     }
 }
@@ -2867,6 +3292,7 @@ fn set_freeze(p: &mut Project, clip: ClipId, frame: Option<u64>) -> Result<Outco
     let (ti, ci) = editable(p, clip)?;
     let length = p.media(p.tracks[ti].clips[ci].media).and_then(|m| m.length);
     let c = &mut p.tracks[ti].clips[ci];
+    let previous = (c.freeze,c.source_in);
     match frame {
         Some(frame) => {
             if length.is_some_and(|l| frame >= l) {
@@ -2887,6 +3313,7 @@ fn set_freeze(p: &mut Project, clip: ClipId, frame: Option<u64>) -> Result<Outco
             }
         }
     }
+    if previous != (c.freeze,c.source_in) { c.invalidate_source_motion(); }
     Ok(Outcome::Clip(clip))
 }
 
@@ -2897,7 +3324,9 @@ fn slip_clip(p: &mut Project, clip: ClipId, source_in: u64) -> Result<Outcome, E
     if length.is_some_and(|l| source_in.checked_add(c.source_span()).is_none_or(|e| e > l)) {
         return Err(EditError::OutOfRange);
     }
-    p.tracks[ti].clips[ci].source_in = source_in;
+    let c = &mut p.tracks[ti].clips[ci];
+    if c.source_in != source_in { c.invalidate_source_motion(); }
+    c.source_in = source_in;
     Ok(Outcome::Clip(clip))
 }
 
@@ -3231,6 +3660,7 @@ fn set_speed(p: &mut Project, clip: ClipId, speed: f32) -> Result<Outcome, EditE
         });
     }
     let c = &mut p.tracks[ti].clips[ci];
+    if c.speed != speed { c.invalidate_source_motion(); }
     c.speed = speed;
     c.duration = duration;
     c.audio = c.audio.sanitized(duration);
@@ -3308,11 +3738,47 @@ fn source_in_after_trim(
 }
 
 /// Cuts the multicam clip's video at `at` and goes on with `angle` there.
+fn place_multicam(
+    p: &mut Project,
+    multicam: u64,
+    track: TrackId,
+    start: u64,
+) -> Result<Outcome, EditError> {
+    let (media, source_in, duration) = {
+        let mc = p
+            .multicams
+            .iter()
+            .find(|m| m.id == multicam)
+            .ok_or(EditError::Invalid("there is no such multicam clip"))?;
+        let (sync, duration) = mc.common_range(p).ok_or(EditError::Invalid(
+            "the cameras do not have a known shared stretch of footage",
+        ))?;
+        let source_in = mc
+            .frame_for_angle(p, 0, sync)
+            .ok_or(EditError::OutOfRange)?;
+        (mc.angles[0].media, source_in, duration)
+    };
+    if p.track(track).is_none_or(|t| t.kind != TrackKind::Video) {
+        return Err(EditError::WrongTrackKind);
+    }
+    if !p.can_place(track, start, duration, None) {
+        return Err(EditError::Overlap);
+    }
+    // Use a free video range and audio track (or create an audio track) rather than overwrite
+    // unrelated material.
+    with_linked_sound(p, true, SoundEdit::Place, |q| {
+        let mut clip = new_clip(q, track, media, start, Some(duration))?;
+        clip.source_in = source_in;
+        place_over(q, track, clip)
+    })
+}
+
 fn switch_angle(
     p: &mut Project,
     multicam: u64,
     angle: usize,
     at: u64,
+    switch_sound: bool,
 ) -> Result<Outcome, EditError> {
     let mc = p
         .multicams
@@ -3344,7 +3810,7 @@ fn switch_angle(
     let current = mc.angle_of(c.media).ok_or(EditError::Invalid(
         "no angle of this clip is on the timeline there",
     ))?;
-    if current == angle {
+    if current == angle && !switch_sound {
         return Ok(Outcome::Clip(c.id));
     }
     editable(p, c.id)?;
@@ -3363,24 +3829,88 @@ fn switch_angle(
         Some(l) => remaining.min(l - new_in),
         None => remaining,
     };
-    let id = if at > c.start {
-        match split(p, c.id, at)? {
-            Outcome::Split(_, right) => right,
-            _ => return Err(EditError::Invalid("the cut failed")),
+    // A placed multicam has separate linked sound. On picture-only cuts split that sound
+    // without changing its source, so a later picture+sound cut can still follow the angle.
+    // Only a single matching, synchronized audio partner is eligible; do not guess.
+    let partners = p.linked_to(c.id);
+    let sound_partner = if partners.len() == 1 {
+        let id = partners[0];
+        p.clip(id).and_then(|(track, audio)| {
+            let audio_angle = mc.angle_of(audio.media)?;
+            let audio_sync = audio.source_frame_at(at) as i64 - mc.angles[audio_angle].offset;
+            (track.kind == TrackKind::Audio
+                && audio.start == c.start
+                && audio.end() == c.end()
+                && !audio.reverse
+                && !audio.freeze
+                && audio.speed == 1.0
+                && audio_sync == sync)
+                .then_some(id)
+        })
+    } else {
+        None
+    };
+    let sound_partner = if let Some(id) = sound_partner {
+        match editable(p, id) {
+            Ok(_) if switch_sound || duration == remaining => Some(id),
+            Err(e) if switch_sound => return Err(e),
+            _ => None,
         }
     } else {
-        c.id
+        None
     };
-    let (ti, ci) = p.locate(id).ok_or(EditError::NoSuchClip)?;
-    let n = &mut p.tracks[ti].clips[ci];
+    if switch_sound && sound_partner.is_none() && !c.sound {
+        return Err(EditError::Invalid(
+            "this picture has no single linked synchronized sound to switch",
+        ));
+    }
+    if current == angle
+        && (sound_partner.is_none()
+            || sound_partner.is_some_and(|id| {
+                p.clip(id)
+                    .is_some_and(|(_, audio)| audio.media == target.media)
+            }))
+    {
+        return Ok(Outcome::Clip(c.id));
+    }
+    // Work on a copy: a refusal can never leave a partial cut.
+    let mut q = p.clone();
+    let right = |q: &mut Project, id: ClipId| -> Result<ClipId, EditError> {
+        if at > c.start {
+            match split(q, id, at)? {
+                Outcome::Split(_, right) => Ok(right),
+                _ => Err(EditError::Invalid("the cut failed")),
+            }
+        } else {
+            Ok(id)
+        }
+    };
+    let id = right(&mut q, c.id)?;
+    let audio_id = sound_partner.map(|a| right(&mut q, a)).transpose()?;
+    let link = audio_id.map(|_| q.fresh_id());
+    let (ti, ci) = q.locate(id).ok_or(EditError::NoSuchClip)?;
+    let n = &mut q.tracks[ti].clips[ci];
     n.media = target.media;
-    n.name = name;
+    n.name = name.clone();
     n.source_in = new_in;
-    n.link = None;
+    n.link = link;
     if duration < n.duration {
         n.duration = duration;
         n.audio = n.audio.sanitized(duration);
     }
+    if let Some(id) = audio_id {
+        let (ti, ci) = q.locate(id).ok_or(EditError::NoSuchClip)?;
+        let audio = &mut q.tracks[ti].clips[ci];
+        audio.link = link;
+        if switch_sound {
+            audio.media = target.media;
+            audio.name = name;
+            audio.source_in = new_in;
+            audio.duration = duration;
+            audio.audio = audio.audio.sanitized(duration);
+        }
+    }
+    *p = q;
     Ok(Outcome::Clip(id))
 }
 
@@ -4142,6 +4672,8 @@ mod tests {
                 blend: BlendMode::Normal,
                 sound: true,
                 nodes: Vec::new(),
+                high_precision_grade:false,
+            hdr_grade:Default::default(),
                 reverse: false,
                 freeze: false,
             },
@@ -4220,6 +4752,8 @@ mod tests {
             blend: BlendMode::Normal,
             sound: true,
             nodes: Vec::new(),
+            high_precision_grade:false,
+            hdr_grade:Default::default(),
             reverse: false,
             freeze: false,
         }
@@ -4268,6 +4802,8 @@ mod tests {
             blend: BlendMode::Normal,
             sound: true,
             nodes: Vec::new(),
+            high_precision_grade:false,
+            hdr_grade:Default::default(),
             reverse: false,
             freeze: false,
         };
@@ -5281,7 +5817,7 @@ mod tests {
                 &mut p,
                 Command::AddMedia {
                     name: "c".into(),
-                    source: MediaSource::Compound { timeline: 1 },
+                    source: MediaSource::Compound { timeline: 1, audio_only: false },
                     length: Some(5),
                     default_duration: 5,
                 }
@@ -5294,10 +5830,7 @@ mod tests {
     #[test]
     fn transitions_need_a_neighbour_and_play_around_the_cut() {
         let (mut p, _, _, [a, b, _]) = demo();
-        let dissolve = Some(crate::Transition {
-            kind: crate::TransitionKind::CrossDissolve,
-            frames: 24,
-        });
+        let dissolve = Some(crate::Transition { kind: crate::TransitionKind::CrossDissolve, frames: 24, settings: Default::default() });
         assert_eq!(
             refused(
                 &mut p,
@@ -5349,7 +5882,7 @@ mod tests {
         );
         assert!(p.clip(a).is_some() && p.clip(b).is_none());
         let item = p.media(clip.media).unwrap().clone();
-        let MediaSource::Compound { timeline } = item.source else {
+        let MediaSource::Compound { timeline, .. } = item.source else {
             panic!()
         };
         assert_eq!(p.timeline_tracks(timeline).unwrap()[0].clips[0].start, 0);
@@ -5838,6 +6371,20 @@ mod tests {
         assert!(!p.clip(picture).unwrap().1.sound, "heard once, from A1");
         assert_eq!(p.clip(picture).unwrap().1.link, s.link);
         assert!(s.link.is_some());
+    }
+
+    #[test]
+    fn source_audio_toggle_is_independent_and_protects_linked_picture_sound(){
+        let(p,picture,sound)=linked();let mut s=crate::Session::new(p);
+        assert!(s.dispatch(Command::SetClipSound{clip:picture,sound:true}).is_err());
+        assert!(!s.project().clip(picture).unwrap().1.sound);
+        s.dispatch(Command::SetClipSound{clip:sound,sound:false}).unwrap();
+        assert!(!s.project().clip(sound).unwrap().1.sound);
+        s.dispatch(Command::SetClipSound{clip:picture,sound:true}).unwrap();
+        assert!(s.project().clip(picture).unwrap().1.sound);assert!(s.project().clip(picture).unwrap().1.enabled);
+        assert!(!s.project().clip(sound).unwrap().1.sound);
+        assert!(s.undo());assert!(s.undo());assert!(s.project().clip(sound).unwrap().1.sound);
+        assert!(!s.project().clip(picture).unwrap().1.sound);
     }
 
     #[test]
@@ -7019,4 +7566,131 @@ mod tests {
             },
         );
     }
+}
+
+#[cfg(test)]
+mod audio_link_tests {
+    use super::*;
+
+    #[test]
+    fn audio_groups_link_mixer_control_preserve_pan_roundtrip_and_decompose() {
+        let mut session = crate::Session::new(Project::start("Group test"));
+        let a = session.project().tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let Outcome::Track(b) = session.dispatch(Command::AddTrack { kind: TrackKind::Audio }).unwrap() else { panic!("track") };
+        let Outcome::Track(c) = session.dispatch(Command::AddTrack { kind: TrackKind::Audio }).unwrap() else { panic!("track") };
+        session.dispatch(Command::SetTrackMix { track: a, gain_db: -6.0, pan: -1.0 }).unwrap();
+        session.dispatch(Command::SetTrackMix { track: b, gain_db: -3.0, pan: 1.0 }).unwrap();
+        session.dispatch(Command::SetAudioLinkGroup { tracks: vec![a,b], linked: true }).unwrap();
+        assert_eq!(session.project().audio_link_members(b), vec![a,b]);
+        session.dispatch(Command::SetTrackMix { track: a, gain_db: -12.0, pan: -0.5 }).unwrap();
+        let p = session.project();
+        assert_eq!((p.track(a).unwrap().gain_db, p.track(a).unwrap().pan), (-12.0,-0.5));
+        assert_eq!((p.track(b).unwrap().gain_db, p.track(b).unwrap().pan), (-9.0,1.0));
+        assert_eq!(p.track(c).unwrap().gain_db, 0.0);
+        assert!(session.undo());
+        assert_eq!(session.project().track(b).unwrap().gain_db, -3.0);
+        session.dispatch(Command::SetTrackMuted { track: b, muted: true }).unwrap();
+        assert!(session.project().track(a).unwrap().muted && session.project().track(b).unwrap().muted);
+        assert!(!session.project().track(c).unwrap().muted);
+        let text = serde_json::to_string(session.project()).unwrap();
+        let mut reopened: Project = serde_json::from_str(&text).unwrap();
+        assert!(reopened.validate().is_ok());
+        assert_eq!(reopened.audio_link_members(a), vec![a,b]);
+        session.dispatch(Command::SetAudioLinkGroup { tracks: vec![a], linked: false }).unwrap();
+        assert_eq!(session.project().audio_link_members(a), vec![a]);
+        assert!(session.project().track(b).unwrap().audio_link.is_none());
+        assert!(session.undo());
+        assert_eq!(session.project().audio_link_members(a), vec![a,b]);
+        session.dispatch(Command::RemoveTrack { track: b }).unwrap();
+        assert!(session.project().track(a).unwrap().audio_link.is_none());
+    }
+
+    #[test]
+    fn audio_bus_graph_roundtrips_rejects_cycles_and_removal_reroutes_without_losing_tracks() {
+        let mut session=crate::Session::new(Project::start("Buses"));
+        let track=session.project().tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap().id;
+        session.dispatch(Command::AddAudioBus{name:"Dialogue".into()}).unwrap();
+        session.dispatch(Command::AddAudioBus{name:"Mix".into()}).unwrap();
+        let a=session.project().audio_buses[0].id;
+        let b=session.project().audio_buses[1].id;
+        let mut child=session.project().audio_bus(a).unwrap().clone();
+        child.parent=Some(b);
+        child.gain_db = -6.0;
+        child.fx.chain.push(crate::AudioEffect::new(crate::AudioEffectKind::Limiter));
+        session.dispatch(Command::SetAudioBus{bus:child}).unwrap();
+        session.dispatch(Command::SetTrackOutputBus{track,bus:Some(a)}).unwrap();
+        let mut cycle=session.project().audio_bus(b).unwrap().clone();
+        cycle.parent=Some(a);
+        assert!(session.dispatch(Command::SetAudioBus{bus:cycle}).is_err());
+        assert!(session.dispatch(Command::SetTrackOutputBus{track,bus:Some(u64::MAX)}).is_err());
+        let loaded=Project::from_json(&session.project().to_json().unwrap()).unwrap();
+        assert_eq!(loaded.track(track).unwrap().audio_output,Some(a));
+        assert_eq!(loaded.audio_bus(a).unwrap().parent,Some(b));
+        assert_eq!(loaded.audio_bus(a).unwrap().fx.chain[0].kind,crate::AudioEffectKind::Limiter);
+        assert!((loaded.bus_gain(Some(a))[0]-0.501187).abs()<1e-5);
+        session.dispatch(Command::RemoveAudioBus{id:a}).unwrap();
+        assert_eq!(session.project().track(track).unwrap().audio_output,Some(b));
+        assert!(session.undo());
+        assert_eq!(session.project().track(track).unwrap().audio_output,Some(a));
+        let mut malformed=loaded;
+        malformed.audio_buses[1].parent=Some(a);
+        assert!(malformed.validate().is_err());
+    }
+
+    #[test]
+    fn recording_channel_routes_roundtrip_undo_and_reject_invalid_routes() {
+        use crate::project::RecordingInput;
+        let mut session = crate::Session::new(Project::new("record channels"));
+        let Outcome::Track(a) = session.dispatch(Command::AddTrack { kind: TrackKind::Audio }).unwrap() else { panic!("track") };
+        let Outcome::Track(b) = session.dispatch(Command::AddTrack { kind: TrackKind::Audio }).unwrap() else { panic!("track") };
+        let route = Some(RecordingInput::Stereo { first: 3 });
+        session.dispatch(Command::SetTrackRecordingInput { track: a, input: route }).unwrap();
+        session.dispatch(Command::SetTrackRecordingInput { track: b, input: Some(RecordingInput::Mono { channel: 2 }) }).unwrap();
+        let loaded = Project::from_json(&session.project().to_json().unwrap()).unwrap();
+        assert_eq!(loaded.track(a).unwrap().audio_input,route);
+        assert_eq!(loaded.track(b).unwrap().audio_input,Some(RecordingInput::Mono { channel: 2 }));
+        assert!(session.dispatch(Command::SetTrackRecordingInput { track: b, input: Some(RecordingInput::Stereo { first: 16 }) }).is_err());
+        assert!(session.undo());
+        assert!(session.project().track(b).unwrap().audio_input.is_none());
+        assert_eq!(session.project().track(a).unwrap().audio_input,route);
+    }
+
+    #[test]
+    fn roll_trim_preserves_linked_picture_sound_and_reverse_source_edges() {
+        let mut session=crate::Session::new(Project::new("linked roll"));
+        let track=session.project().tracks[0].id;
+        let mut ids=Vec::new();
+        for (name,start) in [("left",0),("right",100)] {
+            let Outcome::Media(media)=session.dispatch(Command::AddMedia { name:name.into(), source:MediaSource::Video {path:format!("{name}.mov")}, length:Some(400),default_duration:100 }).unwrap() else { panic!("media") };
+            let Outcome::Clip(id)=session.dispatch(Command::AddClip {track,media,start,duration:Some(100),with_sound:true}).unwrap() else {panic!("clip")};
+            ids.push(id);
+        }
+        let (left,right)=(ids[0],ids[1]);
+        let (left_sound,right_sound)=(session.project().linked_to(left)[0],session.project().linked_to(right)[0]);
+        for id in [left,right,left_sound,right_sound] {
+            session.dispatch(Command::SlipClip {clip:id, source_in:30}).unwrap();
+            session.dispatch(Command::SetReverse {clip:id,reverse:true}).unwrap();
+        }
+        let before=session.project().clone();
+        session.dispatch(Command::RollTrim {left,right,to:110}).unwrap();
+        let after=session.project().clone();
+        for id in [left,left_sound] {
+            let (_,c)=after.clip(id).unwrap();
+            assert_eq!((c.start,c.duration,c.source_in),(0,110,20));
+            assert_eq!(c.source_frame_at(0),before.clip(id).unwrap().1.source_frame_at(0));
+        }
+        for id in [right,right_sound] {
+            let (_,c)=after.clip(id).unwrap();
+            assert_eq!((c.start,c.duration,c.source_in),(110,90,30));
+            assert_eq!(c.source_frame_at(110),before.clip(id).unwrap().1.source_frame_at(110));
+        }
+        assert!(session.undo());assert_eq!(session.project(),&before);assert!(session.redo());
+        assert_eq!(Project::from_json(&after.to_json().unwrap()).unwrap(),after);
+        let audio_track=session.project().clip(right_sound).unwrap().0.id;
+        session.dispatch(Command::SetTrackLocked {track:audio_track,locked:true}).unwrap();
+        let locked=session.project().clone();
+        assert!(session.dispatch(Command::RollTrim {left,right,to:115}).is_err());
+        assert_eq!(session.project(),&locked);
+    }
+
 }

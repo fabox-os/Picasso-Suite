@@ -1,0 +1,99 @@
+AI Editing / MCP Setup|Montage IA / MCP
+Connect an MCP-compatible AI client|Connecter un client IA compatible MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Le montage en ligne utilise la clé API et le modèle de votre client MCP. La passerelle Picasso n'a besoin ni d'identifiant ni de port réseau.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Les sous-titres en ligne utilisent un service distinct et facultatif dans Créer des sous-titres depuis l'audio. Les modèles locaux sont facultatifs et non fournis.
+1. Dedicated project workspace|1. Dossier de travail du projet
+Choose workspace…|Choisir un dossier…
+Not selected|Aucun
+Copy your saved project and media into this folder to scope the client's access.|Copiez le projet enregistré et ses médias dans ce dossier pour limiter l'accès du client.
+2. Picasso bridge executable|2. Programme de la passerelle Picasso
+Choose executable…|Choisir le programme…
+Select an installed bridge|Choisissez une passerelle
+3. Client connection|3. Connexion du client
+Copy MCP configuration|Copier la config MCP
+Show configuration|Voir la configuration
+4. Open an AI-edited snapshot|4. Ouvrir une copie montée par l'IA
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Le client modifie un projet séparé. Ouvrez vous-même sa copie ; votre projet ne change jamais tout seul.
+Save the current project first.|Enregistrez d'abord le projet.
+Open saved snapshot…|Ouvrir la copie…
+5. Review and apply to this project|5. Vérifier et appliquer à ce projet
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Exportez une copie de base. Demandez au client une demande de modification (.picasso-edit.json), vérifiez-la et appliquez-la en une seule étape annulable.
+Export review base…|Exporter la base…
+Review edit request…|Vérifier la demande…
+Color Keyframes|Images clés couleur
+Parameter|Paramètre
+Value|Valeur
+Exposure (stops)|Exposition (diaph.)
+Linear|Linéaire
+Smooth|Lissé
+◆ Update key|◆ Modifier la clé
+◇ Add key|◇ Ajouter une clé
+← Previous|← Précédente
+Next →|Suivante →
+Frame {} / {}|Image {} / {}
+{} key(s) · click graph to scrub|{} clé(s) · cliquez la courbe pour naviguer
+Audio output buses|Bus de sortie audio
+Stereo submixes → Main|Sous-mixages stéréo → Principal
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Chaque piste a une sortie. Le gain, la balance, la coupure et les inserts du bus agissent sur la lecture et l'export. La sortie physique reste le périphérique stéréo choisi.
+Buses|Bus
++ Add bus|+ Ajouter un bus
+Name|Nom
+Output|Sortie
+Main|Principal
+Balance|Balance
+Mute bus|Couper le bus
+Bus equalizer|Égaliseur du bus
+Bus dynamics|Dynamique du bus
+Bus inserts ({})|Inserts du bus ({})
+Add sound effect|Ajouter un effet
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Les inserts traitent tout le bus avant le gain et la balance. Appliquez pour entendre et enregistrer. Les plans composés en vitesse 1× gardent leurs inserts internes. Pour un composé accéléré ou inversé, faites d'abord un rendu.
+Apply|Appliquer
+Remove bus|Retirer le bus
+Track outputs|Sorties des pistes
+{} track(s) → {}|{} piste(s) → {}
+Ring out after last clip (extend timeline)|Prolonger la queue après le dernier plan
+Up|Monter
+Down|Baisser
+Drive|Drive
+Ceiling|Plafond
+Source Tape|Bande source
+Pool order · picture and audio|Ordre des médias · image et son
+Play tape|Lire
+Previous clip|Plan précédent
+Next clip|Plan suivant
+In|Entrée
+Out|Sortie
+Clear|Effacer
+Full source|Plan entier
+Shot Match - Reference Still|Raccord couleur - Image de référence
+Match a shot to a gallery reference|Raccorder un plan à une image de la galerie
+Robust dark/light and median channel matching, applied in a new editable node.|Aligne noirs, blancs et médianes par canal dans un nouveau nœud modifiable.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Choisissez une image à la lumière et au cadrage proches ; ce n'est pas un étalonnage sur mire.
+Reference still|Image de référence
+Grab current frame as reference|Prendre l'image actuelle
+Match strength|Intensité
+Add match node|Ajouter le nœud
+Color Warper - Hue / Saturation|Déformation - Teinte / Saturation
+HUE / SATURATION MESH|GRILLE TEINTE / SATURATION
+Move a point to change nearby colours; the centre stays neutral.|Déplacez un point pour changer les couleurs voisines ; le centre reste neutre.
+Preserve luminance|Garder la luminance
+Hue (degrees)|Teinte (degrés)
+Saturation|Saturation
+Reset selected|Réinitialiser
+Double-click any point to restore its original colour.|Double-cliquez un point pour rétablir sa couleur.
+BRANCHED COMPOSITION|COMPOSITION EN BRANCHES
+SERIAL COMPOSITION|COMPOSITION EN SÉRIE
++ Add tool…|+ Outil…
+Edit merge…|Modifier la fusion…
++ Split / Merge|+ Diviser / Fusionner
+{} effect(s) · select a node to edit|{} effet(s) · choisissez un nœud à modifier
+Clip Blur Effects|Flous du plan
+Clip-level native effects. Order and composition routing are available in Spectra.|Effets natifs du plan. L'ordre et le routage se règlent dans Spectra.
+Add effect|Ajouter
+Open Spectra|Ouvrir Spectra
+Enable effect|Activer l'effet
+Remove this effect|Retirer l'effet
+Optional local speech recognition|Voix locale (option)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Clés à {} s · ◇ ajoute / ◆ retire à la tête de lecture ; variation linéaire entre les clés.
+Selected: {}° / {}%|Point : {}° / {}%
+Primaries|Primaires

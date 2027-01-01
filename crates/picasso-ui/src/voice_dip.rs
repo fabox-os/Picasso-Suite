@@ -3,10 +3,10 @@
 //! the speech and a ramp up after it. Clip > Remove Voice Dip takes it away.
 //!
 //! Adapted from Drift 0.9.4 by CutWire Studios (GPL-3.0,
-//! <https://github.com/CutWire-Studios/Drift>). Everything on the other tracks that makes sound
-//! counts as speech: the level of the sound decides, not what it is.
+//! <https://github.com/CutWire-Studios/Drift>). Local recurrent speech-activity detection
+//! distinguishes speech from ordinary non-speech sounds; nothing is sent to a service.
 
-use picasso_core::voice_dip::{merge_spans, VoiceDipSettings, Span};
+use picasso_core::voice_dip::{merge_spans, Span, VoiceDipSettings};
 use picasso_core::{Command, VoiceDip};
 
 use crate::app::StudioApp;
@@ -17,9 +17,6 @@ use crate::app::StudioApp;
 const MAX_LISTEN_SECONDS: f64 = 300.0;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const MAX_LISTEN_TOTAL_SECONDS: f64 = 900.0;
-/// How easily quiet sound counts as speech (0 to 1); the middle of the range.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-const SENSITIVITY: f64 = 0.5;
 
 /// The speech `found` (in seconds of the timeline) made into the voice dip of a clip that spans
 /// timeline frames `music.0` to `music.1`, at `seconds_per_frame`. `None` when no speech is
@@ -121,12 +118,13 @@ impl StudioApp {
                 self.fail("select the music clips to voice_dip first");
                 return;
             }
-            let settings = VoiceDipSettings::default();
+            let settings = self.extra.prefs.voice_dip.settings();
+            let sensitivity = f64::from(self.extra.prefs.voice_dip.sensitivity_percent) / 100.0;
             let mut commands = Vec::new();
             let mut dips = 0;
             let mut cut_short = false;
             for id in music {
-                match self.speech_over(id) {
+                match self.speech_over(id, sensitivity) {
                     Ok((found, truncated)) => {
                         cut_short |= truncated;
                         let project = self.project();
@@ -134,9 +132,14 @@ impl StudioApp {
                             continue;
                         };
                         let spf = f64::from(project.fps.den) / f64::from(project.fps.num.max(1));
-                        if let Some(voice_dip) = dips_for(found, (clip.start, clip.end()), spf, &settings) {
+                        if let Some(voice_dip) =
+                            dips_for(found, (clip.start, clip.end()), spf, &settings)
+                        {
                             dips += voice_dip.dips.len();
-                            commands.push(Command::SetVoiceDip { clip: id, voice_dip: Some(voice_dip) });
+                            commands.push(Command::SetVoiceDip {
+                                clip: id,
+                                voice_dip: Some(voice_dip),
+                            });
                         }
                     }
                     Err(e) => {
@@ -172,7 +175,11 @@ impl StudioApp {
             .selected_ids()
             .into_iter()
             .chain(self.target_clip())
-            .filter(|id| project.clip(*id).is_some_and(|(_, c)| c.voice_dip.is_some()))
+            .filter(|id| {
+                project
+                    .clip(*id)
+                    .is_some_and(|(_, c)| c.voice_dip.is_some())
+            })
             .fold(Vec::new(), |mut v: Vec<_>, id| {
                 if !v.contains(&id) {
                     v.push(id);
@@ -180,7 +187,10 @@ impl StudioApp {
                 v
             })
             .into_iter()
-            .map(|clip| Command::SetVoiceDip { clip, voice_dip: None })
+            .map(|clip| Command::SetVoiceDip {
+                clip,
+                voice_dip: None,
+            })
             .collect();
         if commands.is_empty() {
             self.fail("the selected clips are not dipped");
@@ -193,16 +203,23 @@ impl StudioApp {
     }
 
     /// The speech under the clip `music`, in seconds of the timeline: where the sound of the
-    /// clips on the other tracks is loud.
+    /// clips on the other tracks is classified as likely speech.
     #[cfg(not(target_arch = "wasm32"))]
-    fn speech_over(&self, music: picasso_core::ClipId) -> Result<(Vec<Span>, bool), String> {
-        use picasso_core::voice_dip::level_speech_spans;
+    fn speech_over(
+        &self,
+        music: picasso_core::ClipId,
+        sensitivity: f64,
+    ) -> Result<(Vec<Span>, bool), String> {
+        use picasso_core::voice_dip::speech_spans;
         let project = self.project();
         let Some((_, m)) = project.clip(music) else {
             return Ok((Vec::new(), false));
         };
         let spf = f64::from(project.fps.den) / f64::from(project.fps.num.max(1));
-        let own_track = project.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == music));
+        let own_track = project
+            .tracks
+            .iter()
+            .position(|t| t.clips.iter().any(|c| c.id == music));
         let mut found = Vec::new();
         let (mut budget, mut truncated) = (MAX_LISTEN_TOTAL_SECONDS, false);
         for (ti, track) in project.tracks.iter().enumerate() {
@@ -239,7 +256,7 @@ impl StudioApp {
                 budget -= shown;
                 let sound = crate::waveform_align::clip_sound(&path, from, shown)?;
                 let spans =
-                    level_speech_spans(&sound, picasso_core::sync::SYNC_RATE, 0.0, SENSITIVITY);
+                    speech_spans(&sound, picasso_core::sync::SYNC_RATE, 0.0, sensitivity);
                 found.extend(on_timeline(&spans, a as f64 * spf, speed));
             }
         }
@@ -264,6 +281,113 @@ mod tests {
         assert_eq!(voice_dip.dips, vec![(50, 75), (250, 275)]);
         assert_eq!((voice_dip.attack, voice_dip.release), (5, 13));
         assert_eq!(voice_dip.reduce_db, -12.0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn custom_voice_dip_preferences_drive_dip_level_and_timeline_ramps() {
+        let prefs = crate::prefs::VoiceDipPreferences {
+            reduction_db: 24,
+            attack_ms: 400,
+            release_ms: 800,
+            hold_ms: 1000,
+            sensitivity_percent: 75,
+        };
+        let dip = dips_for(
+            vec![span(1.0, 2.0), span(3.0, 4.0)],
+            (0, 500),
+            0.04,
+            &prefs.settings(),
+        )
+        .unwrap();
+        assert_eq!(dip.reduce_db, -24.0);
+        assert_eq!((dip.attack, dip.release), (10, 20));
+        assert_eq!(dip.dips, vec![(25, 100)]);
+        assert!((dip.gain() - 0.06309573).abs() < 0.0001);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn real_dip_action_uses_saved_sensitivity_and_reduction() {
+        use picasso_core::{MediaSource, Outcome, TrackKind};
+        let dir = std::env::temp_dir().join(format!("picasso-voice-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let voice_path = dir.join("voice.wav");
+        let music_path = dir.join("music.wav");
+        // A genuine locally synthesized speech fixture, rather than a constant
+        // signal pretending to be voice. The same source is used by core VAD
+        // regression tests.
+        let samples: Vec<f32> = include_bytes!("../../picasso-core/tests/fixtures/voice_dip_speech.pcm")
+            .chunks_exact(2)
+            .flat_map(|s| {
+                let speech = f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0 * 0.06;
+                [speech, speech]
+            })
+            .collect();
+        std::fs::write(
+            &voice_path,
+            picasso_audio::recorder::wav_file(&samples, 8_000).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &music_path,
+            picasso_audio::recorder::wav_file(&vec![0.4f32; samples.len()], 8_000).unwrap(),
+        )
+        .unwrap();
+        let mut app = StudioApp::new(&egui::Context::default());
+        let frames = app.project().fps.nominal() * 4;
+        let add = |app: &mut StudioApp, name: &str, path: &std::path::Path| {
+            let Some(Outcome::Media(media)) = app.run(Command::AddMedia {
+                name: name.into(),
+                source: MediaSource::Audio {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                length: Some(frames),
+                default_duration: frames,
+            }) else {
+                panic!("media")
+            };
+            let Some(Outcome::Track(track)) = app.run(Command::AddTrack {
+                kind: TrackKind::Audio,
+            }) else {
+                panic!("track")
+            };
+            let Some(Outcome::Clip(clip)) = app.run(Command::AddClip {
+                track,
+                media,
+                start: 0,
+                duration: Some(frames),
+                with_sound: false,
+            }) else {
+                panic!("clip")
+            };
+            clip
+        };
+        let voice = add(&mut app, "voice", &voice_path);
+        let music = add(&mut app, "music", &music_path);
+        app.select_only(music);
+        app.extra.prefs.voice_dip.sensitivity_percent = 0;
+        app.dip_music();
+        assert!(app.project().clip(music).unwrap().1.voice_dip.is_none());
+        app.extra.prefs.voice_dip.sensitivity_percent = 90;
+        app.extra.prefs.voice_dip.reduction_db = 24;
+        app.extra.prefs.voice_dip.attack_ms = 300;
+        app.extra.prefs.voice_dip.release_ms = 700;
+        app.dip_music();
+        let dip = app
+            .project()
+            .clip(music)
+            .unwrap()
+            .1
+            .voice_dip
+            .as_ref()
+            .unwrap();
+        assert_eq!(dip.reduce_db, -24.0);
+        assert!(!dip.dips.is_empty());
+        assert!(app.project().clip(voice).unwrap().1.voice_dip.is_none());
+        assert!(app.session.undo());
+        assert!(app.project().clip(music).unwrap().1.voice_dip.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

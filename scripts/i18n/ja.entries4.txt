@@ -1,0 +1,25 @@
+Edit Media Metadata...|メディアのメタデータを編集...
+Cut at Nearest Beat|最寄りのビートでカット
+Cut Selected Clips on Beats|選択クリップをビートでカット
+Beat and Custom Looks...|ビートとカスタムルック...
+Corner Pin (Free)|自由コーナーピン
+Warper (3×3)|ワープ (3×3)
+Production Effects|制作エフェクト
+Drop Shadow|ドロップシャドウ
+Stop Motion|ストップモーション
+Night Vision|暗視
+Camera Overlays|カメラオーバーレイ
+Night Vision Overlay|暗視オーバーレイ
+Binoculars Overlay|双眼鏡オーバーレイ
+CCTV Overlay|CCTVオーバーレイ
+DSLR Overlay|DSLRオーバーレイ
+Video Camera Overlay|ビデオカメラオーバーレイ
+Video Call Overlay|ビデオ通話オーバーレイ
+Drone Overlay|ドローンオーバーレイ
+Motion Smoothing|モーション平滑化
+Audio Spectrum Bars|音声スペクトルバー
+Audio Waveform Line|音声波形ライン
+Particles|パーティクル
+Bus Format...|バス形式...
+AI Editing / MCP Setup...|AI編集 / MCP設定...
+IMF Package (HD SDR)...|IMFパッケージ (HD SDR)...

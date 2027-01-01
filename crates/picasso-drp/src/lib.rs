@@ -26,8 +26,8 @@ use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 
 use picasso_core::{Command, Fps, MediaSource, Project};
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
 pub mod bundle;
 
@@ -36,7 +36,8 @@ const MAX_ENTRIES: usize = 20_000;
 /// Bytes read from one entry at most.
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 /// Bytes read from the whole archive at most.
-const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_XML_ELEMENTS: usize = 100_000;
 /// Media files kept at most.
 const MAX_MEDIA: usize = 10_000;
 
@@ -243,56 +244,113 @@ impl Found {
     }
 }
 
-/// Reads one XML document; a broken one gives what was found before the break.
-fn read_document(text: &str, in_project_doc: bool) -> Found {
+/// Parse bounded metadata only; no external XML definitions and no partial malformed document.
+fn read_document(text: &str, in_project_doc: bool) -> Result<Found, DrpError> {
+    let bad = |reason: &str| DrpError::NotAnArchive(reason.into());
     let mut found = Found::default();
     let mut reader = Reader::from_str(text);
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack: Vec<(String, String)> = Vec::new();
+    let mut elements = 0;
+    let mut roots = 0;
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let name = local(e.local_name().as_ref());
-                for attr in e.attributes().flatten() {
+        let event = reader.read_event().map_err(|e| bad(&e.to_string()))?;
+        if matches!(event, Event::Start(_) | Event::Empty(_)) {
+            elements += 1;
+            if elements > MAX_XML_ELEMENTS {
+                return Err(DrpError::TooBig);
+            }
+            if stack.is_empty() {
+                roots += 1;
+            }
+        }
+        match event {
+            Event::Start(e) => {
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|e| bad(&e.to_string()))?;
                     let key = local(attr.key.local_name().as_ref());
-                    if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
-                        found.see(&key, &v, in_project_doc);
+                    let v = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|e| bad(&e.to_string()))?;
+                    if v.len() > 1 << 20 {
+                        return Err(DrpError::TooBig);
                     }
+                    found.see(&key, &v, in_project_doc);
                 }
-                stack.push(name);
-                if stack.len() > 512 {
-                    break;
+                stack.push((local(e.local_name().as_ref()), String::new()));
+                if stack.len() > 64 {
+                    return Err(DrpError::TooBig);
                 }
             }
-            Ok(Event::Empty(e)) => {
-                for attr in e.attributes().flatten() {
+            Event::Empty(e) => {
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|e| bad(&e.to_string()))?;
                     let key = local(attr.key.local_name().as_ref());
-                    if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
-                        found.see(&key, &v, in_project_doc);
+                    let v = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|e| bad(&e.to_string()))?;
+                    if v.len() > 1 << 20 {
+                        return Err(DrpError::TooBig);
                     }
+                    found.see(&key, &v, in_project_doc);
                 }
             }
-            Ok(Event::Text(t)) => {
-                if let (Some(field), Ok(v)) = (stack.last(), t.decode()) {
-                    let field = field.clone();
-                    found.see(&field, &v, in_project_doc);
+            Event::Text(t) => {
+                let v = t.decode().map_err(|e| bad(&e.to_string()))?;
+                if let Some((_, body)) = stack.last_mut() {
+                    if body.len().saturating_add(v.len()) > 1 << 20 {
+                        return Err(DrpError::TooBig);
+                    }
+                    body.push_str(&v);
+                } else if !v.trim().is_empty() {
+                    return Err(bad("Unexpected XML text"));
                 }
             }
-            Ok(Event::CData(t)) => {
-                if let Some(field) = stack.last() {
-                    let field = field.clone();
-                    found.see(&field, &String::from_utf8_lossy(&t), in_project_doc);
+            Event::CData(t) => {
+                let v = std::str::from_utf8(&t).map_err(|_| bad("Invalid XML CDATA"))?;
+                if let Some((_, body)) = stack.last_mut() {
+                    if body.len().saturating_add(v.len()) > 1 << 20 {
+                        return Err(DrpError::TooBig);
+                    }
+                    body.push_str(v);
+                } else {
+                    return Err(bad("Unexpected XML CDATA"));
                 }
             }
-            Ok(Event::End(_)) => {
-                stack.pop();
+            Event::GeneralRef(r) => {
+                let value = match r.resolve_char_ref() {
+                    Ok(Some(c)) => Some(c.to_string()),
+                    _ => r.decode().ok().and_then(|n| {
+                        quick_xml::escape::resolve_predefined_entity(&n).map(str::to_string)
+                    }),
+                }
+                .ok_or_else(|| bad("Unknown XML entity"))?;
+                if let Some((_, body)) = stack.last_mut() {
+                    if body.len() + value.len() > 1 << 20 {
+                        return Err(DrpError::TooBig);
+                    }
+                    body.push_str(&value);
+                } else {
+                    return Err(bad("Unexpected XML entity"));
+                }
             }
-            Ok(Event::Eof) | Err(_) => break,
-            Ok(_) => {}
+            Event::End(_) => {
+                let (name, body) = stack.pop().ok_or_else(|| bad("Unexpected XML ending"))?;
+                found.see(&name, &body, in_project_doc);
+            }
+            Event::DocType(_) | Event::PI(_) => {
+                return Err(bad(
+                    "External XML definitions or processing instructions are not accepted",
+                ));
+            }
+            Event::Eof => break,
+            _ => {}
         }
     }
-    found
+    if !stack.is_empty() || roots != 1 {
+        return Err(bad("Incomplete XML document"));
+    }
+    Ok(found)
 }
-
 /// Reads a Resolve file: a `.drp`, `.drt` or `.drb` archive of XML documents, or one plain
 /// XML document (an XML export).
 pub fn read(bytes: &[u8]) -> Result<DrpProject, DrpError> {
@@ -305,18 +363,18 @@ pub fn read(bytes: &[u8]) -> Result<DrpProject, DrpError> {
         .trim_start()
         .starts_with('<')
     {
-        return Ok(read_plain_xml(bytes));
+        return read_plain_xml(bytes);
     }
     read_archive(bytes)
 }
 
 /// One XML document on its own, as Resolve's XML exports are.
-fn read_plain_xml(bytes: &[u8]) -> DrpProject {
+fn read_plain_xml(bytes: &[u8]) -> Result<DrpProject, DrpError> {
     let text = String::from_utf8_lossy(bytes);
     let body = text.trim_start_matches('\u{feff}').trim_start();
-    let found = read_document(body, true);
+    let found = read_document(body, true)?;
     let mut seen = BTreeSet::new();
-    DrpProject {
+    Ok(DrpProject {
         name: found.name,
         fps: found.fps,
         width: found.width,
@@ -328,7 +386,7 @@ fn read_plain_xml(bytes: &[u8]) -> DrpProject {
             .collect(),
         entries: Vec::new(),
         documents: 1,
-    }
+    })
 }
 
 fn read_archive(bytes: &[u8]) -> Result<DrpProject, DrpError> {
@@ -338,23 +396,37 @@ fn read_archive(bytes: &[u8]) -> Result<DrpProject, DrpError> {
     let mut seen = BTreeSet::new();
     let mut total = 0u64;
     let mut media = Vec::new();
-    let count = archive.len().min(MAX_ENTRIES);
+    if archive.len() > MAX_ENTRIES {
+        return Err(DrpError::TooBig);
+    }
+    let count = archive.len();
     for i in 0..count {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if entry.is_dir() {
+        if !entry.is_file() || entry.is_symlink() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| DrpError::NotAnArchive(e.to_string()))?
+            .into_owned();
+        if entry.size() > MAX_ENTRY_BYTES || total.saturating_add(entry.size()) > MAX_TOTAL_BYTES {
+            return Err(DrpError::TooBig);
+        }
         project.entries.push(name.clone());
         let mut data = Vec::new();
         if (&mut entry)
-            .take(MAX_ENTRY_BYTES)
+            .take(MAX_ENTRY_BYTES + 1)
             .read_to_end(&mut data)
             .is_err()
         {
             continue;
+        }
+        if data.len() as u64 != entry.size() {
+            return Err(DrpError::NotAnArchive(
+                "Archive entry length mismatch".into(),
+            ));
         }
         total += data.len() as u64;
         if total > MAX_TOTAL_BYTES {
@@ -371,7 +443,7 @@ fn read_archive(bytes: &[u8]) -> Result<DrpProject, DrpError> {
             .next()
             .unwrap_or(&name)
             .to_ascii_lowercase();
-        let found = read_document(body, file == "project.xml");
+        let found = read_document(body, file == "project.xml")?;
         project.name = project.name.or(found.name);
         project.fps = project.fps.or(found.fps);
         project.width = project.width.or(found.width);
@@ -423,20 +495,24 @@ pub fn to_project(drp: &DrpProject, fallback_name: &str) -> Project {
     for m in &drp.media {
         let source = match m.kind {
             MediaKind::Image => MediaSource::Image {
-                path: m.path.clone(),
+                path: String::new(),
             },
             MediaKind::Video => MediaSource::Video {
-                path: m.path.clone(),
+                path: String::new(),
             },
             MediaKind::Audio => MediaSource::Audio {
-                path: m.path.clone(),
+                path: String::new(),
             },
         };
         let stem = m
             .name
-            .rsplit_once('.')
-            .map_or(m.name.as_str(), |(s, _)| s)
-            .to_string();
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("Offline")
+            .chars()
+            .filter(|c| !c.is_control() && *c != ':')
+            .take(200)
+            .collect::<String>();
         let _ = Command::AddMedia {
             name: stem,
             source,
@@ -514,7 +590,8 @@ mod tests {
         );
         assert_eq!((project.width, project.height), (3840, 2160));
         assert_eq!(project.media.len(), 3);
-        assert_eq!(project.media[0].name, "a");
+        assert_eq!(project.media[0].name, "a.mov");
+        assert!(matches!(&project.media[0].source,MediaSource::Video{path} if path.is_empty()));
     }
 
     #[test]
@@ -535,10 +612,9 @@ mod tests {
         assert!(matches!(read(&[]), Err(DrpError::NotAnArchive(_))));
         let only_binary = archive(&[("a.bin", "\u{0}\u{0}")]);
         assert!(matches!(read(&only_binary), Err(DrpError::Empty)));
-        // Broken XML gives what came before the break and does not panic.
+        // Broken XML must not silently import a partial project.
         let broken = archive(&[("project.xml", "<Project><Name>Half</Name><Path>/x/a.mp4")]);
-        let p = read(&broken).unwrap();
-        assert_eq!(p.name.as_deref(), Some("Half"));
+        assert!(read(&broken).is_err());
     }
 
     #[test]

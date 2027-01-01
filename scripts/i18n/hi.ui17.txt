@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|AI एडिटिंग / MCP
+Connect an MCP-compatible AI client|MCP वाला AI क्लाइंट जोड़ें
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|क्लाउड एडिटिंग आपके MCP क्लाइंट की API कुंजी और मॉडल इस्तेमाल करती है। Picasso ब्रिज को किसी लॉगिन या नेटवर्क पोर्ट की ज़रूरत नहीं।
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|क्लाउड सबटाइटल, ऑडियो से सबटाइटल बनाएँ में अलग वैकल्पिक सेवा इस्तेमाल करते हैं। लोकल मॉडल वैकल्पिक हैं और साथ नहीं आते।
+1. Dedicated project workspace|1. प्रोजेक्ट का काम वाला फ़ोल्डर
+Choose workspace…|फ़ोल्डर चुनें…
+Not selected|नहीं चुना
+Copy your saved project and media into this folder to scope the client's access.|क्लाइंट की पहुँच सीमित रखने के लिए सेव प्रोजेक्ट और मीडिया इस फ़ोल्डर में कॉपी करें।
+2. Picasso bridge executable|2. Picasso ब्रिज प्रोग्राम
+Choose executable…|प्रोग्राम चुनें…
+Select an installed bridge|इंस्टॉल किया ब्रिज चुनें
+3. Client connection|3. क्लाइंट कनेक्शन
+Copy MCP configuration|MCP सेटिंग कॉपी करें
+Show configuration|सेटिंग दिखाएँ
+4. Open an AI-edited snapshot|4. AI से एडिट की कॉपी खोलें
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|क्लाइंट अलग प्रोजेक्ट एडिट करता है। सेव कॉपी आप खुद खोलें; आपका प्रोजेक्ट अपने आप कभी नहीं बदलता।
+Save the current project first.|पहले प्रोजेक्ट सेव करें।
+Open saved snapshot…|सेव कॉपी खोलें…
+5. Review and apply to this project|5. जाँचें और इस प्रोजेक्ट पर लागू करें
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|एक बेस कॉपी एक्सपोर्ट करें। क्लाइंट से बदलाव अनुरोध (.picasso-edit.json) लें, जाँचें और एक Undo चरण के रूप में लागू करें।
+Export review base…|बेस एक्सपोर्ट करें…
+Review edit request…|अनुरोध जाँचें…
+Color Keyframes|कलर कीफ़्रेम
+Parameter|पैरामीटर
+Value|मान
+Exposure (stops)|एक्सपोज़र (स्टॉप)
+Linear|सीधा
+Smooth|मुलायम
+◆ Update key|◆ की अपडेट करें
+◇ Add key|◇ की जोड़ें
+← Previous|← पिछला
+Next →|अगला →
+Frame {} / {}|फ़्रेम {} / {}
+{} key(s) · click graph to scrub|{} की · घुमाने के लिए ग्राफ़ पर क्लिक करें
+Audio output buses|ऑडियो आउटपुट बस
+Stereo submixes → Main|स्टीरियो सबमिक्स → मुख्य
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|हर ट्रैक का एक आउटपुट है। बस का लेवल, बैलेंस, म्यूट और इन्सर्ट प्लेबैक व एक्सपोर्ट पर लागू होते हैं। असली आउटपुट चुना हुआ स्टीरियो डिवाइस ही रहता है।
+Buses|बस
++ Add bus|+ बस जोड़ें
+Name|नाम
+Output|आउटपुट
+Main|मुख्य
+Balance|बैलेंस
+Mute bus|बस म्यूट करें
+Bus equalizer|बस इक्वलाइज़र
+Bus dynamics|बस डायनामिक्स
+Bus inserts ({})|बस इन्सर्ट ({})
+Add sound effect|इफ़ेक्ट जोड़ें
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|इन्सर्ट लेवल और बैलेंस से पहले पूरी बस पर काम करते हैं। सुनने और सेव करने के लिए लागू करें। 1× कंपाउंड क्लिप अपने इन्सर्ट रखती हैं। तेज़ या उलटी क्लिप पहले बाउंस करें।
+Apply|लागू करें
+Remove bus|बस हटाएँ
+Track outputs|ट्रैक आउटपुट
+{} track(s) → {}|{} ट्रैक → {}
+Ring out after last clip (extend timeline)|आख़िरी क्लिप के बाद गूँज रहने दें
+Up|ऊपर
+Down|नीचे
+Drive|ड्राइव
+Ceiling|सीमा
+Search for a menu command|मेनू कमांड खोजें
+Matching menu commands|मिलते कमांड
+No commands match your search|कोई कमांड नहीं मिला
+Source Tape|सोर्स टेप
+Pool order · picture and audio|मीडिया क्रम · चित्र और आवाज़
+Play tape|चलाएँ
+Previous clip|पिछली क्लिप
+Next clip|अगली क्लिप
+In|शुरू
+Out|अंत
+Clear|साफ़ करें
+Full source|पूरी क्लिप
+Shot Match - Reference Still|शॉट मैच - संदर्भ स्टिल
+Match a shot to a gallery reference|शॉट को गैलरी स्टिल से मिलाएँ
+Robust dark/light and median channel matching, applied in a new editable node.|हर चैनल के गहरे, उजले और बीच के मान नए नोड में मिलाता है।
+Choose a still with comparable lighting and framing; not a colour chart calibration.|मिलती रोशनी और फ़्रेम वाला स्टिल चुनें; यह कलर चार्ट कैलिब्रेशन नहीं है।
+Reference still|संदर्भ स्टिल
+Grab current frame as reference|मौजूदा फ़्रेम लें
+Match strength|तीव्रता
+Add match node|नोड जोड़ें
+Color Warper - Hue / Saturation|कलर वार्पर - ह्यू / सैचुरेशन
+HUE / SATURATION MESH|ह्यू / सैचुरेशन जाल
+Move a point to change nearby colours; the centre stays neutral.|पास के रंग बदलने के लिए बिंदु खिसकाएँ; बीच का हिस्सा न्यूट्रल रहता है।
+Preserve luminance|चमक बनाए रखें
+Hue (degrees)|ह्यू (डिग्री)
+Saturation|सैचुरेशन
+Reset selected|बिंदु रीसेट करें
+Double-click any point to restore its original colour.|मूल रंग लौटाने के लिए बिंदु पर डबल क्लिक करें।
+BRANCHED COMPOSITION|शाखा वाली कंपोज़िशन
+SERIAL COMPOSITION|क्रमिक कंपोज़िशन
++ Add tool…|+ टूल जोड़ें…
+Edit merge…|मर्ज बदलें…
++ Split / Merge|+ बाँटें / मिलाएँ
+{} effect(s) · select a node to edit|{} इफ़ेक्ट · बदलने के लिए नोड चुनें
+Clip Blur Effects|क्लिप के ब्लर
+Clip-level native effects. Order and composition routing are available in Spectra.|क्लिप के अपने इफ़ेक्ट। क्रम और रूटिंग Spectra में बदलें।
+Add effect|जोड़ें
+Open Spectra|Spectra खोलें
+Enable effect|इफ़ेक्ट चालू करें
+Remove this effect|इफ़ेक्ट हटाएँ
+Optional local speech recognition|लोकल वाणी पहचान (वैकल्पिक)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{} से. पर की · प्लेहेड पर ◇ जोड़ें / ◆ हटाएँ; बीच में बदलाव सीधा होता है।
+Selected: {}° / {}%|चुना: {}° / {}%
+Primaries|प्राइमरी

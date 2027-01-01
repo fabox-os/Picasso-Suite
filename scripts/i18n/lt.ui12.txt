@@ -1,0 +1,10 @@
+Shortcut preset|Sparčiųjų klavišų šablonas
+Custom shortcuts|Savi spartieji klavišai
+Picasso default|Picasso numatytasis
+Resolve-style essentials|Resolve stiliaus pagrindai
+Beginner-safe|Saugu pradedantiesiems
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete palieka tarpą; Shift+Delete jį užveria.
+Apply preset and replace current shortcuts?|Taikyti šabloną ir pakeisti dabartinius klavišus?
+Apply preset|Taikyti šabloną
+Current page|Dabartinis puslapis
+Open workspace|Atverti darbo sritį

@@ -1,0 +1,25 @@
+Edit Media Metadata...|Editează metadatele media...
+Cut at Nearest Beat|Taie la bătaia apropiată
+Cut Selected Clips on Beats|Taie clipurile selectate pe ritm
+Beat and Custom Looks...|Ritm și stiluri proprii...
+Corner Pin (Free)|Colțuri libere
+Warper (3×3)|Deformare (3×3)
+Production Effects|Efecte de producție
+Drop Shadow|Umbră proiectată
+Stop Motion|Animație stop-motion
+Night Vision|Vedere nocturnă
+Camera Overlays|Suprapuneri cameră
+Night Vision Overlay|Suprapunere vedere nocturnă
+Binoculars Overlay|Suprapunere binoclu
+CCTV Overlay|Suprapunere CCTV
+DSLR Overlay|Suprapunere DSLR
+Video Camera Overlay|Suprapunere cameră video
+Video Call Overlay|Suprapunere apel video
+Drone Overlay|Suprapunere dronă
+Motion Smoothing|Netezire mișcare
+Audio Spectrum Bars|Bare spectru audio
+Audio Waveform Line|Linie undă audio
+Particles|Particule
+Bus Format...|Format magistrală...
+AI Editing / MCP Setup...|Montaj AI / Configurare MCP...
+IMF Package (HD SDR)...|Pachet IMF (HD SDR)...

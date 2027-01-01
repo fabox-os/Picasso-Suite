@@ -1,0 +1,25 @@
+Edit Media Metadata...|Medya üstverilerini düzenle...
+Cut at Nearest Beat|En yakın vuruşta kes
+Cut Selected Clips on Beats|Seçili klipleri vuruşlarda kes
+Beat and Custom Looks...|Vuruş ve özel görünümler...
+Corner Pin (Free)|Serbest köşeler
+Warper (3×3)|Eğriltme (3×3)
+Production Effects|Prodüksiyon efektleri
+Drop Shadow|Düşen gölge
+Stop Motion|Duraklı animasyon
+Night Vision|Gece görüşü
+Camera Overlays|Kamera katmanları
+Night Vision Overlay|Gece görüşü katmanı
+Binoculars Overlay|Dürbün katmanı
+CCTV Overlay|CCTV katmanı
+DSLR Overlay|DSLR katmanı
+Video Camera Overlay|Video kamera katmanı
+Video Call Overlay|Görüntülü arama katmanı
+Drone Overlay|Dron katmanı
+Motion Smoothing|Hareket yumuşatma
+Audio Spectrum Bars|Ses spektrumu çubukları
+Audio Waveform Line|Ses dalgası çizgisi
+Particles|Parçacıklar
+Bus Format...|Veriyolu biçimi...
+AI Editing / MCP Setup...|YZ kurgu / MCP kurulumu...
+IMF Package (HD SDR)...|IMF paketi (HD SDR)...

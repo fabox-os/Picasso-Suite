@@ -1,0 +1,25 @@
+Edit Media Metadata...|تحرير بيانات الوسائط...
+Cut at Nearest Beat|القص عند أقرب إيقاع
+Cut Selected Clips on Beats|قص المقاطع مع الإيقاع
+Beat and Custom Looks...|الإيقاع والمظاهر المخصصة...
+Corner Pin (Free)|تثبيت الزوايا الحر
+Warper (3×3)|تشويه (3×3)
+Production Effects|مؤثرات الإنتاج
+Drop Shadow|ظل ساقط
+Stop Motion|إيقاف الحركة
+Night Vision|رؤية ليلية
+Camera Overlays|طبقات الكاميرا
+Night Vision Overlay|طبقة الرؤية الليلية
+Binoculars Overlay|طبقة المنظار
+CCTV Overlay|طبقة المراقبة CCTV
+DSLR Overlay|طبقة DSLR
+Video Camera Overlay|طبقة كاميرا الفيديو
+Video Call Overlay|طبقة مكالمة الفيديو
+Drone Overlay|طبقة المسيّرة
+Motion Smoothing|تنعيم الحركة
+Audio Spectrum Bars|أعمدة طيف الصوت
+Audio Waveform Line|خط الموجة الصوتية
+Particles|جسيمات
+Bus Format...|صيغة الناقل...
+AI Editing / MCP Setup...|تحرير بالذكاء / إعداد MCP...
+IMF Package (HD SDR)...|حزمة IMF (HD SDR)...

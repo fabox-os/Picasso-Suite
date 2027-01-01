@@ -1,0 +1,5 @@
+Search for a menu command|Befehle suchen
+Clear command search|Leeren
+No commands match your search|Keine passenden Befehle
+Command unavailable in the current context|Befehl im aktuellen Kontext nicht verfügbar
+Matching menu commands|Passende Befehle

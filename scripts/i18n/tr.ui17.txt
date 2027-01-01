@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Yapay zekâ kurgusu / MCP
+Connect an MCP-compatible AI client|MCP uyumlu bir yapay zekâ istemcisi bağlayın
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Bulut kurgusu MCP istemcinizin API anahtarını ve modelini kullanır. Picasso köprüsü kimlik bilgisi ya da ağ bağlantı noktası istemez.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Bulut altyazıları, Sesten Altyazı Oluştur içindeki ayrı ve isteğe bağlı bir hizmeti kullanır. Yerel modeller isteğe bağlıdır ve dahil değildir.
+1. Dedicated project workspace|1. Projenin çalışma klasörü
+Choose workspace…|Klasör seç…
+Not selected|Seçilmedi
+Copy your saved project and media into this folder to scope the client's access.|İstemcinin erişimini sınırlamak için kayıtlı projeyi ve medyayı bu klasöre kopyalayın.
+2. Picasso bridge executable|2. Picasso köprüsü programı
+Choose executable…|Program seç…
+Select an installed bridge|Kurulu bir köprü seçin
+3. Client connection|3. İstemci bağlantısı
+Copy MCP configuration|MCP ayarını kopyala
+Show configuration|Ayarı göster
+4. Open an AI-edited snapshot|4. Yapay zekânın kurguladığı kopyayı aç
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|İstemci ayrı bir projeyi düzenler. Kayıtlı kopyayı siz açın; projeniz asla kendiliğinden değişmez.
+Save the current project first.|Önce projeyi kaydedin.
+Open saved snapshot…|Kayıtlı kopyayı aç…
+5. Review and apply to this project|5. İncele ve bu projeye uygula
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Bir temel kopya dışa aktarın. İstemciden düzenleme isteği (.picasso-edit.json) alın, inceleyin ve tek bir Geri Al adımı olarak uygulayın.
+Export review base…|Temeli dışa aktar…
+Review edit request…|İsteği incele…
+Color Keyframes|Renk anahtar kareleri
+Parameter|Parametre
+Value|Değer
+Exposure (stops)|Pozlama (stop)
+Linear|Doğrusal
+Smooth|Yumuşak
+◆ Update key|◆ Anahtarı güncelle
+◇ Add key|◇ Anahtar ekle
+← Previous|← Önceki
+Next →|Sonraki →
+Frame {} / {}|Kare {} / {}
+{} key(s) · click graph to scrub|{} anahtar · gezinmek için grafiğe tıklayın
+Audio output buses|Ses çıkış yolları
+Stereo submixes → Main|Stereo alt miksler → Ana
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Her izin bir çıkışı vardır. Yolun seviyesi, dengesi, sessizliği ve eklentileri oynatmayı ve dışa aktarımı etkiler. Fiziksel çıkış yine seçili stereo aygıttır.
+Buses|Yollar
++ Add bus|+ Yol ekle
+Name|Ad
+Output|Çıkış
+Main|Ana
+Balance|Denge
+Mute bus|Yolu sustur
+Bus equalizer|Yol ekolayzeri
+Bus dynamics|Yol dinamiği
+Bus inserts ({})|Yol eklentileri ({})
+Add sound effect|Efekt ekle
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Eklentiler tüm yolu seviye ve dengeden önce işler. Duymak ve kaydetmek için uygulayın. 1× birleşik klipler kendi eklentilerini korur. Hızlandırılmış veya ters olanları önce birleştirin.
+Apply|Uygula
+Remove bus|Yolu kaldır
+Track outputs|İz çıkışları
+{} track(s) → {}|{} iz → {}
+Ring out after last clip (extend timeline)|Son klipten sonra kuyruğu koru
+Up|Yukarı
+Down|Aşağı
+Drive|Drive
+Ceiling|Tavan
+Search for a menu command|Menü komutu ara
+Matching menu commands|Bulunan komutlar
+No commands match your search|Eşleşen komut yok
+Source Tape|Kaynak bandı
+Pool order · picture and audio|Medya sırası · görüntü ve ses
+Play tape|Oynat
+Previous clip|Önceki klip
+Next clip|Sonraki klip
+In|Giriş
+Out|Çıkış
+Clear|Temizle
+Full source|Tüm klip
+Shot Match - Reference Still|Plan eşleme - Referans kare
+Match a shot to a gallery reference|Planı galerideki bir kareyle eşle
+Robust dark/light and median channel matching, applied in a new editable node.|Gölge, parlak alan ve kanal ortancalarını yeni bir düğümde eşler.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Işığı ve kadrajı benzer bir kare seçin; bu renk kartı kalibrasyonu değildir.
+Reference still|Referans kare
+Grab current frame as reference|Geçerli kareyi al
+Match strength|Güç
+Add match node|Düğüm ekle
+Color Warper - Hue / Saturation|Renk bükme - Ton / Doygunluk
+HUE / SATURATION MESH|TON / DOYGUNLUK AĞI
+Move a point to change nearby colours; the centre stays neutral.|Yakın renkleri değiştirmek için bir noktayı taşıyın; merkez nötr kalır.
+Preserve luminance|Parlaklığı koru
+Hue (degrees)|Ton (derece)
+Saturation|Doygunluk
+Reset selected|Noktayı sıfırla
+Double-click any point to restore its original colour.|Özgün rengi için noktaya çift tıklayın.
+BRANCHED COMPOSITION|DALLI BİLEŞİM
+SERIAL COMPOSITION|SERİ BİLEŞİM
++ Add tool…|+ Araç…
+Edit merge…|Birleşimi düzenle…
++ Split / Merge|+ Böl / Birleştir
+{} effect(s) · select a node to edit|{} efekt · düzenlenecek düğümü seçin
+Clip Blur Effects|Klip bulanıklıkları
+Clip-level native effects. Order and composition routing are available in Spectra.|Klibin yerleşik efektleri. Sıra ve yönlendirme Spectra'da değişir.
+Add effect|Ekle
+Open Spectra|Spectra'yı aç
+Enable effect|Efekti aç
+Remove this effect|Efekti kaldır
+Optional local speech recognition|Yerel konuşma (isteğe bağlı)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|{} sn'de anahtarlar · oynatma kafasında ◇ ekler / ◆ siler; arası doğrusal.
+Selected: {}° / {}%|Nokta: {}° / {}%
+Primaries|Birincil

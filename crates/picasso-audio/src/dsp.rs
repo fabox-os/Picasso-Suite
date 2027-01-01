@@ -130,12 +130,19 @@ pub struct TrackDsp {
     pub reduction_db: f32,
     /// The sound effects (reverb, echo, voice changers...), after the EQ and the compressor.
     chain: crate::effects::EffectChain,
+    automated: Vec<picasso_core::AudioEffect>,
 }
 
 impl TrackDsp {
     /// Runs `buf` (interleaved stereo) through the track's EQ, then its compressor, then its
     /// sound effects.
     pub fn process(&mut self, fx: &TrackFx, buf: &mut [f32]) {
+        self.process_at(fx, 0, buf);
+    }
+
+    /// Process at an absolute 48 kHz timeline position. Automation is evaluated at fixed
+    /// 64-sample boundaries, independent of how device/render blocks happen to be divided.
+    pub fn process_at(&mut self, fx: &TrackFx, from: u64, buf: &mut [f32]) {
         if fx.eq.is_active() {
             let coefficients = bands(&fx.eq);
             for frame in buf.chunks_exact_mut(2) {
@@ -152,7 +159,22 @@ impl TrackDsp {
         if fx.dynamics.enabled {
             self.compress(&fx.dynamics, buf);
         }
-        self.chain.process(&fx.chain, buf);
+        if fx.automation.is_empty() {
+            self.chain.process(&fx.chain, buf);
+        } else {
+            const STEP: u64 = 64;
+            let frames = buf.len() / 2;
+            let mut done = 0usize;
+            while done < frames {
+                let at = from.saturating_add(done as u64);
+                let anchored = at / STEP * STEP;
+                let count = ((STEP - (at % STEP)) as usize).min(frames - done);
+                fx.effects_at(anchored, &mut self.automated);
+                self.chain
+                    .process(&self.automated, &mut buf[done * 2..(done + count) * 2]);
+                done += count;
+            }
+        }
     }
 
     fn compress(&mut self, c: &Compressor, buf: &mut [f32]) {
@@ -196,6 +218,32 @@ mod tests {
         buf[buf.len() / 2..]
             .iter()
             .fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    fn automation_changes_real_signal_and_has_independent_of_block_size_seek_values() {
+        let mut fx = TrackFx::default();
+        fx.chain.push(picasso_core::AudioEffect::new(
+            picasso_core::AudioEffectKind::Limiter,
+        ));
+        fx.set_effect_key(0, 0, 0, 0.0);
+        fx.set_effect_key(0, 0, 4800, 12.0);
+        let mut whole = vec![0.1f32; 9600];
+        TrackDsp::default().process_at(&fx, 0, &mut whole);
+        assert!((whole[0] - 0.1).abs() < 1e-5);
+        assert!(whole[whole.len() - 2] > 0.37);
+        let mut seek = vec![0.1f32; 1000];
+        TrackDsp::default().process_at(&fx, 2353, &mut seek);
+        assert_eq!(seek, whole[2353 * 2..2353 * 2 + 1000]);
+        let mut split = vec![0.1f32; 9600];
+        let mut dsp = TrackDsp::default();
+        dsp.process_at(&fx, 0, &mut split[..157 * 2]);
+        dsp.process_at(&fx, 157, &mut split[157 * 2..]);
+        assert_eq!(whole, split);
+        fx.chain[0].enabled = false;
+        let mut bypass = vec![0.1f32; 9600];
+        TrackDsp::default().process_at(&fx, 0, &mut bypass);
+        assert!(bypass.iter().all(|v| *v == 0.1));
     }
 
     #[test]

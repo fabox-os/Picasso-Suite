@@ -1,0 +1,25 @@
+Edit Media Metadata...|Edita metadades del fitxer...
+Cut at Nearest Beat|Talla al pols més proper
+Cut Selected Clips on Beats|Talla clips al compàs
+Beat and Custom Looks...|Pols i aspectes personalitzats...
+Corner Pin (Free)|Cantonades lliures
+Warper (3×3)|Deformador (3×3)
+Production Effects|Efectes de producció
+Drop Shadow|Ombra projectada
+Stop Motion|Animació stop-motion
+Night Vision|Visió nocturna
+Camera Overlays|Capes de càmera
+Night Vision Overlay|Capa de visió nocturna
+Binoculars Overlay|Capa de prismàtics
+CCTV Overlay|Capa CCTV
+DSLR Overlay|Capa DSLR
+Video Camera Overlay|Capa de videocàmera
+Video Call Overlay|Capa de videotrucada
+Drone Overlay|Capa de dron
+Motion Smoothing|Suavitzat de moviment
+Audio Spectrum Bars|Barres d'espectre sonor
+Audio Waveform Line|Línia d'ona sonora
+Particles|Partícules
+Bus Format...|Format del bus...
+AI Editing / MCP Setup...|Edició amb IA / Configura MCP...
+IMF Package (HD SDR)...|Paquet IMF (HD SDR)...

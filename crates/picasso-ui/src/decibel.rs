@@ -15,6 +15,244 @@ use crate::icons::Icon;
 use crate::panels::Split;
 use crate::theme;
 
+/// The mixer link dialog works on tracks, not clip links. Grouping preserves every track's audio,
+/// channel balance and inserts. Linked gain changes are relative, and mute/solo act together.
+#[derive(Default)]
+pub(crate) struct AudioLinkPanel {
+    unlink: bool,
+    selected: std::collections::BTreeSet<picasso_core::TrackId>,
+}
+
+/// Draft bus controls are applied together as one undoable edit.
+#[derive(Default)]
+pub(crate) struct AudioBusPanel {
+    draft: Option<picasso_core::project::AudioBus>,
+}
+impl StudioApp {
+    pub(crate) fn open_audio_buses(&mut self) {
+        self.extra.audio_buses = Some(AudioBusPanel::default());
+    }
+
+    pub(crate) fn audio_bus_window(&mut self, ctx: &Context) {
+        let Some(mut panel) = self.extra.audio_buses.take() else { return; };
+        let mut open = true;
+        let buses = self.project().audio_buses.clone();
+        let routes: Vec<_> = self.project().tracks.iter()
+            .map(|t| (t.id,t.name.clone(),t.audio_output)).collect();
+        let mut commands = Vec::new();
+        if panel.draft.as_ref().is_some_and(|b| !buses.iter().any(|other| other.id == b.id)) {
+            panel.draft = None;
+        }
+        let label = |id: Option<u64>| id.and_then(|id| buses.iter().find(|b| b.id==id)).map_or(crate::dialog::tr("Main"),|b| b.name.as_str());
+        crate::dialog::window(ctx, "Audio output buses").id(egui::Id::new("audio_bus_panel"))
+            .open(&mut open).default_width(420.0).resizable(true).show(ctx, |ui| {
+                crate::dialog::compact(ui);
+                ui.label(crate::dialog::tr("Stereo submixes → Main"));
+                ui.weak(crate::dialog::tr("Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device."));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    crate::dialog::section(ui, "Buses");
+                    if ui.add_enabled(buses.len()<picasso_core::project::MAX_AUDIO_BUSES,egui::Button::new(crate::dialog::tr("+ Add bus"))).clicked() {
+                        let name=(1..=picasso_core::project::MAX_AUDIO_BUSES+1).map(|n|format!("Bus {n}")).find(|name| !buses.iter().any(|b| b.name.eq_ignore_ascii_case(name)));
+                        if let Some(name)=name { commands.push(Command::AddAudioBus{name}); }
+                    }
+                });
+                for bus in &buses {
+                    let direct = routes.iter().filter(|(_,_,dest)| *dest==Some(bus.id)).count();
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(panel.draft.as_ref().is_some_and(|d| d.id==bus.id),&bus.name).clicked() { panel.draft = Some(bus.clone()); }
+                        ui.weak(format!("{direct} track(s) → {}",label(bus.parent)));
+                        if bus.muted { ui.weak("Muted"); }
+                    });
+                }
+                if let Some(bus)=&mut panel.draft {
+                    ui.separator();
+                    ui.horizontal(|ui| { ui.label(crate::dialog::tr("Name")); ui.text_edit_singleline(&mut bus.name); });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::dialog::tr("Output"));
+                        egui::ComboBox::from_id_salt(("bus_parent",bus.id)).selected_text(label(bus.parent)).show_ui(ui,|ui|{
+                            ui.selectable_value(&mut bus.parent,None,crate::dialog::tr("Main"));
+                            for candidate in &buses {
+                                if self.project().can_route_bus(bus.id,Some(candidate.id)) {
+                                    ui.selectable_value(&mut bus.parent,Some(candidate.id),&candidate.name);
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| { ui.label("Gain"); ui.add(egui::Slider::new(&mut bus.gain_db, MIN_GAIN_DB..=MAX_GAIN_DB).suffix(" dB")); });
+                    ui.horizontal(|ui| { ui.label(crate::dialog::tr("Balance")); ui.add(egui::Slider::new(&mut bus.pan,-1.0..=1.0)); });
+                    ui.checkbox(&mut bus.muted,crate::dialog::tr("Mute bus"));
+                    let play_sample=picasso_audio::frames_to_samples(self.project(),self.playhead);
+                    ui.collapsing(crate::dialog::tr("Bus equalizer"),|ui| crate::track_fx::eq_controls(ui,&mut bus.fx));
+                    ui.collapsing(crate::dialog::tr("Bus dynamics"),|ui| crate::track_fx::dynamics_controls(ui,&mut bus.fx));
+                    ui.collapsing(crate::dialog::tr("Bus inserts ({})").replacen("{}",&bus.fx.chain.len().to_string(),1),|ui| {
+                        crate::track_fx::chain_controls(ui,&mut bus.fx,play_sample);
+                        ui.weak(crate::dialog::tr("Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP."));
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(crate::dialog::tr("Apply")).clicked() { commands.push(Command::SetAudioBus {bus:bus.clone()}); }
+                        if ui.button(crate::dialog::tr("Remove bus")).on_hover_text("Reroutes its tracks and child buses to its parent. Undo restores the original routes.").clicked() {
+                            commands.push(Command::RemoveAudioBus{id:bus.id});
+                        }
+                    });
+                }
+                ui.separator();
+                ui.strong(crate::dialog::tr("Track outputs"));
+                egui::ScrollArea::vertical().max_height(240.0).show(ui,|ui|{
+                    for (id,name,before) in &routes {
+                        let mut route=*before;
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            egui::ComboBox::from_id_salt(("track_output",id.0)).selected_text(label(route)).show_ui(ui,|ui|{
+                                ui.selectable_value(&mut route,None,crate::dialog::tr("Main"));
+                                for bus in &buses { ui.selectable_value(&mut route,Some(bus.id),&bus.name); }
+                            });
+                        });
+                        if route!=*before { commands.push(Command::SetTrackOutputBus{track:*id,bus:route}); }
+                    }
+                });
+            });
+        for command in commands {
+            self.run(command);
+        }
+        self.extra.audio_buses = open.then_some(panel);
+    }
+}
+
+impl StudioApp {
+    pub(crate) fn can_audio_link_group(&self) -> bool {
+        self.project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == picasso_core::TrackKind::Audio && t.audio_link.is_none())
+            .count()
+            >= 2
+    }
+    pub(crate) fn can_audio_link_decompose(&self) -> bool {
+        self.project().tracks.iter().any(|t| t.audio_link.is_some())
+    }
+    pub(crate) fn audio_link_group(&mut self) {
+        self.open_audio_link_dialog(false);
+    }
+    pub(crate) fn audio_link_decompose(&mut self) {
+        self.open_audio_link_dialog(true);
+    }
+    fn open_audio_link_dialog(&mut self, unlink: bool) {
+        let selected = self
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.project().clip(id).map(|(track, _)| track))
+            .filter(|t| {
+                t.kind == picasso_core::TrackKind::Audio && t.audio_link.is_some() == unlink
+            })
+            .map(|t| t.id)
+            .collect();
+        self.extra.audio_link = Some(AudioLinkPanel { unlink, selected });
+    }
+    pub(crate) fn audio_link_window(&mut self, ctx: &Context) {
+        let Some(mut panel) = self.extra.audio_link.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut apply = false;
+        let tracks: Vec<_> = self
+            .project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == picasso_core::TrackKind::Audio)
+            .map(|t| (t.id, t.name.clone(), t.audio_link))
+            .collect();
+        panel.selected.retain(|id| {
+            tracks
+                .iter()
+                .any(|(t, _, group)| t == id && group.is_some() == panel.unlink)
+        });
+        egui::Window::new(if panel.unlink { "Decompose audio link group" } else { "Link audio mixer tracks" })
+            .id(egui::Id::new("audio_link_panel")).open(&mut open).default_width(400.0).show(ctx, |ui| {
+                ui.weak(if panel.unlink { "Select any track from each group to unlink. The other group members are unlinked too; clips and mixer settings stay in place." } else { "Select two or more unlinked audio tracks. Gain, mute and solo controls act together; individual pan and EQ/effects are preserved." });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    for (id, name, group) in &tracks {
+                        let allowed = group.is_some() == panel.unlink;
+                        let mut checked = panel.selected.contains(id);
+                        let label = if let Some(group) = group { format!("{name} · Link {group}") } else { name.clone() };
+                        if ui.add_enabled(allowed, egui::Checkbox::new(&mut checked, label)).changed() {
+                            if checked { panel.selected.insert(*id); } else { panel.selected.remove(id); }
+                        }
+                    }
+                });
+                ui.separator();
+                apply = ui.add_enabled(panel.selected.len() >= if panel.unlink { 1 } else { 2 }, egui::Button::new(if panel.unlink { "Decompose groups" } else { "Link tracks" })).clicked();
+            });
+        if apply {
+            let linked = !panel.unlink;
+            if self
+                .run(Command::SetAudioLinkGroup {
+                    tracks: panel.selected.iter().copied().collect(),
+                    linked,
+                })
+                .is_some()
+            {
+                self.info(if linked {
+                    "Audio mixer tracks linked"
+                } else {
+                    "Audio mixer groups decomposed"
+                });
+                open = false;
+            }
+        }
+        self.extra.audio_link = open.then_some(panel);
+    }
+    fn toggle_linked_solo(&mut self, track: picasso_core::TrackId) {
+        let members = self.project().audio_link_members(track);
+        let on = !self.monitor.solo.contains(&track);
+        self.set_monitor(|monitor| {
+            for id in members {
+                if on {
+                    monitor.solo.insert(id);
+                } else {
+                    monitor.solo.remove(&id);
+                }
+            }
+        });
+    }
+    pub(crate) fn can_cache_audio_effects(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+            && (self.sound.cache_active()
+                || self
+                    .project()
+                    .tracks
+                    .iter()
+                    .any(|t| !t.clips.is_empty() && !t.fx.is_plain()))
+    }
+    pub(crate) fn cache_audio_effects(&mut self) {
+        let frames = picasso_audio::frames_to_samples(self.project(), self.project().duration());
+        let key = (
+            self.epoch,
+            self.session
+                .revision()
+                .wrapping_add(self.monitor_generation << 40),
+        );
+        match self.sound.cache_audio_effects(frames, key) {
+            Ok(message) => self.info(message),
+            Err(error) => self.fail(error),
+        }
+    }
+    pub(crate) fn can_loop_jog(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+    }
+    pub(crate) fn loop_jog(&mut self) {
+        self.extra.prefs.loop_jog = !self.extra.prefs.loop_jog;
+        #[cfg(not(test))]
+        self.extra.prefs.save();
+        self.info(if self.extra.prefs.loop_jog {
+            "Loop Jog on: hold the playhead to repeat an 80 ms audio preview"
+        } else {
+            "Loop Jog off"
+        });
+    }
+}
+
 /// Points per reference pixel.
 const K: f32 = 0.936;
 /// Points per reference pixel for sizes (widths, radii): Resolve at 1080p draws the page about
@@ -121,6 +359,7 @@ struct Canvas<'a> {
     s: &'a Screen,
     /// The bottom of the page body, in points.
     bl: f32,
+    row_scale: f32,
 }
 
 impl Canvas<'_> {
@@ -143,7 +382,7 @@ impl Canvas<'_> {
         let ry = if y >= 1100.0 {
             return (rx * R, self.bl);
         } else if y > 612.0 {
-            365.0 + (y - 612.0) * 0.638
+            365.0 + (y - 612.0) * 0.638 * self.row_scale
         } else {
             piece(&ROWS, y)
         };
@@ -180,7 +419,7 @@ impl Canvas<'_> {
         } else {
             theme::regular(size)
         };
-        crate::i18n::paint_text(&self.p,self.rv(x, y), align, text, font, c);
+        crate::i18n::paint_text(&self.p, self.rv(x, y), align, text, font, c);
     }
     fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
         self.s
@@ -190,7 +429,8 @@ impl Canvas<'_> {
         self.p.rect_filled(self.rect(x0, y0, x1, y1), 0.0, c);
     }
     fn text(&self, x: f32, y: f32, align: Align2, text: &str, width: f32, c: Color32, bold: bool) {
-        crate::i18n::paint_text(&self.p,
+        crate::i18n::paint_text(
+            &self.p,
             self.at(x, y),
             align,
             text,
@@ -200,7 +440,8 @@ impl Canvas<'_> {
     }
     /// Text at a fixed size in points.
     fn label(&self, x: f32, y: f32, align: Align2, text: &str, size: f32, c: Color32) {
-        crate::i18n::paint_text(&self.p,
+        crate::i18n::paint_text(
+            &self.p,
             self.at(x, y),
             align,
             text,
@@ -330,6 +571,7 @@ impl StudioApp {
                 p: &painter,
                 s,
                 bl: bottom_line,
+                row_scale: self.extra.workspace_tools.audio_row_scale,
             };
             let (left, right) = (c.at(3.0, 200.0).x, c.at(2000.0, 200.0).x);
             let (console, below) = (c.at(3.0, 413.0).y, bottom_line + s.o.y);
@@ -384,11 +626,16 @@ impl StudioApp {
             p: &painter,
             s,
             bl: bottom_line,
+            row_scale: self.extra.workspace_tools.audio_row_scale,
         };
         // ---- the console: meters, buses and loudness (reference y 99 to 413)
         c.band(3.0, 99.0, 2000.0, 413.0, theme::VIEWER_BG);
         self.meters_strip(&c);
         self.bus_panel(&c);
+        if ui.interact(c.rect(873.0,99.0,977.0,170.0), ui.id().with("audio_buses"),Sense::click())
+            .on_hover_text("Edit stereo output buses and track routing").clicked() {
+            self.open_audio_buses();
+        }
         self.control_room_panel(&c);
         self.loudness_panel(ui, &c);
         c.band(1447.0, 99.0, 2000.0, 413.0, Color32::BLACK);
@@ -436,6 +683,9 @@ impl StudioApp {
             Color32::from_rgb(190, 190, 194),
             0.9,
         );
+
+        if ui.interact(c.rect(1465.0,360.0,1510.0,396.0),ui.id().with("decibel_view_options"),Sense::click()).on_hover_text("Viewer overlays").clicked(){self.do_act(ctx,crate::menu::Act::OverlayAll);}
+        if ui.interact(c.rect(1941.0,361.0,1985.0,393.0),ui.id().with("decibel_fullscreen"),Sense::click()).on_hover_text("Full-screen viewer").clicked(){self.do_act(ctx,crate::menu::Act::FullScreenViewer);}
 
         // ---- the transport row (413 to 470)
         c.band(3.0, 413.0, 2000.0, 470.0, HEADER);
@@ -555,7 +805,7 @@ impl StudioApp {
             927.0,
             142.0,
             Align2::CENTER_CENTER,
-            "Bus 1",
+            "Main",
             43.0,
             TEXT,
             false,
@@ -828,6 +1078,87 @@ impl StudioApp {
         c.vline(1050.0, 420.0, 462.0, LINE);
         c.icon(1107.0, 442.0, Icon::FaderGear, g, 0.95);
         c.icon(1167.0, 442.0, Icon::FaderGear2, g, 0.95);
+        // Beat grid of this timeline: values come from the persisted marker positions in
+        // playback frames, so changing speed or reversing before analysis is reflected here.
+        let (tempo, bar) = crate::beat_markers::beat_readout(self.project(), self.playhead);
+        c.outline(1196.0, 420.0, 1325.0, 462.0, 5.0, 1.0, LINE);
+        let accent = if bar.ends_with("· 1") {
+            Color32::from_rgb(224, 154, 80)
+        } else {
+            theme::WHITE
+        };
+        c.text(
+            1260.5,
+            432.0,
+            Align2::CENTER_CENTER,
+            &tempo,
+            115.0,
+            theme::WHITE,
+            true,
+        );
+        c.text(
+            1260.5,
+            451.0,
+            Align2::CENTER_CENTER,
+            &bar,
+            117.0,
+            accent,
+            false,
+        );
+        ui.interact(c.rect(1196.0,420.0,1325.0,462.0),ui.id().with("fl_beat_grid"),Sense::hover())
+            .on_hover_text("Playback tempo from the local marked beat grid. Bar positions use a four-beat estimate; accents suggest the downbeat when clear.");
+        let analyzing = self.beat_analysis_running();
+        let enabled = analyzing || self.can_mark_beats();
+        for (x0, x1, label, live) in [
+            (
+                1335.0,
+                1420.0,
+                if analyzing {
+                    "Stop analysis"
+                } else {
+                    "Analyze beat"
+                },
+                enabled,
+            ),
+            (1430.0, 1510.0, "Cut beat", bar != "No beat grid"),
+        ] {
+            c.outline(x0, 423.0, x1, 459.0, 5.0, 1.0, LINE);
+            let response = ui
+                .interact(
+                    c.rect(x0, 423.0, x1, 459.0),
+                    ui.id().with(("fl_beat_action", x0 as i32)),
+                    Sense::click(),
+                )
+                .on_hover_text(if x0 < 1400.0 {
+                    "Analyze selected clip's audio in the background (or stop it)"
+                } else {
+                    "Cut the selected clip at the nearest marked beat or hit"
+                });
+            c.text(
+                (x0 + x1) / 2.0,
+                441.0,
+                Align2::CENTER_CENTER,
+                label,
+                x1 - x0 - 8.0,
+                if live {
+                    theme::WHITE
+                } else {
+                    Color32::from_gray(100)
+                },
+                false,
+            );
+            if live && response.clicked() {
+                if x0 < 1400.0 {
+                    if analyzing {
+                        self.cancel_beat_analysis();
+                    } else {
+                        self.mark_beats();
+                    }
+                } else {
+                    self.cut_at_beat();
+                }
+            }
+        }
         c.text(
             1531.0,
             442.0,
@@ -902,11 +1233,7 @@ impl StudioApp {
         }
         let dim = self.monitor.dim;
         if dim {
-            c.p.rect_filled(
-                c.rect(1919.0, 428.0, 1981.0, 456.0),
-                14.0 * Q,
-                theme::SOLO,
-            );
+            c.p.rect_filled(c.rect(1919.0, 428.0, 1981.0, 456.0), 14.0 * Q, theme::SOLO);
         }
         c.outline(
             1919.0,
@@ -941,7 +1268,7 @@ impl StudioApp {
 
     fn decibel_tools(&mut self, ui: &mut Ui, c: &Canvas) {
         let g = TOOL;
-        // The tool buttons answer clicks with a note; they are drawn here.
+        // The tool buttons dispatch real editing and view actions.
         let mut planned: Option<&str> = None;
         let y = 510.0;
         for (x, hint) in [
@@ -1027,6 +1354,9 @@ impl StudioApp {
                 g,
             );
         }
+        for (x, act, tip) in [(1086.0,crate::menu::Act::AddMarker,"Add timeline marker"),(1154.0,crate::menu::Act::AddMarkerDialog,"Add marker with settings")] {
+            if ui.interact(c.rect(x-18.0,y-18.0,x+18.0,y+18.0),ui.id().with(("decibel_marker",x as i32)),Sense::click()).on_hover_text(tip).clicked(){self.do_act(&ui.ctx().clone(),act);}
+        }
         // A waveform and up-down arrows.
         c.path(
             &[
@@ -1052,15 +1382,23 @@ impl StudioApp {
             g,
         );
         // Two sliders with a dot.
-        for (x0, x1, knob) in [(1351.0, 1485.0, 1351.0), (1553.0, 1695.0, 1598.0)] {
+        for (index, x0, x1) in [(0, 1351.0, 1485.0), (1, 1553.0, 1695.0)] {
+            let rect=c.rect(x0,y-12.0,x1,y+12.0);
+            let response=ui.interact(rect,ui.id().with(("decibel_display_slider",index)),Sense::click_and_drag()).on_hover_text(if index==0 {"Waveform display gain"} else {"Timeline zoom"});
+            if let Some(pos)=response.interact_pointer_pos().filter(|_|response.clicked()||response.dragged()) {
+                let v=((pos.x-rect.left())/rect.width().max(1.0)).clamp(0.0,1.0);
+                if index==0 {self.extra.workspace_tools.audio_waveform_scale=0.5+3.5*v;} else {self.timeline.set_zoom_level(v);}
+            }
+            let v=if index==0 {(self.extra.workspace_tools.audio_waveform_scale-0.5)/3.5}else{self.timeline.zoom_level()};
             c.line((x0, y), (x1, y), 1.0, Color32::from_rgb(80, 80, 86));
-            c.circle(knob, y, 6.0, Color32::from_rgb(214, 214, 218));
+            c.circle(x0+(x1-x0)*v, y, 6.0, Color32::from_rgb(214, 214, 218));
         }
         c.path(&[(1514.0, y - 5.0), (1508.0, y), (1514.0, y + 5.0)], 1.2, g);
         c.path(&[(1525.0, y - 5.0), (1531.0, y), (1525.0, y + 5.0)], 1.2, g);
-        if let Some(what) = planned {
-            self.planned(what);
+        for (x, delta, tip) in [(1508.0,-0.05,"Zoom out"),(1531.0,0.05,"Zoom in")] {
+            if ui.interact(c.rect(x-8.0,y-10.0,x+8.0,y+10.0),ui.id().with(("decibel_zoom",x as i32)),Sense::click()).on_hover_text(tip).clicked(){self.timeline.set_zoom_level(self.timeline.zoom_level()+delta);}
         }
+        if let Some(what) = planned { self.workspace_toolbar_action(what); }
     }
 
     fn decibel_timeline(&mut self, ui: &mut Ui, ctx: &Context, c: &Canvas, area: Rect) {
@@ -1072,7 +1410,7 @@ impl StudioApp {
         if has_tracks {
             // With sound tracks the real timeline fills the area.
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                self.timeline_bare(ui, ctx, 60.0 * c.vf())
+                self.timeline_bare(ui, ctx, 60.0 * c.vf() * c.row_scale)
             });
             return;
         }
@@ -1111,6 +1449,7 @@ impl StudioApp {
         let rows = tracks.len() + 1;
         for row in 0..rows {
             let y0 = top + ROW * row as f32;
+            if c.at(3.0, y0 + ROW).y > c.bl + c.s.o.y { break; }
             let bus = row == tracks.len();
             let track = tracks.get(row).cloned();
             c.band(3.0, y0, 6.0, y0 + ROW - 1.0, if bus { BLUE } else { GREEN });
@@ -1137,7 +1476,8 @@ impl StudioApp {
                 Stroke::new(1.0, Color32::from_rgb(52, 52, 58)),
                 egui::StrokeKind::Inside,
             );
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 field.center(),
                 Align2::CENTER_CENTER,
                 format!("{gain:.1}"),
@@ -1220,7 +1560,8 @@ impl StudioApp {
                         _ => Color32::from_rgb(64, 64, 70),
                     };
                     c.p.rect_filled(r, 3.0, fill);
-                    crate::i18n::paint_text(&c.p,
+                    crate::i18n::paint_text(
+                        &c.p,
                         r.center(),
                         Align2::CENTER_CENTER,
                         *what,
@@ -1252,12 +1593,7 @@ impl StudioApp {
                             }
                         }
                         (Some((_, id, ..)), "S") => {
-                            let id = *id;
-                            self.set_monitor(|m| {
-                                if !m.solo.remove(&id) {
-                                    m.solo.insert(id);
-                                }
-                            });
+                            self.toggle_linked_solo(*id);
                         }
                         (Some((_, id, ..)), _) => {
                             self.run(Command::SetTrackMuted {
@@ -1345,15 +1681,56 @@ impl StudioApp {
             };
             let mid = (x0 + x1) / 2.0;
             c.rband(x0, 351.0, x1, 353.0, if bus { BLUE } else { GREEN });
-            c.rtext(mid, 366.0, Align2::CENTER_CENTER, &name, 9.0, TEXT, false);
+            let linked = id
+                .and_then(|id| self.project().track(id))
+                .is_some_and(|t| t.audio_link.is_some());
+            let name = if linked { format!("{name} · L") } else { name };
+            c.rtext(
+                mid,
+                366.0,
+                Align2::CENTER_CENTER,
+                &name,
+                9.0,
+                if linked {
+                    Color32::from_rgb(112, 185, 225)
+                } else {
+                    TEXT
+                },
+                false,
+            );
             let small = |y0: f32, y1: f32| c.rr(x0 + 4.0, y0, x1 - 4.0, y1);
             if !bus {
-                for (y, text, color) in [
-                    (391.0, "No Input", DIM),
-                    (418.0, "Dial Lev", Color32::from_rgb(120, 120, 126)),
-                ] {
-                    c.p.rect_filled(small(y - 8.0, y + 8.0), 1.0, box_fill);
-                    c.rtext(mid, y, Align2::CENTER_CENTER, text, 8.0, color, false);
+                c.p.rect_filled(small(410.0, 426.0), 1.0, box_fill);
+                c.rtext(
+                    mid,
+                    418.0,
+                    Align2::CENTER_CENTER,
+                    "Dial Lev",
+                    8.0,
+                    Color32::from_rgb(120, 120, 126),
+                    false,
+                );
+                let armed = id.is_some_and(|track| self.armed.contains(&track));
+                c.p.rect_filled(small(383.0, 399.0), 1.0, box_fill);
+                c.rtext(
+                    mid,
+                    391.0,
+                    Align2::CENTER_CENTER,
+                    &self.recording_input_label(id),
+                    8.0,
+                    if armed { TEXT } else { DIM },
+                    false,
+                );
+                if ui
+                    .interact(
+                        small(383.0, 399.0),
+                        ui.id().with(("recording_input", n)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Choose the device and track input channels in System Preferences")
+                    .clicked()
+                {
+                    self.extra.preferences = true;
                 }
                 c.rtext(
                     mid,
@@ -1434,9 +1811,9 @@ impl StudioApp {
             }
             c.rband(x0 + 2.0, 711.0, x1 - 2.0, 712.0, LINE);
             let (sub, sub_color) = if bus {
-                ("Bus 1".to_string(), TEXT)
+                ("Main".to_string(), TEXT)
             } else {
-                (format!("Audio {}", n + 1), Color32::from_rgb(226, 150, 60))
+                (id.and_then(|id| self.project().track(id)).and_then(|t| t.audio_output).and_then(|id| self.project().audio_bus(id)).map_or_else(|| "Main".to_owned(),|b| b.name.clone()), Color32::from_rgb(226, 150, 60))
             };
             c.rtext(
                 mid,
@@ -1447,6 +1824,9 @@ impl StudioApp {
                 sub_color,
                 false,
             );
+            if ui.interact(small(712.0,731.0),ui.id().with(("route_output",n)),Sense::click()).on_hover_text("Edit track output bus").clicked() {
+                self.open_audio_buses();
+            }
             // Record, solo and mute for a track; mute for the bus.
             let buttons: &[(&str, f32)] = if bus {
                 &[("M", 33.0)]
@@ -1475,7 +1855,8 @@ impl StudioApp {
                     egui::vec2(15.0 * R * k, 14.0 * R * k),
                 );
                 c.p.rect_filled(r, 2.0, fill);
-                crate::i18n::paint_text(&c.p,
+                crate::i18n::paint_text(
+                    &c.p,
                     r.center(),
                     Align2::CENTER_CENTER,
                     *letter,
@@ -1497,11 +1878,7 @@ impl StudioApp {
                                 self.armed.insert(t);
                             }
                         }
-                        ("S", Some(t)) => self.set_monitor(|m| {
-                            if !m.solo.remove(&t) {
-                                m.solo.insert(t);
-                            }
-                        }),
+                        ("S", Some(t)) => self.toggle_linked_solo(t),
                         ("M", Some(t)) => {
                             self.run(Command::SetTrackMuted {
                                 track: t,

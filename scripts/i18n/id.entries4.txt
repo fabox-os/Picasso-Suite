@@ -1,0 +1,25 @@
+Edit Media Metadata...|Edit metadata media...
+Cut at Nearest Beat|Potong di ketukan terdekat
+Cut Selected Clips on Beats|Potong klip pilihan sesuai ketukan
+Beat and Custom Looks...|Ketukan dan tampilan khusus...
+Corner Pin (Free)|Sudut bebas
+Warper (3×3)|Distorsi (3×3)
+Production Effects|Efek produksi
+Drop Shadow|Bayangan jatuh
+Stop Motion|Gerak henti
+Night Vision|Penglihatan malam
+Camera Overlays|Lapisan kamera
+Night Vision Overlay|Lapisan penglihatan malam
+Binoculars Overlay|Lapisan teropong
+CCTV Overlay|Lapisan CCTV
+DSLR Overlay|Lapisan DSLR
+Video Camera Overlay|Lapisan kamera video
+Video Call Overlay|Lapisan panggilan video
+Drone Overlay|Lapisan drone
+Motion Smoothing|Penghalusan gerak
+Audio Spectrum Bars|Batang spektrum audio
+Audio Waveform Line|Garis gelombang audio
+Particles|Partikel
+Bus Format...|Format bus...
+AI Editing / MCP Setup...|Edit AI / Pengaturan MCP...
+IMF Package (HD SDR)...|Paket IMF (HD SDR)...

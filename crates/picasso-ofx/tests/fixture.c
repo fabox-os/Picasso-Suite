@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 static int host_set = 0;
 OfxStatus OfxSetHost(const OfxHost *host) {
     host_set = host && host->fetchSuite &&
@@ -32,6 +35,12 @@ int OfxGetNumberOfPlugins(void) {
         fflush(stdout); fflush(stderr);
         return 1025;
     }
+#if defined(__linux__)
+    if(mode&&!strcmp(mode,"descendant")){
+        pid_t child=fork();if(child<0)return -1;
+        if(child==0){sleep(2);const char *marker=getenv("PICASSO_OFX_DESCENDANT_MARKER");if(marker){FILE *f=fopen(marker,"w");if(f){fputs("late descendant",f);fclose(f);}}_exit(0);}
+    }
+#endif
     if (mode && !strcmp(mode, "hang")) for (;;) {}
     if (mode && !strcmp(mode, "count")) return 1025;
     return 1;

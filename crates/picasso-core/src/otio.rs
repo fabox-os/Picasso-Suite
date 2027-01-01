@@ -6,9 +6,9 @@
 //! What OTIO has no field for (opacity, the transform, the volume) is kept under
 //! `metadata.picasso`, which other programs leave alone.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::{Clip, MediaSource, Project, TrackKind, TransitionKind};
+use crate::{Clip, MediaSource, Project, Track, TrackKind, TransitionKind};
 
 /// The timeline starts at this time of day (01:00:00:00), as on the timeline.
 const START_SECONDS: u64 = 3600;
@@ -65,6 +65,11 @@ fn media_reference(project: &Project, clip: &Clip, rate: f64) -> Value {
         })
     };
     match &media.source {
+        MediaSource::Video { path } | MediaSource::Audio { path } | MediaSource::Image { path }
+            if path.trim().is_empty() || path.chars().any(char::is_control) =>
+        {
+            json!({"OTIO_SCHEMA":"MissingReference.1","name":media.name,"available_range":available,"metadata":{}})
+        }
         MediaSource::Video { path } | MediaSource::Audio { path } | MediaSource::Image { path } => {
             json!({
                 "OTIO_SCHEMA": "ExternalReference.1",
@@ -79,12 +84,19 @@ fn media_reference(project: &Project, clip: &Clip, rate: f64) -> Value {
             generator("Gradient", json!({ "from": from, "to": to }))
         }
         MediaSource::ColorBars => generator("SMPTEBars", json!({})),
-        MediaSource::Generator { pattern, colors } => generator(
+        MediaSource::Generator {
+            pattern,
+            colors,
+            settings,
+        } => generator(
             "PicassoGenerator",
-            json!({ "name": pattern.label(), "colors": colors }),
+            json!({ "name": pattern.label(), "colors": colors, "settings": settings }),
         ),
-        MediaSource::Title(title) => generator("Text", json!({ "text": title.text })),
-        MediaSource::Compound { timeline } => json!({
+        MediaSource::Title(title) => generator(
+            "Text",
+            json!({ "text": title.text, "picasso_title": title }),
+        ),
+        MediaSource::Compound { timeline, .. } => json!({
             "OTIO_SCHEMA": "MissingReference.1",
             "name": media.name,
             "metadata": { "picasso": { "compound_timeline": timeline } },
@@ -93,7 +105,16 @@ fn media_reference(project: &Project, clip: &Clip, rate: f64) -> Value {
     }
 }
 
-fn clip_json(project: &Project, clip: &Clip, rate: f64) -> Value {
+fn clip_json(
+    project: &Project,
+    clip: &Clip,
+    kind: TrackKind,
+    rate: f64,
+    depth: usize,
+    budget: &mut usize,
+    skipped_nested: &mut usize,
+) -> Value {
+    *budget = budget.saturating_sub(1);
     let mut effects = Vec::new();
     if clip.freeze {
         effects.push(json!({
@@ -113,6 +134,68 @@ fn clip_json(project: &Project, clip: &Clip, rate: f64) -> Value {
             "metadata": {},
         }));
     }
+    if depth < MAX_NESTING
+        && *budget > 0
+        && clip.speed.is_finite()
+        && (crate::MIN_SPEED..=crate::MAX_SPEED).contains(&clip.speed)
+    {
+        if let Some(item) = project.media(clip.media) {
+            if let MediaSource::Compound { timeline, .. } = item.source {
+                if item.source.track_kind() != kind {
+                    *skipped_nested += 1;
+                    return json!({"OTIO_SCHEMA":"Gap.1","name":clip.name,"source_range":range(0,clip.duration,rate),"effects":[],"markers":[],"enabled":true,"metadata":{"picasso":{"unsupported_compound":true}}});
+                }
+                if let Some(nested) = project
+                    .timelines
+                    .iter()
+                    .find(|t| t.id == timeline && t.compound)
+                {
+                    if let Some(mut children) = tracks_json(
+                        project,
+                        &nested.tracks,
+                        rate,
+                        depth + 1,
+                        budget,
+                        skipped_nested,
+                    ) {
+                        // Imported compositions may have empty time after their final clip.
+                        // OTIO derives the available range from children, so preserve the tail
+                        // as a gap, rather than producing a stack trimmed beyond its contents.
+                        let first = nested
+                            .tracks
+                            .iter()
+                            .find(|t| t.kind == TrackKind::Video)
+                            .or_else(|| nested.tracks.first());
+                        let actual =
+                            first.map_or(0, |t| t.clips.iter().map(Clip::end).max().unwrap_or(0));
+                        if let Some(length) = item.length.filter(|l| *l > actual) {
+                            if let Some(items) = children
+                                .first_mut()
+                                .and_then(|t| t["children"].as_array_mut())
+                            {
+                                items.push(json!({"OTIO_SCHEMA":"Gap.1","name":"","source_range":range(0,length-actual,rate),"effects":[],"markers":[],"enabled":true,"metadata":{}}));
+                            }
+                        }
+                        return json!({
+                            "OTIO_SCHEMA": "Stack.1", "name": clip.name, "children": children,
+                            "source_range": range(clip.source_in, clip.duration, rate),
+                            "effects": effects, "markers": markers_json(&nested.markers, rate),
+                            "enabled": clip.enabled, "metadata": {"picasso":{"picture_only": !clip.sound}},
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // Unsupported compound types must not be presented as a missing video file, or as a stack
+    // whose retiming this version's importer cannot reconstruct. Preserve its record interval.
+    if matches!(
+        project.media(clip.media).map(|m| &m.source),
+        Some(MediaSource::Compound { .. })
+    ) {
+        *skipped_nested += 1;
+        return json!({"OTIO_SCHEMA":"Gap.1","name":clip.name,"source_range":range(0,clip.duration,rate),"effects":[],"markers":[],"enabled":true,"metadata":{"picasso":{"unsupported_compound":true}}});
+    }
     let t = &clip.transform;
     json!({
         "OTIO_SCHEMA": "Clip.1",
@@ -124,6 +207,7 @@ fn clip_json(project: &Project, clip: &Clip, rate: f64) -> Value {
         "enabled": clip.enabled,
         "metadata": { "picasso": {
             "opacity": clip.opacity,
+            "picture_only": !clip.sound,
             "gain_db": clip.audio.gain_db,
             "transform": {
                 "x": t.x, "y": t.y, "scale_x": t.scale_x, "scale_y": t.scale_y,
@@ -133,18 +217,28 @@ fn clip_json(project: &Project, clip: &Clip, rate: f64) -> Value {
     })
 }
 
-/// The timeline of `project` as an OTIO file.
-pub fn to_otio(project: &Project) -> String {
-    let rate = project.fps.as_f64();
+/// Tracks are used by both the top-level timeline and nested compound clips.
+fn tracks_json(
+    project: &Project,
+    source_tracks: &[Track],
+    rate: f64,
+    depth: usize,
+    budget: &mut usize,
+    skipped_nested: &mut usize,
+) -> Option<Vec<Value>> {
     let mut tracks = Vec::new();
     // Picture tracks bottom (V1) first, then the sound tracks, as OTIO stacks them.
     for kind in [TrackKind::Video, TrackKind::Audio] {
-        for track in project.tracks.iter().filter(|t| t.kind == kind) {
+        for track in source_tracks.iter().filter(|t| t.kind == kind) {
             let mut clips: Vec<&Clip> = track.clips.iter().collect();
             clips.sort_by_key(|c| c.start);
             let mut children = Vec::new();
             let mut cursor = 0;
+            let mut previous_usable = false;
             for (i, clip) in clips.iter().enumerate() {
+                if depth > 0 && *budget == 0 {
+                    return None;
+                }
                 // A transition into this clip sits between it and the one before, half over each.
                 let left = i.checked_sub(1).and_then(|j| clips.get(j));
                 let frames = left.and_then(|l| crate::project::transition_frames(l, clip));
@@ -156,8 +250,11 @@ pub fn to_otio(project: &Project) -> String {
                         "effects": [], "markers": [], "enabled": true, "metadata": {},
                     }));
                 }
-                if let (Some(frames), Some(t)) = (frames, clip.transition) {
-                    children.push(json!({
+                let item = clip_json(project, clip, kind, rate, depth, budget, skipped_nested);
+                let usable = item["OTIO_SCHEMA"] != "Gap.1";
+                if previous_usable && usable {
+                    if let (Some(frames), Some(t)) = (frames, clip.transition) {
+                        children.push(json!({
                         "OTIO_SCHEMA": "Transition.1",
                         "name": match t.kind {
                             TransitionKind::DipToBlack => "Dip to Black",
@@ -166,10 +263,12 @@ pub fn to_otio(project: &Project) -> String {
                         "transition_type": "SMPTE_Dissolve",
                         "in_offset": time(frames / 2, rate),
                         "out_offset": time(frames - frames / 2, rate),
-                        "metadata": { "picasso": { "kind": format!("{:?}", t.kind) } },
+                        "metadata": { "picasso": { "kind": format!("{:?}", t.kind), "settings": t.settings } },
                     }));
+                    }
                 }
-                children.push(clip_json(project, clip, rate));
+                children.push(item);
+                previous_usable = usable;
                 cursor = cursor.max(clip.end());
             }
             tracks.push(json!({
@@ -185,8 +284,11 @@ pub fn to_otio(project: &Project) -> String {
             }));
         }
     }
-    let markers: Vec<Value> = project
-        .markers
+    Some(tracks)
+}
+
+fn markers_json(markers: &[crate::Marker], rate: f64) -> Vec<Value> {
+    markers
         .iter()
         .map(|m| {
             json!({
@@ -198,7 +300,30 @@ pub fn to_otio(project: &Project) -> String {
                 "metadata": {},
             })
         })
-        .collect();
+        .collect()
+}
+
+/// The document plus unsupported compound placements preserved as gaps rather than fake media.
+pub struct Written {
+    pub text: String,
+    pub skipped_nested: usize,
+}
+
+/// The timeline of `project` as an OTIO file, with honest unsupported-compound accounting.
+pub fn to_otio_report(project: &Project) -> Written {
+    let rate = project.fps.as_f64();
+    let mut budget = MAX_ITEMS;
+    let mut skipped_nested = 0;
+    let tracks = tracks_json(
+        project,
+        &project.tracks,
+        rate,
+        0,
+        &mut budget,
+        &mut skipped_nested,
+    )
+    .unwrap_or_default();
+    let markers = markers_json(&project.markers, rate);
     let timeline = json!({
         "OTIO_SCHEMA": "Timeline.1",
         "name": project.timeline_name,
@@ -220,11 +345,22 @@ pub fn to_otio(project: &Project) -> String {
             "metadata": {},
         },
     });
-    serde_json::to_string_pretty(&timeline).unwrap_or_default()
+    Written {
+        text: serde_json::to_string_pretty(&timeline).unwrap_or_default(),
+        skipped_nested,
+    }
+}
+
+pub fn to_otio(project: &Project) -> String {
+    to_otio_report(project).text
 }
 
 /// The most clips, gaps and transitions read from one file.
 pub const MAX_ITEMS: usize = 100_000;
+/// Limit metadata before building a JSON tree or expanding repeated compositions.
+pub const MAX_INTERCHANGE_BYTES: usize = 64 * 1024 * 1024;
+/// Match the rendering engine's supported nesting and keep untrusted imports bounded.
+pub const MAX_NESTING: usize = 8;
 
 /// What a clip of a file being read shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +369,8 @@ pub enum OtioMedia {
     File { path: String },
     /// A picture made by the program: a solid, colour bars, a gradient or a title.
     Generated(MediaSource),
+    /// A composition kept as a real nested timeline, not a missing file or flattened image.
+    Nested(Box<OtioTimeline>),
     /// Nothing that can be found: kept by name, so the clip can be matched to the media pool.
     Missing,
 }
@@ -253,6 +391,10 @@ pub struct OtioClip {
     pub reverse: bool,
     pub freeze: bool,
     pub enabled: bool,
+    /// An explicitly picture-only source (AAF picture slot or Picasso OTIO metadata).
+    pub picture_only: bool,
+    /// Optional constant audio gain from a supported interchange operation.
+    pub audio_gain_db: Option<f32>,
     /// A transition from the clip before: its length and kind.
     pub transition: Option<crate::Transition>,
 }
@@ -270,7 +412,7 @@ pub struct OtioTimeline {
     pub name: String,
     pub tracks: Vec<OtioTrack>,
     pub markers: Vec<crate::Marker>,
-    /// Items that could not be read as clips (nested stacks, unknown schemas).
+    /// Items that could not be read as clips (unsupported or over-limit schemas).
     pub skipped: usize,
 }
 
@@ -278,6 +420,9 @@ pub struct OtioTimeline {
 /// Other addresses (`http://`, `s3://`) have no path here.
 pub fn path_of_url(url: &str) -> Option<String> {
     let url = url.trim();
+    if url.len() > 4096 || url.chars().any(char::is_control) {
+        return None;
+    }
     let rest = match url.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => rest,
         Some(_) => return None,
@@ -307,12 +452,18 @@ pub fn path_of_url(url: &str) -> Option<String> {
                 i += 3;
             }
             None => {
+                if bytes[i] == b'%' {
+                    return None;
+                }
                 out.push(bytes[i]);
                 i += 1;
             }
         }
     }
-    let path = String::from_utf8_lossy(&out).into_owned();
+    let path = String::from_utf8(out).ok()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
     if host {
         return Some(format!("//{path}"));
     }
@@ -384,15 +535,19 @@ fn media_of(reference: &Value) -> OtioMedia {
                 from: rgb_of(&p["from"]).unwrap_or([0, 0, 0]),
                 to: rgb_of(&p["to"]).unwrap_or([255, 255, 255]),
             }),
-            "text" => Some(MediaSource::Title(crate::TitleText {
-                text: p["text"]
-                    .as_str()
-                    .unwrap_or("Title")
-                    .chars()
-                    .take(crate::MAX_TITLE_CHARS)
-                    .collect(),
-                ..crate::TitleText::default()
-            })),
+            "text" => {
+                let title = serde_json::from_value::<crate::TitleText>(p["picasso_title"].clone())
+                    .unwrap_or_else(|_| crate::TitleText {
+                        text: p["text"]
+                            .as_str()
+                            .unwrap_or("Title")
+                            .chars()
+                            .take(crate::MAX_TITLE_CHARS)
+                            .collect(),
+                        ..Default::default()
+                    });
+                Some(MediaSource::Title(title.sanitized()))
+            }
             "effectsclip" => Some(MediaSource::EffectsClip),
             "picassogenerator" => p["name"]
                 .as_str()
@@ -415,7 +570,14 @@ fn media_of(reference: &Value) -> OtioMedia {
                             }
                         }
                     }
-                    MediaSource::Generator { pattern, colors }
+                    MediaSource::Generator {
+                        pattern,
+                        colors,
+                        settings: p
+                            .get("settings")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default(),
+                    }
                 }),
             _ => None,
         };
@@ -455,21 +617,139 @@ fn marker_color(name: &str) -> u8 {
         .unwrap_or(0)
 }
 
-fn read_track(track: &Value, fps: f64, items: &mut usize, skipped: &mut usize) -> OtioTrack {
-    let kind = if track["kind"].as_str() == Some("Audio") {
-        TrackKind::Audio
-    } else {
-        TrackKind::Video
-    };
+fn track_kind(track: &Value, fallback: TrackKind) -> TrackKind {
+    match track["kind"].as_str() {
+        Some("Audio") => TrackKind::Audio,
+        Some("Video") => TrackKind::Video,
+        _ => fallback,
+    }
+}
+
+fn markers_of(item: &Value, fps: f64) -> Vec<crate::Marker> {
+    item["markers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(crate::Marker {
+                frame: frames_of(&m["marked_range"]["start_time"], fps)?,
+                name: m["name"].as_str().unwrap_or("").to_string(),
+                color: marker_color(m["color"].as_str().unwrap_or("")),
+            })
+        })
+        .take(crate::project::MAX_MARKERS)
+        .collect()
+}
+
+/// OTIO Clip.2 uses a map of media references rather than Clip.1's singular reference.
+fn active_reference(item: &Value) -> &Value {
+    item["active_media_reference_key"]
+        .as_str()
+        .and_then(|key| item["media_references"].get(key))
+        .or_else(|| item["media_references"].get("DEFAULT_MEDIA"))
+        .unwrap_or(&item["media_reference"])
+}
+
+/// A track's own source range crops its visible sequence. Intersect the clips in timeline time,
+/// advance source frames according to speed/direction and retain transitions only when the cut
+/// and both adjacent clips remain visible.
+fn crop_track(track: &mut OtioTrack, start: u64, length: u64) {
+    let end = start.saturating_add(length);
+    let mut previous_end = None;
+    track.clips.retain_mut(|c| {
+        let old_end = c.record.saturating_add(c.duration);
+        let a = c.record.max(start);
+        let b = old_end.min(end);
+        if a >= b {
+            return false;
+        }
+        let cut = if c.reverse { old_end - b } else { a - c.record };
+        if !c.freeze {
+            c.source_in = c
+                .source_in
+                .saturating_add((cut as f64 * f64::from(c.speed)).round() as u64);
+        }
+        if a != c.record || previous_end != Some(a) {
+            c.transition = None;
+        }
+        c.record = a - start;
+        c.duration = b - a;
+        previous_end = Some(b);
+        true
+    });
+}
+
+/// Read the content of a nested Track/Stack in its own local frame coordinates. The outer
+/// source_range is deliberately applied once, by the parent clip, not here as a second trim.
+fn read_nested(
+    item: &Value,
+    kind: TrackKind,
+    fps: f64,
+    items: &mut usize,
+    skipped: &mut usize,
+    depth: usize,
+) -> Option<(OtioTimeline, u64)> {
+    if depth > MAX_NESTING {
+        return None;
+    }
+    let (mut tracks, mut duration) = (Vec::new(), 0);
+    if is(item, "Track") {
+        let (track, length) = read_track(item, kind, fps, items, skipped, depth);
+        tracks.push(track);
+        duration = length;
+    } else if is(item, "Stack") {
+        for child in item["children"].as_array().into_iter().flatten() {
+            if tracks.len() >= 64 || *items >= MAX_ITEMS {
+                *skipped += 1;
+                break;
+            }
+            if !is(child, "Track") {
+                *skipped += 1;
+                continue;
+            }
+            let (mut track, mut length) = read_track(child, kind, fps, items, skipped, depth);
+            if let Some((start, len)) = range_of(&child["source_range"], fps) {
+                crop_track(&mut track, start, len);
+                length = len;
+            }
+            duration = duration.max(length);
+            tracks.push(track);
+        }
+    }
+    if tracks.iter().all(|t| t.clips.is_empty()) || duration == 0 {
+        return None;
+    }
+    Some((
+        OtioTimeline {
+            name: item["name"]
+                .as_str()
+                .unwrap_or("Nested timeline")
+                .to_string(),
+            tracks,
+            markers: markers_of(item, fps),
+            skipped: 0,
+        },
+        duration,
+    ))
+}
+
+fn read_track(
+    track: &Value,
+    fallback: TrackKind,
+    fps: f64,
+    items: &mut usize,
+    skipped: &mut usize,
+    depth: usize,
+) -> (OtioTrack, u64) {
+    let kind = track_kind(track, fallback);
     let mut clips: Vec<OtioClip> = Vec::new();
     let mut cursor = 0_u64;
-    // A transition read and waiting for the clip after it.
     let mut pending: Option<crate::Transition> = None;
     for item in track["children"].as_array().into_iter().flatten() {
         *items += 1;
         if *items > MAX_ITEMS {
             *skipped += 1;
-            continue;
+            break;
         }
         if is(item, "Transition") {
             let half = |key: &str| frames_of(&item[key], fps).unwrap_or(0);
@@ -480,17 +760,70 @@ fn read_track(track: &Value, fps: f64, items: &mut usize, skipped: &mut usize) -
             pending = Some(crate::Transition {
                 kind,
                 frames: half("in_offset") + half("out_offset"),
+                settings: serde_json::from_value(item["metadata"]["picasso"]["settings"].clone())
+                    .unwrap_or_default(),
             });
             continue;
         }
-        let reference = &item["media_reference"];
-        let range = range_of(&item["source_range"], fps)
+        let reference = active_reference(item);
+        let mut range = range_of(&item["source_range"], fps)
             .or_else(|| range_of(&reference["available_range"], fps));
+        let nested = if is(item, "Stack") || is(item, "Track") {
+            read_nested(item, kind, fps, items, skipped, depth + 1)
+        } else {
+            None
+        };
+        if let Some((_, length)) = &nested {
+            range = range.or(Some((0, *length)));
+        }
         let Some((source_in, duration)) = range else {
             *skipped += 1;
+            pending = None;
             continue;
         };
-        if is(item, "Clip") && duration > 0 {
+        if let Some((timeline, length)) = nested {
+            let (speed, reverse, freeze) = time_effects(&item["effects"]);
+            let span = if freeze {
+                1
+            } else {
+                (duration as f64 * f64::from(speed)).ceil() as u64
+            };
+            let audio_only = timeline
+                .tracks
+                .iter()
+                .all(|t| t.kind != TrackKind::Video || t.clips.is_empty());
+            if duration > 0
+                && (kind == TrackKind::Audio) == audio_only
+                && source_in.saturating_add(span) <= length
+                && speed.is_finite()
+                && (crate::MIN_SPEED..=crate::MAX_SPEED).contains(&speed)
+            {
+                let name = item["name"]
+                    .as_str()
+                    .unwrap_or("Nested timeline")
+                    .to_string();
+                clips.push(OtioClip {
+                    name: name.clone(),
+                    media_name: name,
+                    media: OtioMedia::Nested(Box::new(timeline)),
+                    available: Some(length),
+                    record: cursor,
+                    source_in,
+                    duration,
+                    speed,
+                    reverse,
+                    freeze,
+                    enabled: item["enabled"].as_bool().unwrap_or(true),
+                    picture_only: item["metadata"]["picasso"]["picture_only"]
+                        .as_bool()
+                        .unwrap_or(false),
+                    audio_gain_db: None,
+                    transition: pending.take(),
+                });
+            } else {
+                *skipped += 1;
+            }
+        } else if is(item, "Clip") && duration > 0 {
             let media = media_of(reference);
             let media_name = match &media {
                 OtioMedia::File { path } => {
@@ -499,7 +832,6 @@ fn read_track(track: &Value, fps: f64, items: &mut usize, skipped: &mut usize) -
                 _ => reference["name"].as_str().unwrap_or("").to_string(),
             };
             let (speed, reverse, freeze) = time_effects(&item["effects"]);
-            // A media reference's range starts at its own first frame (a timecode, often).
             let media_start = range_of(&reference["available_range"], fps).map_or(0, |r| r.0);
             clips.push(OtioClip {
                 name: item["name"].as_str().unwrap_or("").to_string(),
@@ -513,25 +845,37 @@ fn read_track(track: &Value, fps: f64, items: &mut usize, skipped: &mut usize) -
                 reverse,
                 freeze,
                 enabled: item["enabled"].as_bool().unwrap_or(true),
+                picture_only: item["metadata"]["picasso"]["picture_only"]
+                    .as_bool()
+                    .unwrap_or(false),
+                audio_gain_db: None,
                 transition: pending.take(),
             });
         } else if !is(item, "Gap") {
-            // A nested stack or track (a compound clip) or something unknown: its time is kept.
             *skipped += 1;
         }
         pending = None;
         cursor = cursor.saturating_add(duration);
     }
-    OtioTrack {
-        kind,
-        enabled: track["enabled"].as_bool().unwrap_or(true),
-        clips,
-    }
+    (
+        OtioTrack {
+            kind,
+            enabled: track["enabled"].as_bool().unwrap_or(true),
+            clips,
+        },
+        cursor,
+    )
 }
 
 /// Reads the first timeline of an OTIO file (a timeline, or a collection holding timelines),
 /// with every time in frames of `fps`. Errors when the text is not an OTIO timeline.
 pub fn read_otio(text: &str, fps: crate::Fps) -> Result<OtioTimeline, String> {
+    if text.len() > MAX_INTERCHANGE_BYTES {
+        return Err("OTIO metadata exceeds 64 MiB".into());
+    }
+    if !fps.is_valid() {
+        return Err("Invalid target frame rate".into());
+    }
     let root: Value =
         serde_json::from_str(text).map_err(|e| format!("this is not an OTIO file ({e})"))?;
     let timeline = if is(&root, "Timeline") {
@@ -549,26 +893,23 @@ pub fn read_otio(text: &str, fps: crate::Fps) -> Result<OtioTimeline, String> {
     let rate = fps.as_f64();
     let stack = &timeline["tracks"];
     let (mut items, mut skipped) = (0, 0);
-    let tracks = stack["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| is(t, "Track"))
-        .map(|t| read_track(t, rate, &mut items, &mut skipped))
-        .collect();
-    let markers = stack["markers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| {
-            Some(crate::Marker {
-                frame: frames_of(&m["marked_range"]["start_time"], rate)?,
-                name: m["name"].as_str().unwrap_or("").to_string(),
-                color: marker_color(m["color"].as_str().unwrap_or("")),
-            })
-        })
-        .take(crate::project::MAX_MARKERS)
-        .collect();
+    let mut tracks = Vec::new();
+    for t in stack["children"].as_array().into_iter().flatten() {
+        if !is(t, "Track") {
+            skipped += 1;
+            continue;
+        }
+        if tracks.len() >= 64 || items >= MAX_ITEMS {
+            skipped += 1;
+            break;
+        }
+        let (mut track, _) = read_track(t, TrackKind::Video, rate, &mut items, &mut skipped, 0);
+        if let Some((start, len)) = range_of(&t["source_range"], rate) {
+            crop_track(&mut track, start, len);
+        }
+        tracks.push(track);
+    }
+    let markers = markers_of(stack, rate);
     Ok(OtioTimeline {
         name: timeline["name"].as_str().unwrap_or("").trim().to_string(),
         tracks,
@@ -657,6 +998,7 @@ mod tests {
         second.transition = Some(Transition {
             kind: TransitionKind::CrossDissolve,
             frames: 12,
+            settings: Default::default(),
         });
         second.speed = 2.0;
         let v: Value = serde_json::from_str(&to_otio(&p)).unwrap_or_else(|e| panic!("{e}"));
@@ -674,6 +1016,7 @@ mod tests {
         second.transition = Some(Transition {
             kind: TransitionKind::DipToBlack,
             frames: 12,
+            settings: Default::default(),
         });
         second.speed = 2.0;
         second.duration = 24;
@@ -701,7 +1044,8 @@ mod tests {
             b.transition,
             Some(Transition {
                 kind: TransitionKind::DipToBlack,
-                frames: 12
+                frames: 12,
+                settings: Default::default()
             })
         );
         assert_eq!(
@@ -728,8 +1072,7 @@ mod tests {
             name: "Effects Clip 1".into(),
         })
         .apply(&mut p)
-        .unwrap_or_else(|e| panic!("{e}"))
-        else {
+        .unwrap_or_else(|e| panic!("{e}")) else {
             panic!("expected a clip")
         };
         let read = read_otio(&to_otio(&p), p.fps).unwrap_or_else(|e| panic!("{e}"));
@@ -740,6 +1083,32 @@ mod tests {
                 .any(|c| c.media == OtioMedia::Generated(MediaSource::EffectsClip)),
             "an effects clip is written and read as one, not as missing media"
         );
+    }
+
+    #[test]
+    fn native_styled_title_metadata_roundtrips_with_plain_text_fallback() {
+        let title = crate::TitleText {
+            text: "Credits".into(),
+            style: crate::TextStyle {
+                look: crate::TitleLook::Handwritten,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut p = project();
+        let id = p.tracks[0].clips[0].media;
+        p.media.iter_mut().find(|m| m.id == id).unwrap().source = MediaSource::Title(title.clone());
+        let reference = media_reference(&p, &p.tracks[0].clips[0], 24.0);
+        let OtioMedia::Generated(MediaSource::Title(read)) = media_of(&reference) else {
+            panic!()
+        };
+        assert_eq!(read, title);
+        let plain = json!({"OTIO_SCHEMA":"GeneratorReference.1","generator_kind":"Text","parameters":{"text":"Plain external title"}});
+        let OtioMedia::Generated(MediaSource::Title(read)) = media_of(&plain) else {
+            panic!()
+        };
+        assert_eq!(read.text, "Plain external title");
+        assert_eq!(read.style.look, crate::TitleLook::Plain);
     }
 
     #[test]
@@ -818,6 +1187,131 @@ mod tests {
     }
 
     #[test]
+    fn nested_compound_round_trip_keeps_layers_trim_and_markers() {
+        let mut p = project();
+        let a = p.tracks[0].clips[0].media;
+        let b = p.tracks[0].clips[1].media;
+        let original = p.timeline_id;
+        let clip = |media, start| crate::ImportedClip {
+            media,
+            name: "inside".into(),
+            start,
+            source_in: 3,
+            duration: 24,
+            speed: 1.0,
+            reverse: false,
+            freeze: false,
+            enabled: true,
+            picture_only: false,
+            audio_gain_db: None,
+            transition: None,
+        };
+        let Outcome::Media(compound) = (Command::ImportCompound {
+            name: "Nested edit".into(),
+            tracks: vec![
+                crate::ImportedTrack {
+                    kind: TrackKind::Video,
+                    muted: false,
+                    clips: vec![clip(a, 0)],
+                },
+                crate::ImportedTrack {
+                    kind: TrackKind::Video,
+                    muted: false,
+                    clips: vec![clip(b, 12)],
+                },
+            ],
+            markers: vec![crate::Marker {
+                frame: 15,
+                name: "inside marker".into(),
+                color: 2,
+            }],
+            length: 36,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!("expected compound media")
+        };
+        assert_eq!(p.timeline_id, original);
+        assert_eq!(p.tracks[0].clips.len(), 2);
+        let v = p.tracks[0].id;
+        let Outcome::Clip(c) = (Command::AddClip {
+            track: v,
+            media: compound,
+            start: 130,
+            duration: Some(20),
+            with_sound: false,
+        })
+        .apply(&mut p)
+        .unwrap() else {
+            panic!("clip")
+        };
+        Command::SlipClip {
+            clip: c,
+            source_in: 5,
+        }
+        .apply(&mut p)
+        .unwrap();
+        p.validate().unwrap();
+        let encoded = to_otio(&p);
+        let imported = read_otio(&encoded, p.fps).unwrap();
+        assert_eq!(imported.skipped, 0);
+        let outer = &imported.tracks[0].clips[2];
+        assert_eq!(
+            (
+                outer.record,
+                outer.source_in,
+                outer.duration,
+                outer.available
+            ),
+            (130, 5, 20, Some(36))
+        );
+        let OtioMedia::Nested(nested) = &outer.media else {
+            panic!("nested composition lost")
+        };
+        assert_eq!(nested.markers[0].frame, 15);
+        let inside = nested
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .collect::<Vec<_>>();
+        assert_eq!(inside.len(), 2);
+        assert_eq!((inside[0].record, inside[1].record), (0, 12));
+        assert_eq!(
+            inside[0].media,
+            OtioMedia::File {
+                path: "C:/Media/a b.mov".into()
+            }
+        );
+    }
+
+    #[test]
+    fn modern_clip_reference_map_and_trimmed_nested_track_are_read() {
+        let fps = crate::Fps::FPS_24;
+        let clip = json!({"OTIO_SCHEMA":"Clip.2", "name":"modern", "source_range": range(5, 30, 24.0),
+            "active_media_reference_key":"original",
+            "media_references": {"original": {"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///media/modern.mov","available_range":range(0,100,24.0)},"proxy":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///media/proxy.mov"}}});
+        let root = json!({"OTIO_SCHEMA":"Timeline.1","name":"parent","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Stack.1","name":"nest","source_range":range(2, 10, 24.0),"children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","source_range":range(10,20,24.0),"children":[clip]}]}]}]}});
+        let imported = read_otio(&root.to_string(), fps).unwrap();
+        let outer = &imported.tracks[0].clips[0];
+        assert_eq!(
+            (outer.source_in, outer.duration, outer.available),
+            (2, 10, Some(20))
+        );
+        let OtioMedia::Nested(nested) = &outer.media else {
+            panic!("nested")
+        };
+        let clip = &nested.tracks[0].clips[0];
+        assert_eq!((clip.record, clip.source_in, clip.duration), (0, 15, 20));
+        assert_eq!(
+            clip.media,
+            OtioMedia::File {
+                path: "/media/modern.mov".into()
+            }
+        );
+        assert_eq!(imported.skipped, 0);
+    }
+
+    #[test]
     fn importing_places_what_fits_on_a_new_timeline() {
         let mut p = project();
         let media = p.tracks[0].clips[0].media;
@@ -832,6 +1326,8 @@ mod tests {
             reverse: false,
             freeze: false,
             enabled: true,
+            picture_only: false,
+            audio_gain_db: None,
             transition: None,
         };
         let tracks = vec![
@@ -910,7 +1406,14 @@ mod tests {
         let (picture, sound) = (&video[2].clips[0], &a1.clips[0]);
         assert!(picture.link.is_some());
         assert_eq!(picture.link, sound.link);
-        assert!(video[0].clips.iter().all(|c| c.link.is_none()), "nothing else is");
+        assert!(
+            !picture.sound && sound.sound,
+            "linked imported picture does not duplicate its explicit audio"
+        );
+        assert!(
+            video[0].clips.iter().all(|c| c.link.is_none()),
+            "nothing else is"
+        );
         let frames: Vec<u64> = p.markers.iter().map(|m| m.frame).collect();
         assert_eq!(frames, [3, 9]);
         assert!(p.markers.iter().all(|m| m.color < crate::MARKER_COLORS));
@@ -942,9 +1445,10 @@ mod tests {
         );
         assert_eq!(path_of_url("https://a/b.mov"), None);
         assert_eq!(
-            path_of_url("file:///a/100%.mov").as_deref(),
+            path_of_url("file:///a/100%25.mov").as_deref(),
             Some("/a/100%.mov")
         );
+        assert_eq!(path_of_url("file:///a/100%.mov"),None);
         // A host is another computer: a network path, which the decoder refuses to open
         // unasked, never a path relative to wherever the program runs.
         assert_eq!(
@@ -962,5 +1466,27 @@ mod tests {
     fn file_addresses_escape_what_a_url_cannot_hold() {
         assert_eq!(file_url("/a/b c#1.mov"), "file:///a/b%20c%231.mov");
         assert_eq!(file_url(r"D:\x\é.mp4"), "file:///D:/x/%C3%A9.mp4");
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    #[test]
+    fn malformed_or_oversized_locator_is_never_returned() {
+        for raw in [
+            "file:///tmp/a%00.mov",
+            "file:///tmp/a%0A.mov",
+            "file:///tmp/b%GG.mov",
+            "file:///tmp/%ff.mov",
+            "\0hidden",
+        ] {
+            assert!(path_of_url(raw).is_none(), "{raw:?}");
+        }
+        assert!(path_of_url(&"x".repeat(4097)).is_none());
+        assert_eq!(
+            path_of_url("file:///C:/Media/a%20b.mov").as_deref(),
+            Some("C:/Media/a b.mov")
+        );
     }
 }

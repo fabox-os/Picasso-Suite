@@ -405,7 +405,6 @@ impl StudioApp {
         let painter = ui.painter().clone();
         let y = TOP + BAR / 2.0;
         let t = |hint| Tool::new(hint).wide(36.0);
-        let mut planned: Option<&str> = None;
         // Text and buttons are as much smaller as the dividers squeezed their column; the
         // settings title also stops short of the menu button.
         let k = |x: f32| s.shrink(x, y);
@@ -422,17 +421,12 @@ impl StudioApp {
             semibold(19.0 * (room / wide.max(1.0)).min(1.0)),
             TEXT,
         );
-        if self
-            .tool(
-                ui,
-                s.p(LEFT_RIGHT - 30.0, y),
-                Icon::Menu,
-                s.squeezed(t("More").wide(34.0), LEFT_RIGHT - 30.0, y),
-            )
-            .clicked()
-        {
-            planned = Some("The render settings menu");
-        }
+        let settings_menu = self.tool(ui, s.p(LEFT_RIGHT - 30.0, y), Icon::Menu,
+            s.squeezed(t("Render settings").wide(34.0), LEFT_RIGHT - 30.0, y));
+        #[cfg(not(target_arch = "wasm32"))]
+        egui::Popup::menu(&settings_menu).show(|ui| self.preset_menu(ui));
+        #[cfg(target_arch = "wasm32")]
+        egui::Popup::menu(&settings_menu).show(|ui| { ui.weak("Saved render presets require the desktop application."); });
         // The viewer: its size, the clip, and the options.
         crate::i18n::paint_text(&painter,
             s.p(LEFT_RIGHT + 18.0, y),
@@ -514,7 +508,7 @@ impl StudioApp {
             )
             .clicked()
         {
-            planned = Some("Viewer colour");
+            self.page = crate::app::Page::Color;
         }
         if self
             .tool(
@@ -525,7 +519,7 @@ impl StudioApp {
             )
             .clicked()
         {
-            planned = Some("The viewer menu");
+            self.do_act(&self.ctx.clone(), crate::menu::Act::OverlayAll);
         }
         crate::i18n::paint_text(&painter,
             s.p(MIDDLE_RIGHT + 16.0, y),
@@ -534,20 +528,14 @@ impl StudioApp {
             semibold(19.0 * k(MIDDLE_RIGHT + 16.0)),
             TEXT,
         );
-        if self
-            .tool(
-                ui,
-                s.p(RIGHT - 24.0, y),
-                Icon::Menu,
-                s.squeezed(t("More").wide(34.0), RIGHT - 24.0, y),
-            )
-            .clicked()
-        {
-            planned = Some("The render queue menu");
-        }
-        if let Some(what) = planned {
-            self.planned(what);
-        }
+        let queue_menu = self.tool(ui, s.p(RIGHT - 24.0, y), Icon::Menu,
+            s.squeezed(t("Render queue options").wide(34.0), RIGHT - 24.0, y));
+        egui::Popup::menu(&queue_menu).show(|ui| {
+            if ui.add_enabled(!self.render_busy() && !self.jobs().is_empty(), egui::Button::new("Render All")).clicked() {
+                self.render_all(&self.ctx.clone()); ui.close();
+            }
+            if ui.button("Clear finished jobs").clicked() { self.clear_finished_jobs(); ui.close(); }
+        });
     }
 
     /// The range, the picture, the scrub line and the transport.
@@ -621,7 +609,6 @@ impl StudioApp {
 
         // The transport.
         let y = y_view - 20.0;
-        let mut planned: Option<&str> = None;
         let color = theme::TRANSPORT_ICON;
         let base = Tool::new("").wide(40.0).color(color);
         let (first, step) = (LEFT_RIGHT + 311.0, 46.0);
@@ -640,14 +627,15 @@ impl StudioApp {
             .clicked()
         };
         if button(self, 0.0, Icon::Speaker, "Audio", theme::ICON_BRIGHT) {
-            planned = Some("Audio");
+            let muted = !self.monitor.bus_muted;
+            self.set_monitor(|m| m.bus_muted = muted);
         }
         if button(self, 1.0, Icon::ToStart, "Go to the start (Home)", color) {
             self.playing = false;
             self.go_to(0);
         }
         if button(self, 2.0, Icon::PlayReverse, "Play backwards", color) {
-            planned = Some("Playing backwards");
+            self.do_act(&self.ctx.clone(), crate::menu::Act::PlayReverse);
         }
         if button(self, 3.0, Icon::Stop, "Stop", color) {
             self.playing = false;
@@ -688,9 +676,6 @@ impl StudioApp {
         if button(self, 8.6, Icon::PrevEdit, "Previous clip boundary", color) {
             self.go_to_edit(false);
         }
-        if let Some(what) = planned {
-            self.planned(what);
-        }
     }
 
     /// The jobs of the render queue, and the button that starts them.
@@ -699,6 +684,9 @@ impl StudioApp {
         let area = s.r(MIDDLE_RIGHT + 1.0, TOP + BAR, RIGHT, y_view - 56.0);
         let jobs = self.jobs();
         if jobs.is_empty() {
+            #[cfg(target_arch="wasm32")]
+            let message = "Mark up to 24 frames for PNG sequence";
+            #[cfg(not(target_arch="wasm32"))]
             let message = if self.can_render_here() {
                 "No jobs in queue"
             } else {
@@ -797,7 +785,14 @@ impl StudioApp {
             self.remove_job(id);
         }
         // Render All.
+        #[cfg(not(target_arch="wasm32"))]
         let waiting = jobs.iter().any(|j| j.state == JobState::Queued) && !self.render_busy();
+        #[cfg(target_arch="wasm32")]
+        let waiting = !self.render_busy() && self.project().duration()>0;
+        #[cfg(target_arch="wasm32")]
+        let render_label = "Export PNG sequence";
+        #[cfg(not(target_arch="wasm32"))]
+        let render_label = "Render All";
         let pill = s.r(RIGHT - 190.0, y_view - 46.0, RIGHT - 14.0, y_view - 14.0);
         let r = ui.interact(pill, ui.id().with("render_all"), Sense::click());
         let hot = waiting && r.hovered();
@@ -819,9 +814,9 @@ impl StudioApp {
         painter.text(
             pill.center(),
             Align2::CENTER_CENTER,
-            "Render All",
+            render_label,
             // Smaller when the queue was made narrow, so it stays inside the button.
-            crate::media::fitting(&painter, "Render All", 17.0, pill.width() - 20.0),
+            crate::media::fitting(&painter, render_label, 17.0, pill.width() - 20.0),
             if waiting {
                 TEXT
             } else {
@@ -866,21 +861,21 @@ impl StudioApp {
         let y = y_tools + 29.0;
         // Text and buttons are as much smaller as the dividers made the timeline narrower.
         let k = s.shrink(LEFT_RIGHT + 500.0, y);
-        let mut planned: Option<&str> = None;
         if self
             .tool(
                 ui,
                 s.p(LEFT_RIGHT + 46.0, y),
                 Icon::ListBullets,
                 s.squeezed(
-                    Tool::new("Timeline options").wide(40.0),
+                    Tool::new("Fit timeline").wide(40.0),
                     LEFT_RIGHT + 46.0,
                     y,
                 ),
             )
             .clicked()
         {
-            planned = Some("Timeline options");
+            self.deliver_ui.zoom = 0.0;
+            self.deliver_ui.scroll = 0.0;
         }
         // What is rendered.
         crate::i18n::paint_text(&painter,
@@ -981,7 +976,7 @@ impl StudioApp {
             )
             .clicked()
         {
-            planned = Some("Audio tracks");
+            self.deliver_ui.tab = Tab::Audio;
         }
 
         // The big time and the ruler.
@@ -1149,9 +1144,6 @@ impl StudioApp {
                 let share = ((p.x - bar.left() - thumb_w / 2.0) / travel).clamp(0.0, 1.0);
                 self.deliver_ui.scroll = share * max_scroll;
             }
-        }
-        if let Some(what) = planned {
-            self.planned(what);
         }
         let _ = ctx;
     }

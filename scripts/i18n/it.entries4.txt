@@ -1,0 +1,25 @@
+Edit Media Metadata...|Modifica metadati del media...
+Cut at Nearest Beat|Taglia al battito vicino
+Cut Selected Clips on Beats|Taglia clip selezionate sui battiti
+Beat and Custom Looks...|Battiti e look personalizzati...
+Corner Pin (Free)|Angoli liberi
+Warper (3×3)|Deformazione (3×3)
+Production Effects|Effetti di produzione
+Drop Shadow|Ombra proiettata
+Stop Motion|Stop motion
+Night Vision|Visione notturna
+Camera Overlays|Overlay videocamera
+Night Vision Overlay|Overlay visione notturna
+Binoculars Overlay|Overlay binocolo
+CCTV Overlay|Overlay CCTV
+DSLR Overlay|Overlay DSLR
+Video Camera Overlay|Overlay videocamera
+Video Call Overlay|Overlay videochiamata
+Drone Overlay|Overlay drone
+Motion Smoothing|Fluidifica movimento
+Audio Spectrum Bars|Barre spettro audio
+Audio Waveform Line|Linea forma d'onda audio
+Particles|Particelle
+Bus Format...|Formato bus...
+AI Editing / MCP Setup...|Montaggio IA / Configura MCP...
+IMF Package (HD SDR)...|Pacchetto IMF (HD SDR)...

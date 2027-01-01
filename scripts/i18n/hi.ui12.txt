@@ -1,0 +1,10 @@
+Shortcut preset|शॉर्टकट प्रीसेट
+Custom shortcuts|अपने शॉर्टकट
+Picasso default|पिकासो डिफ़ॉल्ट
+Resolve-style essentials|Resolve शैली की बुनियाद
+Beginner-safe|शुरुआत के लिए सुरक्षित
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete खाली जगह छोड़ता है; Shift+Delete भरता है।
+Apply preset and replace current shortcuts?|प्रीसेट से वर्तमान शॉर्टकट बदलें?
+Apply preset|प्रीसेट लगाएँ
+Current page|वर्तमान पृष्ठ
+Open workspace|वर्कस्पेस खोलें

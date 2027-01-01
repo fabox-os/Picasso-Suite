@@ -30,6 +30,12 @@ modules:
       - install -Dm755 picasso-suite /app/lib/picasso-suite/picasso-suite
       - cp -a lib/. /app/lib/picasso-suite/
       - install -Dm644 FFMPEG-LICENSE.txt /app/share/licenses/picasso-suite/FFMPEG-LICENSE.txt
+      - install -Dm644 OFL.txt /app/share/licenses/picasso-suite/NOTO-OFL.txt
+      - install -Dm644 Kalam-OFL.txt /app/share/licenses/picasso-suite/Kalam-OFL.txt
+      - install -Dm644 SONORA-LICENSE.txt /app/share/licenses/picasso-suite/SONORA-LICENSE.txt
+      - install -Dm644 TRACT-NOTICES.txt /app/share/licenses/picasso-suite/TRACT-NOTICES.txt
+      - install -Dm644 CANDLE-LICENSE.txt /app/share/licenses/picasso-suite/CANDLE-LICENSE.txt
+      - install -Dm644 CANDLE-PATCH.md /app/share/licenses/picasso-suite/CANDLE-PATCH.md
       - install -Dm755 picasso-bridge /app/bin/picasso-bridge
       - printf '#!/bin/sh\nexec /app/lib/picasso-suite/picasso-suite "$@"\n' > /app/bin/picasso-suite
       - chmod 755 /app/bin/picasso-suite
@@ -51,6 +57,22 @@ modules:
         dest: icons
       - type: file
         path: ../../dist/FFMPEG-LICENSE.txt
+      - type: file
+        path: ../../crates/picasso-ui/assets/fonts/OFL.txt
+      - type: file
+        path: ../../crates/picasso-ui/assets/fonts/Kalam-OFL.txt
+      - type: file
+        path: ../../third_party/sonora/LICENSE
+        dest-filename: SONORA-LICENSE.txt
+      - type: file
+        path: ../../third_party/tract/NOTICES.txt
+        dest-filename: TRACT-NOTICES.txt
+      - type: file
+        path: ../../third_party/candle-core/LICENSE
+        dest-filename: CANDLE-LICENSE.txt
+      - type: file
+        path: ../../third_party/candle-core/PICASSO-PATCH.md
+        dest-filename: CANDLE-PATCH.md
       - type: file
         path: ../../assets/icon.png
       - type: file

@@ -1,0 +1,19 @@
+Optimised Media|Optiméiert Medien
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Kleng Kopië vun de Videoen am Mediepool ginn séier decodéiert, sou datt d'Zäitlinn an d'Virschau flësseg bleiwen. Si ginn am Datenordner gespäichert a vun alle Projete gemeinsam benotzt; den Export benotzt d'Originaler, ausser d'Ausliwwersäit seet eppes anescht.
+Use optimised media|Optiméiert Medie benotzen
+The viewer plays the copies when there are any|D'Virschau spillt d'Kopië wann et der gëtt
+The media pool has no video files.|Am Mediepool si keng Videofichieren.
+Optimising... {}%|Optiméieren... {}%
+Waiting|Waart
+Optimised|Optiméiert
+Read as it is|Original liesen
+Not optimised|Net optiméiert
+Optimise All|Alles optiméieren
+Makes a copy of every video in the media pool|Mécht eng Kopie vun all Video am Mediepool
+Cancel|Ofbriechen
+Stops making copies; the ones already made are kept|Stoppt d'Kopéieren; fäerdeg Kopië bleiwen erhalen
+Delete Copies|Kopië läschen
+Deletes the copies of this project's video files|Läscht d'Kopië vun de Videoe vun dësem Projet
+Delete All|Alles läschen
+Deletes every optimised copy, for every project|Läscht all optiméiert Kopië vun alle Projeten
+Kept in {}|Gespäichert an {}

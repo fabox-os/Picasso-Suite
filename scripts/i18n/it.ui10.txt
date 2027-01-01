@@ -1,0 +1,19 @@
+Optimised Media|Media ottimizzati
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Copie leggere dei video del pool media, decodificabili rapidamente per mantenere fluidi la timeline e il visualizzatore. Sono salvate nella cartella dati e condivise da tutti i progetti; l'esportazione usa gli originali salvo diversa indicazione nella pagina Consegna.
+Use optimised media|Usa media ottimizzati
+The viewer plays the copies when there are any|Il visualizzatore riproduce le copie disponibili
+The media pool has no video files.|Il pool media non contiene video.
+Optimising... {}%|Ottimizzazione... {}%
+Waiting|In attesa
+Optimised|Ottimizzato
+Read as it is|Leggi originale
+Not optimised|Non ottimizzato
+Optimise All|Ottimizza tutto
+Makes a copy of every video in the media pool|Crea una copia di ogni video del pool media
+Cancel|Annulla
+Stops making copies; the ones already made are kept|Interrompe la creazione delle copie; conserva quelle già fatte
+Delete Copies|Elimina copie
+Deletes the copies of this project's video files|Elimina le copie dei video di questo progetto
+Delete All|Elimina tutto
+Deletes every optimised copy, for every project|Elimina tutte le copie ottimizzate di tutti i progetti
+Kept in {}|Salvato in {}

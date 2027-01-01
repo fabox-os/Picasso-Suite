@@ -23,9 +23,6 @@ struct Descriptor {
         unsafe extern "C" fn(*const c_char, *const c_void, *mut c_void, *mut c_void) -> c_int,
     >,
 }
-unsafe extern "C" fn no_suites(_: *mut c_void, _: *const c_char, _: c_int) -> *const c_void {
-    std::ptr::null()
-}
 unsafe fn text(pointer: *const c_char) -> Result<String, String> {
     if pointer.is_null() {
         return Err("Plugin returned a null string".into());
@@ -50,16 +47,15 @@ unsafe fn text(pointer: *const c_char) -> Result<String, String> {
 pub(crate) fn inventory(path: &Path) -> Result<Vec<Plugin>, String> {
     // Loading a native library may execute arbitrary initializers. Never call in the GUI.
     unsafe {
+        // A valid Property suite is required by some plugins even for inventory; use the
+        // established CPU descriptor host. The library must drop first on all paths.
+        let host = cpu::NativeHost::for_inventory()?;
         let library = libloading::Library::new(path).map_err(|e| e.to_string())?;
-        let host = Host {
-            properties: std::ptr::null_mut(),
-            fetch_suite: no_suites,
-        };
         // OFX requires the optional global host setter before other OFX exports.
         if let Ok(set_host) =
             library.get::<unsafe extern "C" fn(*const Host) -> c_int>(b"OfxSetHost\0")
         {
-            let status = set_host(&host);
+            let status = set_host(host.api());
             if status != 0 && status != 14 {
                 return Err(format!("OfxSetHost returned status {status}"));
             }

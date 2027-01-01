@@ -1,0 +1,25 @@
+Edit Media Metadata...|编辑媒体元数据...
+Cut at Nearest Beat|在最近节拍处剪切
+Cut Selected Clips on Beats|按节拍剪切所选片段
+Beat and Custom Looks...|节拍和自定义外观...
+Corner Pin (Free)|自由角点定位
+Warper (3×3)|变形器 (3×3)
+Production Effects|制作特效
+Drop Shadow|投影
+Stop Motion|定格动画
+Night Vision|夜视
+Camera Overlays|相机叠加层
+Night Vision Overlay|夜视叠加层
+Binoculars Overlay|双筒望远镜叠加层
+CCTV Overlay|监控叠加层
+DSLR Overlay|单反叠加层
+Video Camera Overlay|摄像机叠加层
+Video Call Overlay|视频通话叠加层
+Drone Overlay|无人机叠加层
+Motion Smoothing|运动平滑
+Audio Spectrum Bars|音频频谱柱
+Audio Waveform Line|音频波形线
+Particles|粒子
+Bus Format...|总线格式...
+AI Editing / MCP Setup...|AI 剪辑 / MCP 设置...
+IMF Package (HD SDR)...|IMF 套件 (HD SDR)...

@@ -19,9 +19,9 @@ fn unit(h: usize) -> f32 {
 
 /// Barrel (positive `k`) or pincushion (negative) distortion; what lies outside the picture is
 /// clear.
-fn lens(rgba: &mut [u8], w: usize, h: usize, k: f32) {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let norm = cx.hypot(cy).max(1.0);
+fn lens(rgba: &mut [u8], w: usize, h: usize, k: f32, p: [f32; 9]) {
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
+    let norm = (w as f32 / 2.).hypot(h as f32 / 2.).max(1.);
     remap(rgba, w, h, &move |x, y| {
         let (px, py) = (x - cx, y - cy);
         let r2 = (px * px + py * py) / (norm * norm);
@@ -37,13 +37,13 @@ fn lens(rgba: &mut [u8], w: usize, h: usize, k: f32) {
 
 // ---- Ripple and Wave ----
 
-fn ripple(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, rate: f32) {
+fn ripple(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, rate: f32, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
-    let amplitude = 10.0 * u * k;
-    let wavelength = (60.0 * u).max(2.0);
-    let phase = TAU * frame as f32 / rate;
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let amplitude = p[2] * u * k;
+    let wavelength = (p[3] * u).max(2.);
+    let phase = TAU * frame as f32 / rate * p[4];
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
     remap(rgba, w, h, &move |x, y| {
         let (px, py) = (x - cx, y - cy);
         let r = px.hypot(py);
@@ -56,12 +56,13 @@ fn ripple(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, rate: f32) {
 }
 
 /// Straight waves; `angle` is the direction they travel, in radians.
-fn wave(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, rate: f32, angle: f32) {
+fn wave(rgba: &mut [u8], w: usize, h: usize, a: f32, time: (u64, f32), angle: f32, p: [f32; 9]) {
+    let (frame, rate) = time;
     let k = a * 2.0;
     let u = unit(h);
-    let amplitude = 10.0 * u * k;
-    let wavelength = (120.0 * u).max(2.0);
-    let phase = TAU * frame as f32 / rate;
+    let amplitude = p[0] * u * k;
+    let wavelength = (p[1] * u).max(2.);
+    let phase = TAU * frame as f32 / rate * p[2];
     let dir = (angle.cos(), -angle.sin());
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     remap(rgba, w, h, &move |x, y| {
@@ -83,10 +84,10 @@ enum Dent {
 }
 
 /// Bows the picture out or in around its middle, along one direction or square; the edges repeat.
-fn dent(rgba: &mut [u8], w: usize, h: usize, a: f32, kind: Dent) {
+fn dent(rgba: &mut [u8], w: usize, h: usize, a: f32, kind: Dent, p: [f32; 9]) {
     let s = a.min(0.9);
-    let radius = (400.0 * unit(h)).max(1.0);
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let radius = (p[2] * unit(h)).max(1.);
+    let (cx, cy) = (w as f32 * p[0], h as f32 * p[1]);
     remap(rgba, w, h, &move |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         let (sx, sy) = match kind {
@@ -203,6 +204,11 @@ fn corner_pin(rgba: &mut [u8], w: usize, h: usize, a: f32, side: Side) {
             q[2] = [wf - shrink * wf / hf, hf - inward];
         }
     }
+    warp_quad(rgba, w, h, q);
+}
+
+pub(crate) fn warp_quad(rgba: &mut [u8], w: usize, h: usize, q: [[f32; 2]; 4]) {
+    let (wf, hf) = (w as f32, h as f32);
     let Some(inv) = invert3(square_to_quad(q)) else {
         return;
     };
@@ -251,22 +257,25 @@ pub(crate) fn apply(
     rgba: &mut [u8],
     w: usize,
     h: usize,
-    frame: u64,
-    rate: f32,
+    time: (u64, f32),
+    p: [f32; 9],
 ) {
+    let (frame, rate) = time;
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
     match kind {
-        EffectKind::LensBarrel => lens(rgba, w, h, a * 0.3),
-        EffectKind::LensPincushion => lens(rgba, w, h, -a * 0.3),
-        EffectKind::Ripple => ripple(rgba, w, h, a, frame, rate),
-        EffectKind::Wave => wave(rgba, w, h, a, frame, rate, 0.0),
-        EffectKind::VerticalWave => wave(rgba, w, h, a, frame, rate, std::f32::consts::FRAC_PI_2),
-        EffectKind::HorizontalBow => dent(rgba, w, h, a, Dent::BowHorizontal),
-        EffectKind::VerticalBow => dent(rgba, w, h, a, Dent::BowVertical),
-        EffectKind::SquareBulge => dent(rgba, w, h, a, Dent::SquareBulge),
-        EffectKind::SquarePinch => dent(rgba, w, h, a, Dent::SquarePinch),
+        EffectKind::LensBarrel => lens(rgba, w, h, a * 0.3, p),
+        EffectKind::LensPincushion => lens(rgba, w, h, -a * 0.3, p),
+        EffectKind::Ripple => ripple(rgba, w, h, a, frame, rate, p),
+        EffectKind::Wave => wave(rgba, w, h, a, (frame, rate), 0., p),
+        EffectKind::VerticalWave => {
+            wave(rgba, w, h, a, (frame, rate), std::f32::consts::FRAC_PI_2, p)
+        }
+        EffectKind::HorizontalBow => dent(rgba, w, h, a, Dent::BowHorizontal, p),
+        EffectKind::VerticalBow => dent(rgba, w, h, a, Dent::BowVertical, p),
+        EffectKind::SquareBulge => dent(rgba, w, h, a, Dent::SquareBulge, p),
+        EffectKind::SquarePinch => dent(rgba, w, h, a, Dent::SquarePinch, p),
         EffectKind::CornerPinLeft => corner_pin(rgba, w, h, a, Side::Left),
         EffectKind::CornerPinRight => corner_pin(rgba, w, h, a, Side::Right),
         EffectKind::CornerPinTop => corner_pin(rgba, w, h, a, Side::Top),

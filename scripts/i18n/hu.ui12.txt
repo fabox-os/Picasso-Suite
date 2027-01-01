@@ -1,0 +1,10 @@
+Shortcut preset|Gyorsbillentyűsablon
+Custom shortcuts|Egyedi gyorsbillentyűk
+Picasso default|Picasso alapértelmezett
+Resolve-style essentials|Resolve-szerű alapok
+Beginner-safe|Biztonságos kezdőknek
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|A Delete rést hagy; a Shift+Delete bezárja.
+Apply preset and replace current shortcuts?|Alkalmazza a sablont és lecseréli a billentyűket?
+Apply preset|Sablon alkalmazása
+Current page|Aktuális oldal
+Open workspace|Munkaterület megnyitása

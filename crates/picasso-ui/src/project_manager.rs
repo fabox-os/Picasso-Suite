@@ -53,6 +53,11 @@ pub(crate) struct ProjectEntry {
 pub(crate) struct ProjectManager {
     pub open: bool,
     entries: Vec<ProjectEntry>,
+    library: Option<std::path::PathBuf>,
+    search: Option<String>,
+    list_view: bool,
+    project_preview: bool,
+    project_details: bool,
     /// 0 is the New Project card, `n` the `n - 1`th project.
     selected: usize,
     /// Pictures of the projects, by file path (`None`: there is no picture).
@@ -67,10 +72,16 @@ pub(crate) struct ProjectManager {
 
 impl Default for ProjectManager {
     fn default() -> Self {
-        let entries = load();
+        let library = selected_library();
+        let entries = load_from(library.as_deref());
         Self {
             open: !entries.is_empty(),
             entries,
+            library,
+            search: None,
+            list_view: false,
+            project_preview: false,
+            project_details: false,
             selected: 0,
             thumbs: HashMap::new(),
             naming: None,
@@ -83,6 +94,13 @@ impl Default for ProjectManager {
 impl ProjectManager {
     /// Puts a project at the front of the list (newest first) and writes the list.
     pub(crate) fn remember(&mut self, path: &str, name: &str) {
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|root| !std::path::Path::new(path).starts_with(root.join("Projects")))
+        {
+            return;
+        }
         self.entries.retain(|e| e.path != path);
         self.entries.insert(
             0,
@@ -93,18 +111,22 @@ impl ProjectManager {
         );
         self.entries.truncate(MAX_PROJECTS);
         self.thumbs.remove(path);
-        save(&self.entries);
+        save_to(self.library.as_deref(), &self.entries);
     }
 
     /// Takes a project off the list; its file stays where it is.
     fn forget(&mut self, path: &str) {
         self.entries.retain(|e| e.path != path);
-        save(&self.entries);
+        save_to(self.library.as_deref(), &self.entries);
     }
 
     /// The projects in the order shown.
     fn shown(&self) -> Vec<ProjectEntry> {
         let mut entries = self.entries.clone();
+        if let Some(query) = &self.search {
+            let query = query.to_lowercase();
+            entries.retain(|e| e.name.to_lowercase().contains(&query));
+        }
         if self.by_name {
             entries.sort_by_key(|e| e.name.to_lowercase());
         }
@@ -182,22 +204,140 @@ pub(crate) fn list_text(entries: &[ProjectEntry]) -> String {
         .collect()
 }
 
-/// The projects whose files are still there.
-fn load() -> Vec<ProjectEntry> {
-    let Some(dir) = data_dir() else {
-        return Vec::new();
-    };
-    let text = std::fs::read_to_string(dir.join("projects.txt")).unwrap_or_default();
-    parse_list(&text)
-        .into_iter()
-        .filter(|e| std::path::Path::new(&e.path).is_file())
-        .collect()
+/// Libraries use a separate project directory and an explicit format marker. The default
+/// library is unchanged; an arbitrary non-library directory is never silently adopted.
+const LIBRARY_MARKER: &str = "picasso-library-v1\n";
+fn library_marker(dir: &std::path::Path) -> bool {
+    let marker = dir.join(".picasso-library");
+    std::fs::symlink_metadata(&marker)
+        .is_ok_and(|m| m.file_type().is_file() && m.len() == LIBRARY_MARKER.len() as u64)
+        && std::fs::read_to_string(marker).is_ok_and(|s| s == LIBRARY_MARKER)
+        && std::fs::symlink_metadata(dir.join("Projects")).is_ok_and(|m| m.file_type().is_dir())
 }
 
-fn save(entries: &[ProjectEntry]) {
-    let Some(dir) = data_dir() else { return };
+fn selected_library() -> Option<std::path::PathBuf> {
+    let dir = data_dir()?;
+    let pointer = dir.join("project-library.txt");
+    if std::fs::metadata(&pointer).ok()?.len() > 32768 {
+        return None;
+    }
+    let selected = std::fs::read_to_string(pointer).ok()?;
+    let path = std::path::PathBuf::from(selected);
+    (path.is_absolute() && library_marker(&path)).then_some(path)
+}
+
+fn activate_library(
+    dir: &std::path::Path,
+    create: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    if !dir.is_dir() {
+        return Err("Choose a folder for the project library".into());
+    }
+    let default = data_dir().and_then(|d| d.canonicalize().ok());
+    if default.as_ref() == Some(&dir) {
+        return if create {
+            Err("The default library already exists".into())
+        } else {
+            Ok(None)
+        };
+    }
+    if create {
+        // Do not write into a populated folder chosen by mistake.
+        if std::fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+        {
+            return Err("Choose an empty folder for a new project library".into());
+        }
+        std::fs::create_dir(dir.join("Projects")).map_err(|e| e.to_string())?;
+        let result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(".picasso-library"))
+            .and_then(|mut file| {
+                use std::io::Write;
+                file.write_all(LIBRARY_MARKER.as_bytes())
+            });
+        if let Err(e) = result {
+            let _ = std::fs::remove_dir(dir.join("Projects"));
+            return Err(e.to_string());
+        }
+    }
+    if !library_marker(&dir) {
+        return Err("This folder is not a Picasso project library".into());
+    }
+    Ok(Some(dir))
+}
+
+/// The default library retains existing recent projects; a selected library discovers only
+/// its own regular .picasso files, so it remains portable when moved to another computer.
+fn load_from(library: Option<&std::path::Path>) -> Vec<ProjectEntry> {
+    let Some(dir) = library.map(std::path::Path::to_path_buf).or_else(data_dir) else {
+        return Vec::new();
+    };
+    let list = dir.join("projects.txt");
+    let text = if std::fs::symlink_metadata(&list)
+        .is_ok_and(|m| m.file_type().is_file() && m.len() <= 2 * 1024 * 1024)
+    {
+        std::fs::read_to_string(list).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let folder = dir.join("Projects");
+    let mut entries: Vec<_> = parse_list(&text)
+        .into_iter()
+        .filter(|e| {
+            let path = std::path::Path::new(&e.path);
+            path.is_file()
+                && (library.is_none()
+                    || (path.parent() == Some(folder.as_path())
+                        && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())))
+        })
+        .collect();
+    if library.is_some() {
+        if let Ok(files) = std::fs::read_dir(&folder) {
+            for f in files.flatten().take(4096) {
+                if entries.len() >= MAX_PROJECTS {
+                    break;
+                }
+                let path = f.path();
+                if !f.file_type().is_ok_and(|t| t.is_file())
+                    || !path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("picasso"))
+                {
+                    continue;
+                }
+                let path_text = path.to_string_lossy().into_owned();
+                if entries.iter().any(|e| e.path == path_text) {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                entries.push(ProjectEntry {
+                    path: path_text,
+                    name,
+                });
+            }
+        }
+    }
+    entries
+}
+
+fn save_to(library: Option<&std::path::Path>, entries: &[ProjectEntry]) {
+    let Some(dir) = library.map(std::path::Path::to_path_buf).or_else(data_dir) else {
+        return;
+    };
     if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::write(dir.join("projects.txt"), list_text(entries));
+        let path = dir.join("projects.txt");
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
+            let _ = std::fs::write(path, list_text(entries));
+        }
     }
 }
 
@@ -230,8 +370,11 @@ pub(crate) fn save_thumb(path: &str, frame: &picasso_render::Frame) {
 
 /// Where a new project called `name` is saved: `Projects/<name>.picasso`, numbered when that
 /// file is taken.
-fn new_project_path(name: &str) -> Option<String> {
-    let dir = data_dir()?.join("Projects");
+fn new_project_path(library: Option<&std::path::Path>, name: &str) -> Option<String> {
+    let dir = library
+        .map(std::path::Path::to_path_buf)
+        .or_else(data_dir)?
+        .join("Projects");
     std::fs::create_dir_all(&dir).ok()?;
     let clean: String = name
         .chars()
@@ -285,7 +428,7 @@ impl Pm<'_> {
         } else {
             theme::regular(size)
         };
-        crate::i18n::paint_text(&self.p,at, align, text, font, c);
+        crate::i18n::paint_text(&self.p, at, align, text, font, c);
     }
     fn icon(&self, x: f32, y: f32, icon: Icon, c: Color32, size: f32) {
         crate::icons::paint_scaled(self.p, self.at(x, y), icon, c, size);
@@ -347,6 +490,68 @@ impl StudioApp {
         self.manager.naming = None;
     }
 
+    /// Choose a library without discarding the project currently being edited.
+    pub(crate) fn project_library_dialog(&mut self, ctx: &Context, create: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::platform::pick_project_library(self.inbox.clone(), ctx.clone(), create);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (ctx, create);
+    }
+
+    pub(crate) fn use_project_library(&mut self, folder: String, create: bool) {
+        let library = match activate_library(std::path::Path::new(&folder), create) {
+            Ok(library) => library,
+            Err(e) => {
+                self.fail(e);
+                return;
+            }
+        };
+        if let Some(dir) = data_dir() {
+            let pointer = dir.join("project-library.txt");
+            let result = std::fs::create_dir_all(&dir).and_then(|()| {
+                std::fs::write(
+                    &pointer,
+                    library
+                        .as_ref()
+                        .map(|p| p.to_string_lossy())
+                        .unwrap_or_default()
+                        .as_bytes(),
+                )
+            });
+            if let Err(e) = result {
+                self.fail(format!("Library could not be remembered: {e}"));
+                return;
+            }
+        }
+        self.manager.entries = load_from(library.as_deref());
+        self.manager.library = library;
+        self.manager.selected = 0;
+        self.manager.search = None;
+        self.manager.thumbs.clear();
+        self.manager.open = true;
+        self.info("Project library opened");
+    }
+
+    pub(crate) fn reveal_project_library(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = self.manager.library.clone().or_else(data_dir) {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                self.fail(e.to_string());
+                return;
+            }
+            let result = if cfg!(target_os = "windows") {
+                std::process::Command::new("explorer.exe").arg(&dir).spawn()
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open").arg(&dir).spawn()
+            } else {
+                std::process::Command::new("xdg-open").arg(&dir).spawn()
+            };
+            if let Err(e) = result {
+                self.fail(format!("Cannot open library folder: {e}"));
+            }
+        }
+    }
+
     /// Goes straight to the editor.
     pub fn hide_project_manager(&mut self) {
         self.manager.open = false;
@@ -374,9 +579,15 @@ impl StudioApp {
         painter.rect_filled(full, 0.0, BG);
         self.pm_top_bar(ui, ctx, &pm);
         self.pm_toolbar(ui, &pm);
-        self.pm_cards(ui, ctx, &pm);
+        if self.manager.list_view {
+            self.pm_list(ui, ctx, &pm);
+        } else {
+            self.pm_cards(ui, ctx, &pm);
+        }
         self.pm_buttons(ui, ctx, &pm);
         self.pm_naming(ui, ctx, &pm);
+        self.pm_search(ctx);
+        self.pm_project_info(ctx);
         // A thin line round the window, as on the other pages.
         painter.rect_stroke(full, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
     }
@@ -423,6 +634,30 @@ impl StudioApp {
             false,
         );
         pm.p.rect_filled(pm.rect(118.0, 87.0, 281.0, 91.0), 0.0, RED);
+        let local = ui
+            .interact(
+                pm.rect(118.0, 12.0, 281.0, 88.0),
+                ui.id().with("pm_default_library"),
+                Sense::click(),
+            )
+            .on_hover_text("Return to the default local library");
+        if local.clicked() && self.manager.library.is_some() {
+            if let Some(dir) = data_dir() {
+                self.use_project_library(dir.to_string_lossy().into_owned(), false);
+            }
+        }
+        if let Some(path) = &self.manager.library {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name: String = name.chars().take(28).collect();
+            pm.label(
+                pm.at(315.0, 47.0),
+                Align2::LEFT_CENTER,
+                &name,
+                20.0,
+                GREY,
+                false,
+            );
+        }
         // The name and version in the middle.
         crate::chrome::paint_logo(ctx, pm.p, pm.at(876.0, 47.0), 34.0);
         pm.label(
@@ -499,17 +734,136 @@ impl StudioApp {
         if hit(ui, 1684.0, "Sort by name or by last used") {
             self.manager.by_name = !self.manager.by_name;
         }
-        for (x, name) in [
-            (47.0, "Project folders"),
-            (1247.0, "New folder"),
-            (1322.0, "Project preview"),
-            (1757.0, "Project information"),
-            (1892.0, "List view"),
-            (1962.0, "Search projects"),
-        ] {
-            if hit(ui, x, name) {
-                self.planned(name);
+        if hit(ui, 47.0, "Open project library") {
+            self.project_library_dialog(ui.ctx(), false);
+        }
+        if hit(ui, 1247.0, "New project library") {
+            self.project_library_dialog(ui.ctx(), true);
+        }
+        if hit(ui, 1962.0, "Search projects") {
+            self.manager.search = Some(String::new());
+            self.manager.selected = 0;
+        }
+        if hit(ui, 1322.0, "Project preview") {
+            self.manager.project_preview = !self.manager.project_preview;
+        }
+        if hit(ui, 1757.0, "Project information") {
+            self.manager.project_details = !self.manager.project_details;
+        }
+        if hit(ui, 1892.0, "List view") {
+            self.manager.list_view = true;
+        }
+        if hit(ui, 1830.0, "Thumbnail view") {
+            self.manager.list_view = false;
+        }
+    }
+
+    fn pm_search(&mut self, ctx: &Context) {
+        if let Some(mut text) = self.manager.search.clone() {
+            let mut open = true;
+            egui::Window::new("Search projects")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    if ui.text_edit_singleline(&mut text).changed() {
+                        self.manager.selected = 0;
+                    }
+                    if ui.button("Clear").clicked() {
+                        text.clear();
+                        self.manager.selected = 0;
+                    }
+                });
+            if open {
+                self.manager.search = Some(text);
+            } else {
+                self.manager.search = None;
+                self.manager.selected = 0;
             }
+        }
+    }
+
+    fn pm_list(&mut self, ui: &mut Ui, ctx: &Context, pm: &Pm) {
+        let area = Rect::from_min_max(pm.at(45.0, 195.0), pm.low(1955.0, 1190.0));
+        let mut contents = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("project_library_list")
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        contents.set_clip_rect(area);
+        let entries = self.manager.shown();
+        let mut open = None;
+        let selected = self.manager.selected;
+        contents.horizontal(|ui| {
+            ui.strong("Project name");
+            ui.separator();
+            ui.weak("Location");
+        });
+        egui::ScrollArea::vertical()
+            .max_height(area.height() - 38.0)
+            .show(&mut contents, |ui| {
+                let response = ui.selectable_label(selected == 0, "＋ New Project");
+                if response.clicked() {
+                    self.manager.selected = 0;
+                }
+                if response.double_clicked() {
+                    open = Some(0);
+                }
+                for (i, e) in entries.iter().enumerate() {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let response = ui.selectable_label(selected == i + 1, &e.name);
+                        if response.clicked() {
+                            self.manager.selected = i + 1;
+                        }
+                        if response.double_clicked() {
+                            open = Some(i + 1);
+                        }
+                        ui.weak(&e.path);
+                    });
+                }
+            });
+        if let Some(n) = open {
+            self.pm_open(ctx, n);
+        }
+    }
+
+    fn pm_project_info(&mut self, ctx: &Context) {
+        let entries = self.manager.shown();
+        let entry = self
+            .manager
+            .selected
+            .checked_sub(1)
+            .and_then(|i| entries.get(i))
+            .cloned();
+        if self.manager.project_preview {
+            let mut open = true;
+            egui::Window::new("Project preview")
+                .open(&mut open)
+                .default_width(420.0)
+                .show(ctx, |ui| {
+                    if let Some(e) = &entry {
+                        ui.heading(&e.name);
+                        if let Some(id) = self.manager.thumb(ctx, &e.path) {
+                            let size = ui.available_width().min(480.0);
+                            ui.image((id, vec2(size, size * 9.0 / 16.0)));
+                        } else {
+                            ui.weak("No saved preview for this project yet");
+                        }
+                    } else {
+                        ui.weak("Select a saved project to see its preview.");
+                    }
+                });
+            self.manager.project_preview = open;
+        }
+        if self.manager.project_details {
+            let mut open = true;
+            egui::Window::new("Project information").open(&mut open).default_width(460.0).show(ctx,|ui|{
+                if let Some(e)=&entry {ui.heading(&e.name);ui.label(&e.path);if let Ok(meta)=std::fs::metadata(&e.path){ui.label(format!("Project file: {} KiB",meta.len().div_ceil(1024)));}ui.label("Media remains in the project’s linked files. Use Archive Project to copy them together.");}
+                else{ui.weak("Select a saved project for its information.");}
+            });
+            self.manager.project_details = open;
         }
     }
 
@@ -759,7 +1113,7 @@ impl StudioApp {
     /// is on the list (in the browser it stays unsaved).
     fn new_named_project(&mut self, ctx: &Context, name: &str) {
         self.replace_session(picasso_core::Project::start(name), None);
-        if let Some(path) = new_project_path(name) {
+        if let Some(path) = new_project_path(self.manager.library.as_deref(), name) {
             self.project_path = Some(path);
             self.save(ctx, false);
         }
@@ -787,6 +1141,40 @@ mod tests {
         assert_eq!(back[0], entries[0]);
         assert_eq!(back[1].name, "B with tab");
         assert!(parse_list("no tab here\n\t\n").is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn project_library_create_open_move_and_discover() {
+        let root = std::env::temp_dir().join(format!("picasso-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let a = root.join("A");
+        let b = root.join("B");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(b.join("keep.txt"), b"keep").unwrap();
+        assert!(activate_library(&b, true).is_err());
+        assert!(activate_library(&b, false).is_err());
+        assert_eq!(std::fs::read(b.join("keep.txt")).unwrap(), b"keep");
+        let library = activate_library(&a, true).unwrap().unwrap();
+        assert!(activate_library(&a, true).is_err());
+        assert_eq!(activate_library(&a, false).unwrap(), Some(library.clone()));
+        let project_path = new_project_path(Some(&library), "A project").unwrap();
+        std::fs::write(&project_path, b"project").unwrap();
+        assert_eq!(load_from(Some(&library))[0].path, project_path);
+        assert_ne!(
+            new_project_path(Some(&library), "A project").unwrap(),
+            project_path
+        );
+        let new = root.join("Moved");
+        std::fs::rename(&a, &new).unwrap();
+        let library = activate_library(&new, false).unwrap().unwrap();
+        let entries = load_from(Some(&library));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "A project");
+        assert!(std::path::Path::new(&entries[0].path).starts_with(&library));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

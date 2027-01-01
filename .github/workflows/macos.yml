@@ -63,11 +63,19 @@ jobs:
           # FFmpeg and the libraries it needs go inside the app, so it runs without Homebrew.
           dylibbundler -of -b -cd \
             -x "$APP/Contents/MacOS/picasso-suite" \
+            -x "$APP/Contents/MacOS/picasso-bridge" \
             -d "$APP/Contents/Frameworks" -p @executable_path/../Frameworks/
           cp "$(brew --prefix ffmpeg@7)/LICENSE.md" "$APP/Contents/Resources/FFMPEG-LICENSE.md" || true
+          cp crates/picasso-ui/assets/fonts/OFL.txt "$APP/Contents/Resources/NOTO-OFL.txt"
+          cp crates/picasso-ui/assets/fonts/Kalam-OFL.txt "$APP/Contents/Resources/"
+          cp third_party/sonora/LICENSE "$APP/Contents/Resources/SONORA-LICENSE.txt"
+          cp third_party/tract/NOTICES.txt "$APP/Contents/Resources/TRACT-NOTICES.txt"
+          cp third_party/candle-core/LICENSE "$APP/Contents/Resources/CANDLE-LICENSE.txt"
+          cp third_party/candle-core/PICASSO-PATCH.md "$APP/Contents/Resources/CANDLE-PATCH.md"
           codesign --force --deep -s - "$APP"
           otool -L "$APP/Contents/MacOS/picasso-suite"
-          if otool -L "$APP/Contents/MacOS/picasso-suite" | grep -E "/opt/homebrew|/usr/local/"; then exit 1; fi
+          if otool -L "$APP/Contents/MacOS/picasso-suite" "$APP/Contents/MacOS/picasso-bridge" | grep -E "/opt/homebrew|/usr/local/"; then exit 1; fi
+          python3 scripts/check_mcp_stdio.py "$PWD/$APP/Contents/MacOS/picasso-bridge"
           ditto -c -k --keepParent "$APP" "$NAME-macos-${{ matrix.arch }}.zip"
       # Told in the log, not checked: the newest macOS version any program or library in the app
       # asks for (Homebrew's bottles are built for the macOS of the runner), which is the oldest

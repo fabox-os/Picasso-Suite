@@ -144,6 +144,7 @@ pub(crate) struct EffectsLibrary {
     category: Category,
     query: String,
     filtered_query: String,
+    focus_search: bool,
     matches: Vec<&'static Item>,
 }
 
@@ -164,6 +165,9 @@ fn pane(ui: &mut Ui, rect: Rect, id: &'static str) -> Ui {
 }
 
 impl EffectsLibrary {
+    pub(crate) fn focus_search(&mut self) {
+        self.focus_search = true;
+    }
     pub(crate) fn header(&mut self, ui: &mut Ui, rect: Rect) {
         pane(ui, rect.shrink2(vec2(8.0, 1.0)), "edit_effects_header").with_layout(
             Layout::left_to_right(egui::Align::Center),
@@ -171,6 +175,9 @@ impl EffectsLibrary {
                 ui.add(Label::new(RichText::new("Effects Library").small().strong()).truncate());
                 ui.push_id("search", |ui| {
                     let id = ui.make_persistent_id("field");
+                    if std::mem::take(&mut self.focus_search) {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
                     // Keep Escape in the field until we clear and unfocus it. Like Media Pool search,
                     // TextEdit focus also blocks the app's global shortcuts.
                     if ui.memory(|m| m.has_focus(id))
@@ -629,6 +636,21 @@ mod edit_page_tests {
                 assert!(find(&generators, |text, _| text == "Solid Color").is_some());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn menu_search_opens_and_focuses_library() -> Result<(), &'static str> {
+        let _guard = english();
+        let mut editor = Editor::new(true);
+        let ctx = editor.ctx.clone();
+        editor.app.do_act(&ctx, Act::SearchEffects);
+        assert!(editor.app.effects_library_open);
+        let frame = editor.frame(vec![]);
+        assert!(find(&frame, |text, _| text == "Search").is_some());
+        let filtered = editor.frame(vec![Event::Text("bLuR".into())]);
+        assert!(find(&filtered, |text, _| text == "Gaussian Blur  ·  Picasso FX").is_some());
+        assert!(find(&filtered, |text, _| text == "Cross Dissolve").is_none());
         Ok(())
     }
 

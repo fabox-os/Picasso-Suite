@@ -3,9 +3,11 @@
 //! a background box, a drop shadow, an outline, letter spacing and alignment.
 
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
-use picasso_core::{TextAlign, TextStyle, TitleText};
+use picasso_core::{TextAlign, TextStyle, TitleLook, TitleText};
 
 static REGULAR: &[u8] = include_bytes!("../../picasso-ui/assets/fonts/NotoSans-Regular.ttf");
+// Kalam, copyright 2014 Indian Type Foundry, SIL OFL 1.1; Kalam-OFL.txt accompanies the font.
+static HANDWRITTEN: &[u8] = include_bytes!("../../picasso-ui/assets/fonts/Kalam-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../../picasso-ui/assets/fonts/NotoSans-SemiBold.ttf");
 
 /// The most lines of a title that are drawn.
@@ -15,6 +17,16 @@ const MAX_LINES: usize = 64;
 /// outline and letters, in that order, the lines lined up as the style says around the
 /// title's place.
 pub(crate) fn draw_title(out: &mut [u8], w: usize, h: usize, title: &TitleText) {
+    draw_title_masked(out, w, h, title, None, 1.0);
+}
+fn draw_title_masked(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    title: &TitleText,
+    stagger: Option<(picasso_core::TitleAnimation, f32)>,
+    progress: f32,
+) {
     let Some(len) = w.checked_mul(h) else {
         return;
     };
@@ -22,7 +34,8 @@ pub(crate) fn draw_title(out: &mut [u8], w: usize, h: usize, title: &TitleText) 
         return;
     }
     let style = title.style.clone().sanitized();
-    let mask = text_mask(w, h, title, &style);
+    let scroll = (style.look == TitleLook::Scroll).then_some(progress);
+    let mask = text_mask(w, h, title, &style, stagger, scroll);
     let Some(bounds) = covered(&mask, w, h) else {
         return;
     };
@@ -38,6 +51,23 @@ pub(crate) fn draw_title(out: &mut [u8], w: usize, h: usize, title: &TitleText) 
             }
         }
         paint(out, &boxed, style.background_color);
+    }
+    if style.look == TitleLook::LowerThird {
+        let (x0, y0, _, y1) = bounds;
+        let pad = (style.padding as f32 * unit).round() as usize;
+        let left = x0.saturating_sub(pad);
+        let width = (unit * 5.0).round().max(2.0) as usize;
+        for y in y0.saturating_sub(pad)..(y1 + pad + 1).min(h) {
+            for x in left..(left + width).min(w) {
+                paint_pixel(&mut out[(y * w + x) * 4..][..4], 0.95, style.accent);
+            }
+        }
+    }
+    if style.look == TitleLook::Neon {
+        let radius = (h as f32 * 0.012).round().max(2.0) as usize;
+        let aura = blur(&mask, w, h, radius);
+        let glow: Vec<_> = aura.iter().map(|a| (a * 2.5).clamp(0.0, 0.95)).collect();
+        paint(out, &glow, style.accent);
     }
     if style.shadow > 0 && style.shadow_opacity > 0 {
         let offset = (style.shadow as f32 * unit).round().max(1.0) as usize;
@@ -60,7 +90,48 @@ pub(crate) fn draw_title(out: &mut [u8], w: usize, h: usize, title: &TitleText) 
         paint(out, &grown, style.outline_color);
     }
     let opacity = style.opacity as f32 / 100.0;
-    if opacity < 1.0 {
+    if style.look == TitleLook::Chrome {
+        let (_, top, _, bottom) = bounds;
+        let stops = [0.22, 0.70, 1.0, 0.18, 0.48, 0.92];
+        for (i, (px, m)) in out.chunks_exact_mut(4).zip(mask.iter()).enumerate() {
+            if *m <= 0.0 {
+                continue;
+            }
+            let y = i / w;
+            let position =
+                (y.saturating_sub(top) as f32 / (bottom - top).max(1) as f32 * 5.0).clamp(0.0, 5.0);
+            let stop = (position.floor() as usize).min(4);
+            let level = stops[stop] + (stops[stop + 1] - stops[stop]) * (position - stop as f32);
+            let color = title.color.map(|v| {
+                (f32::from(v) * 0.45 + 140.0)
+                    .min(255.0)
+                    .mul_add(level, 0.0)
+                    .round() as u8
+            });
+            paint_pixel(px, m * opacity, color);
+        }
+    } else if style.look == TitleLook::Karaoke {
+        // Word timing is distributed across the title's clip, not inferred from speech.
+        let highlight = text_mask(
+            w,
+            h,
+            title,
+            &style,
+            Some((picasso_core::TitleAnimation::StaggerWords, progress)),
+            None,
+        );
+        for ((px, m), active) in out.chunks_exact_mut(4).zip(mask.iter()).zip(highlight) {
+            if *m <= 0.0 {
+                continue;
+            }
+            let amount = (active / *m).clamp(0.0, 1.0);
+            let color = [0, 1, 2].map(|c| {
+                (f32::from(title.color[c]) * (1.0 - amount) + f32::from(style.accent[c]) * amount)
+                    .round() as u8
+            });
+            paint_pixel(px, m * opacity, color);
+        }
+    } else if opacity < 1.0 {
         let faded: Vec<f32> = mask.iter().map(|a| a * opacity).collect();
         paint(out, &faded, title.color);
     } else {
@@ -68,30 +139,102 @@ pub(crate) fn draw_title(out: &mut [u8], w: usize, h: usize, title: &TitleText) 
     }
 }
 
-/// Draws `title` as it looks `time_us` microseconds after the start of its clip: the plain title
-/// once its animation (if it has one) is over.
+/// Draws a title in the source viewer, where there is no timeline clip end.
 pub(crate) fn draw_title_at(out: &mut [u8], w: usize, h: usize, title: &TitleText, time_us: i64) {
+    draw_title_timed(out, w, h, title, time_us, None);
+}
+
+/// Timeline-local entry and exit, independent of source trims and retiming.
+pub(crate) fn draw_title_timed(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    title: &TitleText,
+    time_us: i64,
+    remaining_us: Option<i64>,
+) {
     use picasso_core::TitleAnimation;
-    let kind = title.style.animation;
-    let ms = title.style.animation_ms.clamp(100, 5000) as f32;
-    let p = (time_us.max(0) as f32 / 1000.0 / ms).clamp(0.0, 1.0);
+    let style = title.style.clone().sanitized();
+    let mut entry_us = style.animation_ms as f32 * 1000.0;
+    let mut exit_us = style.animation_out_ms as f32 * 1000.0;
+    let elapsed = time_us.max(0) as f32;
+    let remaining = remaining_us.map(|v| v.max(0) as f32);
+    let progress =
+        (elapsed / remaining.map_or(5_000_000.0, |left| (elapsed + left).max(1.0))).clamp(0.0, 1.0);
+    if let Some(left) = remaining {
+        // Fit overlapping animations proportionally into short clips.
+        if style.animation != TitleAnimation::None && style.animation_out != TitleAnimation::None {
+            let ratio = ((elapsed + left) / (entry_us + exit_us)).min(1.0);
+            entry_us *= ratio;
+            exit_us *= ratio;
+        }
+    }
+    let entry = (elapsed / entry_us.max(1.0)).clamp(0.0, 1.0);
+    let exit = remaining.map_or(1.0, |left| (left / exit_us.max(1.0)).clamp(0.0, 1.0));
+    let (kind, p) = if style.animation != TitleAnimation::None && entry < 1.0 {
+        (style.animation, entry)
+    } else {
+        (style.animation_out, exit)
+    };
     let Some(len) = w.checked_mul(h) else {
         return;
     };
-    if kind == TitleAnimation::None || p >= 1.0 || len == 0 || out.len() < len * 4 {
-        draw_title(out, w, h, title);
+    if len == 0 || out.len() < len * 4 {
+        return;
+    }
+    if kind == TitleAnimation::None || p >= 1.0 {
+        draw_title_masked(out, w, h, title, None, progress);
+        return;
+    }
+    if matches!(
+        kind,
+        TitleAnimation::StaggerLetters | TitleAnimation::StaggerWords
+    ) {
+        draw_title_masked(out, w, h, title, Some((kind, p)), progress);
         return;
     }
     let mut layer = vec![0u8; len * 4];
-    draw_title(&mut layer, w, h, title);
+    draw_title_masked(&mut layer, w, h, title, None, progress);
     crate::title_motion::animate(&mut layer, w, h, title, kind, p);
     crate::title_motion::over(&mut out[..len * 4], &layer);
 }
 
 /// How much of each pixel the letters cover, 0 to 1.
-fn text_mask(w: usize, h: usize, title: &TitleText, style: &TextStyle) -> Vec<f32> {
+fn text_mask(
+    w: usize,
+    h: usize,
+    title: &TitleText,
+    style: &TextStyle,
+    stagger: Option<(picasso_core::TitleAnimation, f32)>,
+    scroll: Option<f32>,
+) -> Vec<f32> {
+    use picasso_core::TitleAnimation;
+    let unit_count = match stagger {
+        Some((TitleAnimation::StaggerWords, _)) => title
+            .text
+            .lines()
+            .take(MAX_LINES)
+            .flat_map(str::split_whitespace)
+            .count(),
+        Some((TitleAnimation::StaggerLetters, _)) => title
+            .text
+            .lines()
+            .take(MAX_LINES)
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .count(),
+        _ => 1,
+    }
+    .max(1);
+    let mut unit = 0usize;
     let mut mask = vec![0f32; w * h];
-    let Ok(font) = FontRef::try_from_slice(if title.bold { BOLD } else { REGULAR }) else {
+    let Ok(font) = FontRef::try_from_slice(if style.look == TitleLook::Handwritten {
+        HANDWRITTEN
+    } else if title.bold {
+        BOLD
+    } else {
+        REGULAR
+    }) else {
         return mask;
     };
     let px = (title.size.clamp(10, 500) as f32 / 1000.0 * h as f32).max(1.0);
@@ -101,7 +244,10 @@ fn text_mask(w: usize, h: usize, title: &TitleText, style: &TextStyle) -> Vec<f3
     let line_height = (scaled.height() + scaled.line_gap()) * style.line_spacing as f32 / 100.0;
     let total = line_height * lines.len() as f32;
     let anchor_x = title.x.min(1000) as f32 / 1000.0 * w as f32;
-    let top = title.y.min(1000) as f32 / 1000.0 * h as f32 - total / 2.0;
+    let top = scroll.map_or(
+        title.y.min(1000) as f32 / 1000.0 * h as f32 - total / 2.0,
+        |p| h as f32 - (h as f32 + total) * p.clamp(0.0, 1.0),
+    );
     let tracking = style.tracking as f32 / 1000.0 * px;
     // Lines line up on the widest one, which is centred on the place.
     let widths: Vec<f32> = lines
@@ -118,6 +264,7 @@ fn text_mask(w: usize, h: usize, title: &TitleText, style: &TextStyle) -> Vec<f3
         };
         let baseline = top + line_height * i as f32 + scaled.ascent();
         let mut previous = None;
+        let mut in_word = false;
         for c in line.chars() {
             let id = font.glyph_id(c);
             if let Some(p) = previous {
@@ -126,6 +273,25 @@ fn text_mask(w: usize, h: usize, title: &TitleText, style: &TextStyle) -> Vec<f3
             let glyph = id.with_scale_and_position(scale, point(caret, baseline));
             caret += scaled.h_advance(id) + tracking;
             previous = Some(id);
+            let alpha = if let Some((kind, progress)) = stagger {
+                if c.is_whitespace() {
+                    in_word = false;
+                    0.0
+                } else {
+                    if kind == TitleAnimation::StaggerLetters || !in_word {
+                        unit += 1;
+                    }
+                    in_word = true;
+                    // Each unit uses half of a slot to fade; earlier units remain visible.
+                    let start = (unit.saturating_sub(1)) as f32 / unit_count as f32;
+                    ((progress - start) * unit_count as f32 * 2.0).clamp(0.0, 1.0)
+                }
+            } else {
+                1.0
+            };
+            if alpha == 0.0 {
+                continue;
+            }
             let Some(outlined) = font.outline_glyph(glyph) else {
                 continue;
             };
@@ -138,7 +304,7 @@ fn text_mask(w: usize, h: usize, title: &TitleText, style: &TextStyle) -> Vec<f3
                 }
                 if let Some(m) = mask.get_mut(y as usize * w + x as usize) {
                     // Letters that touch add up, never past full.
-                    *m = (*m + coverage.clamp(0.0, 1.0)).min(1.0);
+                    *m = (*m + coverage.clamp(0.0, 1.0) * alpha).min(1.0);
                 }
             });
         }
@@ -177,18 +343,23 @@ fn covered(mask: &[f32], w: usize, h: usize) -> Option<(usize, usize, usize, usi
 /// Paints `color` over `out` where `alpha` (0 to 1 per pixel) says, straight alpha.
 fn paint(out: &mut [u8], alpha: &[f32], color: [u8; 3]) {
     for (px, a) in out.chunks_exact_mut(4).zip(alpha) {
-        let a = a.clamp(0.0, 1.0);
-        if a <= 0.0 {
-            continue;
-        }
-        let below = f32::from(px[3]) / 255.0;
-        let total = a + below * (1.0 - a);
-        for (v, c) in px[..3].iter_mut().zip(color) {
-            let mixed = (f32::from(c) * a + f32::from(*v) * below * (1.0 - a)) / total;
-            *v = mixed.round().clamp(0.0, 255.0) as u8;
-        }
-        px[3] = (total * 255.0).round() as u8;
+        paint_pixel(px, *a, color);
     }
+}
+
+fn paint_pixel(px: &mut [u8], a: f32, color: [u8; 3]) {
+    let a = a.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let below = f32::from(px[3]) / 255.0;
+    let total = a + below * (1.0 - a);
+    for (v, c) in px[..3].iter_mut().zip(color) {
+        *v = ((f32::from(c) * a + f32::from(*v) * below * (1.0 - a)) / total)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    px[3] = (total * 255.0).round() as u8;
 }
 
 /// The largest value within `radius` of each pixel (a round brush), for the outline.
@@ -250,6 +421,54 @@ pub(crate) fn blur(v: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styled_titles_draw_real_distinct_pixels_and_timed_words_and_credits() {
+        let (w, h) = (320, 180);
+        let mut title = TitleText {
+            text: "ONE TWO THREE".into(),
+            size: 145,
+            color: [245, 245, 245],
+            ..Default::default()
+        };
+        let render = |title: &TitleText, elapsed, remain| {
+            let mut out = vec![0; w * h * 4];
+            draw_title_timed(&mut out, w, h, title, elapsed, Some(remain));
+            out
+        };
+        let plain = render(&title, 250_000, 750_000);
+        for look in [
+            TitleLook::LowerThird,
+            TitleLook::Neon,
+            TitleLook::Chrome,
+            TitleLook::Handwritten,
+        ] {
+            title.style.look = look;
+            let styled = render(&title, 250_000, 750_000);
+            assert_ne!(styled, plain, "{look:?}");
+            assert!(styled.chunks_exact(4).any(|p| p[3] > 200), "{look:?}");
+        }
+        title.style.look = TitleLook::Karaoke;
+        let start = render(&title, 0, 1_000_000);
+        let middle = render(&title, 500_000, 500_000);
+        let end = render(&title, 1_000_000, 0);
+        let gold = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .filter(|p| p[0] > 200 && p[2] < 150 && p[3] > 100)
+                .count()
+        };
+        assert_eq!(gold(&start), 0);
+        assert!(gold(&middle) > 0 && gold(&end) > gold(&middle));
+        title.style.look = TitleLook::Scroll;
+        title.text = "CREDITS\nCAST\nCREW".into();
+        let beginning = render(&title, 0, 1_000_000);
+        let middle = render(&title, 500_000, 500_000);
+        let end = render(&title, 1_000_000, 0);
+        assert!(beginning.iter().all(|v| *v == 0));
+        assert!(middle.chunks_exact(4).any(|p| p[3] > 200));
+        assert!(end.iter().all(|v| *v == 0));
+    }
 
     fn drawn(title: &TitleText) -> Vec<u8> {
         let mut out = vec![0u8; 200 * 100 * 4];

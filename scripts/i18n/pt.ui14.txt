@@ -1,0 +1,11 @@
+Search for a menu command|Pesquisar comandos
+Clear command search|Limpar
+No commands match your search|Nenhum comando encontrado
+Command unavailable in the current context|Comando indisponível neste contexto
+Optional local speech recognition|Voz local (opcional)
+Include local speech tools|Incluir voz local
+Select a trusted dedicated Python virtual environment and an installed Faster-Whisper CTranslate2 model. No model is downloaded; the bridge validates Linux sandboxing at execution.|Selecione um ambiente Python dedicado e de confiança e um modelo Faster-Whisper CTranslate2 instalado. Nada é descarregado; o bridge valida o isolamento Linux ao executar.
+Choose speech Python…|Escolher Python de voz…
+Choose speech model…|Escolher modelo…
+Choose an existing executable and workspace, and valid speech paths if enabled.|Escolha o executável, a pasta de trabalho e, se ativado, os caminhos de voz válidos.
+Matching menu commands|Comandos encontrados

@@ -109,6 +109,10 @@ def main():
         f.content.mobs.append(nested)
         n_slot = nested.create_picture_slot(RATE)
         n_slot.segment.components.append(b.create_source_clip(1, start=0, length=20))
+        # A separate sound source slot of the same lower-level composition must never be
+        # implicitly played by a picture SourceClip; the parent references it explicitly.
+        mixed_sound_slot = nested.create_sound_slot(RATE)
+        mixed_sound_slot.segment.components.append(s.create_source_clip(1, start=57600, length=20))
 
         comp = f.create.CompositionMob("Edit from pyaaf2")
         comp.usage = "Usage_TopLevel"
@@ -129,14 +133,120 @@ def main():
         group = f.create.OperationGroup(effect, 30, "picture")
         group.segments.append(a.create_source_clip(1, start=100, length=30))
         seq.components.append(group)
+        # AMWA AS-01 specifies SpeedRatio as output/input duration and a separate repeat op.
+        speed = opdef(f, "9d2ea890-0968-11d3-8a38-0050040ef7d2", "VideoSpeedControl")
+        speed["NumberInputs"].value = 1
+        speed["IsTimeWarp"].value = True
+        ratio = f.create.ParameterDef("72559a80-24d7-11d3-8a50-0050040ef7d2", "SpeedRatio", "", "Rational")
+        f.dictionary.register_def(ratio)
+        speed["ParametersDefined"].append(ratio)
+        for value, start, span in [("1/2", 200, 40), ("-1/1", 300, 20)]:
+            operation = f.create.OperationGroup(speed, 20, "picture")
+            operation.segments.append(a.create_source_clip(1, start=start, length=span))
+            operation.parameters.append(f.create.ConstantValue(ratio, value))
+            seq.components.append(operation)
+        repeat = opdef(f, "9d2ea891-0968-11d3-8a38-0050040ef7d2", "VideoRepeat")
+        repeat["NumberInputs"].value = 1
+        repeat["IsTimeWarp"].value = True
+        operation = f.create.OperationGroup(repeat, 20, "picture")
+        operation.segments.append(a.create_source_clip(1, start=400, length=1))
+        seq.components.append(operation)
         seq.components.append(nested.create_source_clip(1, start=0, length=20))
+
+        nested_warp = f.create.OperationGroup(speed, 10, "picture")
+        nested_warp.segments.append(nested.create_source_clip(1, start=0, length=20))
+        nested_warp.parameters.append(f.create.ConstantValue(ratio, "-1/2"))
+        seq.components.append(nested_warp)
 
         a1 = comp.create_sound_slot(RATE)
         # The master's sound slot counts samples: frame 10 at 25 fps is sample 19200.
         sound = s.create_source_clip(1, start=19200, length=50)
         a1.segment.components.append(sound)
+
+        nested_audio = f.create.CompositionMob("Nested audio")
+        nested_audio.usage = "Usage_LowerLevel"
+        f.content.mobs.append(nested_audio)
+        n_audio = nested_audio.create_sound_slot(RATE)
+        n_audio.segment.components.append(s.create_source_clip(1, start=38400, length=30))
+        a1.segment.components.append(f.create.Filler("sound", 10))
+        a1.segment.components.append(nested_audio.create_source_clip(1, start=5, length=20))
+        a1.segment.components.append(f.create.Filler("sound", 115))
+        a1.segment.components.append(nested.create_source_clip(mixed_sound_slot.slot_id, start=2, length=15))
+
+        marks = f.create.EventMobSlot()
+        marks.slot_id = 20
+        marks.name = "Markers"
+        marks.edit_rate = RATE
+        marks["EventSlotOrigin"].value = 0
+        marks.segment = f.create.Sequence("DescriptiveMetadata", 175)
+        for position, comment in [(15, "First marker"), (75, "Second marker")]:
+            marker = f.create.DescriptiveMarker()
+            marker["Position"].value = position
+            marker["Comment"].value = comment
+            marker.length = 0
+            if position == 75:
+                marker["UserComments"].append(f.create.TaggedValue("PicassoSuite.MarkerColorIndex", 6))
+            marks.segment.components.append(marker)
+        comp.slots.append(marks)
     print("wrote", OUT, os.path.getsize(OUT), "bytes")
+
+
+def invalid_slot_sample():
+    """Independent malformed slot and unknown sound timewarp; the following cuts survive."""
+    import shutil
+    out = os.path.join(HERE, "pyaaf2-invalid-slots.aaf")
+    shutil.copyfile(OUT, out)
+    with aaf2.open(out, "rw") as f:
+        comp = next(m for m in f.content.compositionmobs() if m.name == "Edit from pyaaf2")
+        a = next(m for m in f.content.mastermobs() if m.name == "Shot A")
+        sound = next(m for m in f.content.mastermobs() if m.name == "Sound")
+        picture = next(s.segment for s in comp.slots if s.segment.media_kind == "Picture")
+        audio = next(s.segment for s in comp.slots if s.segment.media_kind == "Sound")
+        bad = a.create_source_clip(1, start=0, length=5)
+        bad.slot_id = 99  # deliberately missing picture slot; must NOT pick slot 1
+        picture.components.append(bad)
+        picture.components.append(a.create_source_clip(1, start=0, length=5))
+        unknown = f.create.OperationDef("59fe710e-8006-49e1-9e2e-8ee1c2a4bb30", "UnknownAudioTimeWarp")
+        unknown.media_kind = "sound"
+        unknown["NumberInputs"].value = 1
+        unknown["IsTimeWarp"].value = True
+        f.dictionary.register_def(unknown)
+        group = f.create.OperationGroup(unknown, 7, "sound")
+        group.segments.append(sound.create_source_clip(1, start=0, length=14))
+        audio.components.append(group)
+        audio.components.append(sound.create_source_clip(1, start=9600, length=5))
+    print("wrote", out, os.path.getsize(out), "bytes")
+
+
+def gain_sample():
+    """Independent mono/stereo constant gain, exact zero and an invalid negative amplitude."""
+    import shutil
+    out = os.path.join(HERE, "pyaaf2-audio-gain.aaf")
+    shutil.copyfile(OUT, out)
+    with aaf2.open(out, "rw") as f:
+        comp = next(m for m in f.content.compositionmobs() if m.name == "Edit from pyaaf2")
+        sound = next(m for m in f.content.mastermobs() if m.name == "Sound")
+        audio = next(s.segment for s in comp.slots if s.segment.media_kind == "Sound")
+        amplitude = f.create.ParameterDef("e4962321-2267-11d3-8a4c-0050040ef7d2", "Amplitude", "", "Rational")
+        f.dictionary.register_def(amplitude)
+        mono = f.create.OperationDef("9d2ea894-0968-11d3-8a38-0050040ef7d2", "MonoAudioGain")
+        stereo = f.create.OperationDef("9d2ea895-0968-11d3-8a38-0050040ef7d2", "StereoAudioGain")
+        for op in (mono, stereo):
+            op.media_kind = "sound"
+            op["NumberInputs"].value = 1
+            op["IsTimeWarp"].value = False
+            op["ParametersDefined"].append(amplitude)
+            f.dictionary.register_def(op)
+        for op, value in [(mono,"1/2"),(stereo,"2/1"),(stereo,"0/1"),(stereo,"-1/2")]:
+            g=f.create.OperationGroup(op, 10, "sound")
+            g.segments.append(sound.create_source_clip(1, start=19200, length=10))
+            g.parameters.append(f.create.ConstantValue(amplitude, value))
+            audio.components.append(g)
+        audio.components.append(sound.create_source_clip(1, start=19200, length=10))
+    print("wrote",out,os.path.getsize(out),"bytes")
 
 
 if __name__ == "__main__":
     main()
+    invalid_slot_sample()
+    gain_sample()

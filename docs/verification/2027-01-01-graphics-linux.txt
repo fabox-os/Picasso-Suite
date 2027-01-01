@@ -1,0 +1,22 @@
+Picasso Suite 0.9.1 graphics check (linux x86_64)
+XDG_SESSION_TYPE=wayland
+Wayland display: yes, X11 display: yes
+
+Adapter 1: AMD Radeon RX 7800 XT (RADV NAVI32) (Vulkan, DiscreteGpu)
+  vendor 0x1002, device 0x747e, driver radv Mesa 26.2.4-1ubuntu1~26.04.1
+  largest picture 16384 pixels, 70 features
+  draws: yes
+
+Adapter 2: llvmpipe (LLVM 22.1.2, 256 bits) (Vulkan, Cpu)
+  vendor 0x10005, device 0x0000, driver llvmpipe Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)
+  largest picture 16384 pixels, 65 features
+  draws: yes
+
+Adapter 3: AMD Radeon RX 7800 XT (radeonsi, navi32, ACO, DRM 3.64, 7.0.0-56-generic) (Gl, Other)
+  vendor 0x1002, device 0x0000, driver  4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1
+  largest picture 16384 pixels, 28 features
+  draws: yes
+
+Video decoding on the card: yes, with VA-API
+
+Result: OK, AMD Radeon RX 7800 XT (RADV NAVI32) (Vulkan) draws.

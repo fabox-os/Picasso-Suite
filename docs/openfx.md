@@ -1,12 +1,10 @@
 # OpenFX: discovery and inventory
 
-The next milestone adds an isolated single-frame [CPU Filter host](openfx-cpu.md).
-The `--inspect` command described below still inventories binaries without
-loading effect instances; `--describe` and `--render` explicitly opt into hosting.
-
-This adds an independent `picasso-ofx` workspace crate and developer command.
-It is the first step towards the roadmap's OpenFX host, not usable timeline effects.
-The existing editor, built-in effects and render path are unchanged.
+The [CPU Filter and General host](openfx-cpu.md) now connects supported native filters to
+clip settings, timeline preview and final export. This page describes the separate
+`picasso-ofx` discovery and inventory tools. `--inspect` inventories binaries
+without loading effect instances; `--describe` and `--render` explicitly opt into
+hosting.
 
 ## What works
 
@@ -40,13 +38,15 @@ Listing only visits files; it never loads a library. Inspection **executes nativ
 plugin code**, including library initializers, in a child process with the current
 user's permissions. This is crash/timeout containment, not a security sandbox.
 Only inspect plugins you trust. No plugin binaries are loaded automatically when
-opening a project, and this crate is not yet connected to the editor UI.
+opening a project. The editor's explicit trusted-binary selection uses the same
+isolated workers, as described in [the CPU effects guide](openfx-cpu.md).
 
-The inventory worker supplies no OFX suites and does not invoke action Load,
-Describe or CreateInstance. A successful inventory means the exported descriptor
-is readable; it does **not** establish rendering compatibility or licensing.
-Plugins that require suites during global initialization can fail inspection.
-There is no persistent cache or compatibility claim in this milestone.
+The inventory worker supplies the CPU host's descriptor suites so a standard
+Property suite query during global `OfxSetHost` works. It does not invoke action
+Load, Describe or CreateInstance. Successful inventory means the exported
+descriptor is readable; it does **not** establish rendering compatibility or
+licensing. Plugins requiring other suites can still fail inspection. There is no
+persistent native plugin authorization or compatibility claim.
 
 ## ABI boundary
 

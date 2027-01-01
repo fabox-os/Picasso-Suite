@@ -1,0 +1,19 @@
+Optimised Media|अनुकूलित मीडिया
+Use optimised media|अनुकूलित मीडिया का उपयोग करें
+Optimised|अनुकूलित
+Waiting|प्रतीक्षा में
+Not optimised|अनुकूलित नहीं
+Read as it is|मूल फ़ाइल पढ़ें
+Optimise All|सभी अनुकूलित करें
+Cancel|रद्द करें
+Delete Copies|प्रतियाँ हटाएँ
+Delete All|सभी हटाएँ
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|मीडिया पूल की वीडियो फ़ाइलों की छोटी प्रतियाँ, जिन्हें जल्दी डिकोड किया जा सकता है ताकि टाइमलाइन और व्यूअर सुचारु रहें। ये डेटा फ़ोल्डर में रहती हैं और सभी परियोजनाओं में साझा होती हैं; डिलीवर पृष्ठ पर अन्यथा चुने बिना निर्यात में मूल फ़ाइलें इस्तेमाल होती हैं।
+The viewer plays the copies when there are any|प्रतियाँ मौजूद होने पर व्यूअर उन्हें चलाता है
+The media pool has no video files.|मीडिया पूल में कोई वीडियो फ़ाइल नहीं है।
+Optimising... {}%|अनुकूलित हो रहा है... {}%
+Makes a copy of every video in the media pool|मीडिया पूल के हर वीडियो की प्रति बनाता है
+Stops making copies; the ones already made are kept|प्रतियाँ बनाना बंद करता है; बनी हुई प्रतियाँ सुरक्षित रहती हैं
+Deletes the copies of this project's video files|इस परियोजना की वीडियो फ़ाइलों की प्रतियाँ हटाता है
+Deletes every optimised copy, for every project|सभी परियोजनाओं की सभी अनुकूलित प्रतियाँ हटाता है
+Kept in {}|{} में रखी गईं

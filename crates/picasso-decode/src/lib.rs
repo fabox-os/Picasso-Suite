@@ -3,6 +3,8 @@
 
 pub mod audio;
 pub mod hw;
+pub mod hdr_native;
+pub mod raw;
 
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -52,6 +54,9 @@ pub struct MediaInfo {
     pub duration_us: Option<i64>,
     pub video_codec: String,
     pub audio_codec: Option<String>,
+    /// Explicit stream transfer tag, for choosing a native HDR Deliver mode; not certification
+    /// that every decoded frame or the source bit depth qualifies for native HDR.
+    pub hdr_signal: Option<picasso_color::HdrSignal>,
     /// The video codec's profile ("High", "Main 10"), when the codec has profiles.
     pub profile: Option<String>,
     /// Its level ("4.0", "5.1"), read from the codec's configuration in the file.
@@ -86,6 +91,9 @@ impl MediaInfo {
         if let Some(l) = &self.level {
             label.push_str(" L");
             label.push_str(l);
+        }
+        if let Some(signal)=self.hdr_signal {
+            label.push_str(match signal{picasso_color::HdrSignal::Pq=>" / PQ tag",picasso_color::HdrSignal::Hlg=>" / HLG tag"});
         }
         label
     }
@@ -212,16 +220,59 @@ pub fn refuse_path(path: &str) -> Option<String> {
 }
 
 fn guard(path: &Path) -> Result<(), DecodeError> {
-    match path.to_str().and_then(refuse_path) {
-        Some(why) => Err(DecodeError::Refused(why)),
-        None => Ok(()),
-    }
+    let name=path.to_str().ok_or_else(||DecodeError::Refused("unsupported media path encoding".into()))?;
+    if name.contains('\0'){return Err(DecodeError::Refused("invalid media path".into()));}
+    if let Some(why)=refuse_path(name){return Err(DecodeError::Refused(why));}
+    let metadata=std::fs::metadata(path).map_err(|e|DecodeError::Open(e.to_string()))?;
+    if !metadata.is_file(){return Err(DecodeError::Refused("media must be a regular file, not a directory, pipe or device".into()));}
+    Ok(())
 }
+
+/// Bounded local still/media byte read; a saved project cannot hang on a named pipe or device.
+pub fn read_bounded_local(path: &Path, max_bytes: u64) -> Result<Vec<u8>, DecodeError> {
+    use std::io::Read;
+    guard(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO swapped in after metadata inspection cannot block the application.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file=options.open(path).map_err(|e| DecodeError::Open(e.to_string()))?;
+    let metadata=file.metadata().map_err(|e| DecodeError::Open(e.to_string()))?;
+    if !metadata.is_file() || metadata.len()>max_bytes {
+        return Err(DecodeError::Refused("media exceeds the bounded regular-file read".into()));
+    }
+    let mut bytes=Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|e|DecodeError::Open(e.to_string()))?;
+    if bytes.len() as u64>max_bytes {return Err(DecodeError::Refused("media exceeds the bounded regular-file read".into()));}
+    Ok(bytes)
+}
+
+mod imf;
+pub use imf::{is_imf_cpl, validate_imf_cpl};
 
 fn open(path: &Path) -> Result<Input, DecodeError> {
     guard(path)?;
     init();
-    ff::format::input(path).map_err(|e| DecodeError::Open(e.to_string()))
+    let mut options = ff::Dictionary::new();
+    options.set("formatprobesize", &imf::PROBE_BYTES.to_string());
+    if imf::is_imf_cpl(path) {
+        let safe = imf::validate_imf_cpl(path)
+            .map_err(|e| DecodeError::Refused(format!("IMF package: {e}")))?;
+        options.set("protocol_whitelist", "file");
+        options.set("format_whitelist", "imf,mxf");
+        return ff::format::input_with_dictionary(&safe, options)
+            .map_err(|e| DecodeError::Open(e.to_string()));
+    }
+    // A project may choose ordinary local media but not a demuxer that interprets a file as
+    // an instruction to fetch URLs or open arbitrary additional filesystem paths.
+    options.set("protocol_whitelist","file");
+    options.set("format_whitelist","mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mxf,mpegts,mpegtsraw,mpeg,mpegvideo,asf,asf_o,flv,ogg,dv,aac,mp3,flac,wav,aiff,caf,ac3,eac3,dts,dtshd,h264,hevc,av1,vc1,yuv4mpegpipe,gif,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,tiff_pipe");
+    options.set("enable_drefs","0");
+    options.set("use_absolute_path","0");
+    ff::format::input_with_dictionary(path, options).map_err(|e| DecodeError::Open(e.to_string()))
 }
 
 fn rational(r: ff::Rational) -> (u32, u32) {
@@ -273,6 +324,11 @@ pub fn probe(path: &Path) -> Result<MediaInfo, DecodeError> {
         level: level_of(path, &codec_name),
         profile,
         video_codec: codec_name,
+        hdr_signal: match decoder.color_transfer_characteristic(){
+            ff::util::color::TransferCharacteristic::SMPTE2084=>Some(picasso_color::HdrSignal::Pq),
+            ff::util::color::TransferCharacteristic::ARIB_STD_B67=>Some(picasso_color::HdrSignal::Hlg),
+            _=>None,
+        },
         timecode,
         variable_frame_rate,
         audio_codec: input.streams().best(Type::Audio).and_then(|a| {
@@ -428,7 +484,11 @@ impl VideoDecoder {
     }
 
     fn open_with(path: &Path, hardware: bool) -> Result<Self, DecodeError> {
-        let input = open(path)?;
+        Self::from_input(path, hardware, open(path)?, None)
+    }
+
+    /// The optional native reference reader uses software decoding with explicit bounds.
+    fn from_input(path: &Path, hardware: bool, input: Input, limits: Option<(usize,i64)>) -> Result<Self, DecodeError> {
         let (stream, params, time_base) = {
             let s = input
                 .streams()
@@ -449,9 +509,14 @@ impl VideoDecoder {
         // card needs no threads, and each would hold more of its memory.
         context.set_threading(ff::threading::Config {
             kind: ff::threading::Type::Frame,
-            count: if on_card { 1 } else { 0 },
+            count: if on_card { 1 } else { limits.map_or(0, |(threads,_)| threads) },
         });
-        let decoder = context.decoder().video()?;
+        let decoder = if let Some((_,max_pixels))=limits {
+            let codec=ff::codec::decoder::find(context.id()).ok_or(DecodeError::NoVideo)?;
+            let mut opts=ff::Dictionary::new();
+            opts.set("max_pixels",&max_pixels.to_string());
+            context.decoder().open_as_with(codec,opts)?.video()?
+        }else{context.decoder().video()?};
         Ok(Self {
             path: path.to_path_buf(),
             on_card,
@@ -489,42 +554,60 @@ impl VideoDecoder {
         let reduce = reduce.max(1);
         let out_w = (decoded.width() / reduce).max(2);
         let out_h = (decoded.height() / reduce).max(2);
+        use ff::util::color::{Primaries, Range, Space, TransferCharacteristic};
+        let transfer = match decoded.color_transfer_characteristic() {
+            TransferCharacteristic::Unspecified => self.decoder.color_transfer_characteristic(),
+            value => value,
+        };
+        let primaries = match decoded.color_primaries() {
+            Primaries::Unspecified => self.decoder.color_primaries(),
+            value => value,
+        };
+        let space = match decoded.color_space() {
+            Space::Unspecified => self.decoder.color_space(),
+            value => value,
+        };
+        let range = match decoded.color_range() {
+            Range::Unspecified => self.decoder.color_range(),
+            value => value,
+        };
+        let mapping = hdr_mapping(transfer, primaries);
+        let pixel = if mapping == picasso_color::HdrMapping::None {
+            Pixel::RGBA
+        } else {
+            Pixel::RGBA64LE
+        };
         let same = self.scaler.as_ref().is_some_and(|s| {
             let (input, output) = (s.input(), s.output());
             input.format == decoded.format()
                 && input.width == decoded.width()
                 && input.height == decoded.height()
+                && output.format == pixel
                 && output.width == out_w
                 && output.height == out_h
         });
         if !same {
-            let mut scaler = Scaler::get(
+            let scaler = Scaler::get(
                 decoded.format(),
                 decoded.width(),
                 decoded.height(),
-                Pixel::RGBA,
+                pixel,
                 out_w,
                 out_h,
                 Flags::FAST_BILINEAR,
             )?;
-            // Read the YUV with the matrix the picture was made with (see `hw`).
-            hw::set_scaler_colorspace(
-                &mut scaler,
-                decoded.color_space(),
-                decoded.color_range() == ff::util::color::Range::JPEG,
-                decoded.height(),
-            );
             self.scaler = Some(scaler);
             self.rgba = ff::frame::Video::empty();
         }
-        let mapping = hdr_mapping(decoded);
         let scaler = self.scaler.as_mut().ok_or(DecodeError::NoFrame)?;
+        // Frame-level metadata may change within a stream or only exist on the decoder.
+        hw::set_scaler_colorspace(scaler, space, range == Range::JPEG, decoded.height());
         let rgba = &mut self.rgba;
         scaler.run(decoded, rgba)?;
         let (w, h) = (rgba.width() as usize, rgba.height() as usize);
         let stride = rgba.stride(0);
         let data = rgba.data(0);
-        let row = w * 4;
+        let row = w * if pixel == Pixel::RGBA64LE { 8 } else { 4 };
         let out = if stride == row {
             data.get(..row * h).ok_or(DecodeError::NoFrame)?.to_vec()
         } else {
@@ -535,9 +618,15 @@ impl VideoDecoder {
             }
             out
         };
-        let mut out = out;
-        // HDR (HLG / PQ) and BT.2020 pictures are shown on the SDR BT.709 timeline.
-        picasso_color::map_rgba8_to_sdr(&mut out, mapping);
+        // Preserve the HDR signal at 16 bits until after mapping to the SDR timeline.
+        // SDR keeps the old byte-exact RGBA conversion.
+        let out = if pixel == Pixel::RGBA64LE {
+            let mut mapped = Vec::new();
+            picasso_color::map_rgba64le_to_sdr(&out, mapping, &mut mapped);
+            mapped
+        } else {
+            out
+        };
         Ok(Frame {
             width: rgba.width(),
             height: rgba.height(),
@@ -550,13 +639,16 @@ impl VideoDecoder {
 /// How the colours of a decoded picture are mapped to SDR BT.709, from its tags: HLG and PQ by
 /// transfer characteristic (their primaries are BT.2020, as every HDR camera writes them), an SDR
 /// picture tagged with BT.2020 primaries by gamut only.
-fn hdr_mapping(frame: &ff::frame::Video) -> picasso_color::HdrMapping {
+fn hdr_mapping(
+    transfer: ff::util::color::TransferCharacteristic,
+    primaries: ff::util::color::Primaries,
+) -> picasso_color::HdrMapping {
     use ff::util::color::{Primaries, TransferCharacteristic};
     use picasso_color::HdrMapping;
-    match frame.color_transfer_characteristic() {
+    match transfer {
         TransferCharacteristic::ARIB_STD_B67 => HdrMapping::Hlg,
         TransferCharacteristic::SMPTE2084 => HdrMapping::Pq,
-        _ if frame.color_primaries() == Primaries::BT2020 => HdrMapping::WideGamut,
+        _ if primaries == Primaries::BT2020 => HdrMapping::WideGamut,
         _ => HdrMapping::None,
     }
 }
@@ -705,8 +797,23 @@ impl VideoDecoder {
         &mut self,
         pts_us: i64,
         reduce: u32,
-        mut scrub: Option<&mut Scrub<'_>>,
+        scrub: Option<&mut Scrub<'_>>,
     ) -> Result<Frame, DecodeError> {
+        self.advance(pts_us, reduce, scrub)?;
+        // Before the first picture of the file, show the first one.
+        let from_best = self.best.is_some();
+        let (frame, t) = self.best.take().or_else(|| self.ahead.take()).ok_or(DecodeError::NoFrame)?;
+        let converted = self.convert(&frame, t, reduce);
+        if from_best { self.best=Some((frame,t)); } else { self.ahead=Some((frame,t)); }
+        converted
+    }
+
+    /// Advance the shared decoder to the requested native source picture without converting it.
+    fn advance(&mut self, pts_us:i64, reduce:u32, scrub:Option<&mut Scrub<'_>>)->Result<(),DecodeError> {
+        self.advance_with_cancel(pts_us, reduce, scrub, None)
+    }
+
+    fn advance_with_cancel(&mut self, pts_us:i64, reduce:u32, mut scrub:Option<&mut Scrub<'_>>, cancel:Option<&dyn Fn()->bool>)->Result<(),DecodeError> {
         let target = pts_us.max(0);
         let continuing = self
             .best
@@ -734,7 +841,7 @@ impl VideoDecoder {
         let mut decoded = ff::frame::Video::empty();
         let mut done = self.ahead.is_some();
         while !done {
-            if scrub.as_deref().is_some_and(|s| (s.cancel)()) {
+            if cancel.is_some_and(|f| f()) || scrub.as_deref().is_some_and(|s| (s.cancel)()) {
                 return Err(DecodeError::Cancelled);
             }
             if !self.at_end {
@@ -757,6 +864,7 @@ impl VideoDecoder {
             }
             let mut got = false;
             while self.decoder.receive_frame(&mut decoded).is_ok() {
+                if cancel.is_some_and(|f|f()) { return Err(DecodeError::Cancelled); }
                 got = true;
                 // The best-effort time also covers streams whose pictures carry no time of their own.
                 let t = self.to_us(decoded.timestamp().unwrap_or(0));
@@ -787,21 +895,7 @@ impl VideoDecoder {
                 done = true;
             }
         }
-        // Before the first picture of the file, show the first one.
-        // Taken out and put back, not copied: the held picture is a whole decoded frame.
-        let from_best = self.best.is_some();
-        let (frame, t) = self
-            .best
-            .take()
-            .or_else(|| self.ahead.take())
-            .ok_or(DecodeError::NoFrame)?;
-        let converted = self.convert(&frame, t, reduce);
-        if from_best {
-            self.best = Some((frame, t));
-        } else {
-            self.ahead = Some((frame, t));
-        }
-        converted
+        Ok(())
     }
 }
 
@@ -852,6 +946,113 @@ mod tests {
         assert_eq!(info.timecode.as_deref(), Some("01:00:00:00"));
         let _ = std::fs::remove_file(path);
         Ok(())
+    }
+
+    #[test]
+    fn ten_bit_hlg_source_is_mapped_before_byte_quantization() -> Result<(), String> {
+        hdr10_fixture("arib-std-b67", picasso_color::HdrMapping::Hlg)
+    }
+
+    #[test]
+    fn ten_bit_pq_source_is_mapped_before_byte_quantization() -> Result<(), String> {
+        hdr10_fixture("smpte2084", picasso_color::HdrMapping::Pq)
+    }
+
+    fn hdr10_fixture(transfer: &str, mapping: picasso_color::HdrMapping) -> Result<(), String> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let path = std::env::temp_dir().join(format!(
+            "picasso_hdr10_{transfer}_{}.mkv",
+            std::process::id()
+        ));
+        let (w, h) = (64usize, 16usize);
+        // A 10-bit limited-range luma ramp with neutral chroma. Adjacent signal values
+        // that would be combined by RGBA8 before tone mapping must retain their differences.
+        let mut raw = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                raw.extend(((64 + x * 12) as u16).to_le_bytes());
+            }
+        }
+        for _ in 0..2 * w * h {
+            raw.extend(512u16.to_le_bytes());
+        }
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv444p10le",
+                "-s",
+                "64x16",
+                "-r",
+                "1",
+                "-i",
+                "pipe:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!(
+                    "setparams=color_trc={transfer}:color_primaries=bt2020:colorspace=bt2020nc"
+                ),
+                "-c:v",
+                "ffv1",
+                "-color_trc",
+                transfer,
+                "-color_primaries",
+                "bt2020",
+                "-colorspace",
+                "bt2020nc",
+                "-color_range",
+                "tv",
+            ])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child
+            .stdin
+            .take()
+            .ok_or("pipe unavailable")?
+            .write_all(&raw)
+            .map_err(|e| e.to_string())?;
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err("FFV1 fixture creation failed".into());
+        }
+        let result = (|| {
+            let mut decoder = VideoDecoder::open_with(&path, false).map_err(|e| e.to_string())?;
+            let frame = decoder.frame_at(0).map_err(|e| e.to_string())?;
+            assert_eq!(
+                decoder
+                    .scaler
+                    .as_ref()
+                    .ok_or("missing scaler")?
+                    .output()
+                    .format,
+                Pixel::RGBA64LE
+            );
+            let mut last = 0;
+            for x in 0..w {
+                let got = frame.rgba[x * 4];
+                let signal = (x * 12) as f32 / 876.0;
+                let want = picasso_color::map_to_sdr([signal; 3], mapping)[0] * 255.0;
+                assert!(
+                    (f32::from(got) - want).abs() <= 3.0,
+                    "x={x}: {got} vs {want}"
+                );
+                assert!(got >= last);
+                last = got;
+            }
+            assert!(last > 15);
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(path);
+        result
     }
 
     /// A grey test clip, tagged HLG / BT.2020 when `hlg` is set.
@@ -909,6 +1110,11 @@ mod tests {
     /// "smpte170m", "bt2020nc"), tagged with the same.
     fn colour_clip(name: &str, rgb: &str, matrix: &str) -> Option<std::path::PathBuf> {
         let path = std::env::temp_dir().join(name);
+        let scale_matrix = if matrix == "bt2020nc" {
+            "bt2020"
+        } else {
+            matrix
+        };
         let tag = match matrix {
             "smpte170m" => "smpte170m",
             "bt2020nc" => "bt2020nc",
@@ -919,7 +1125,7 @@ mod tests {
             .arg(format!("color=c={rgb}:duration=1:size=64x64:rate=24"))
             .args(["-vf"])
             .arg(format!(
-                "scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p"
+                "scale=out_color_matrix={scale_matrix}:out_range=tv,format=yuv420p"
             ))
             .args(["-colorspace", tag, "-color_range", "tv"])
             .arg(&path)
@@ -1248,6 +1454,55 @@ mod refuse_tests {
         ] {
             assert!(refuse_path(fine).is_none(), "{fine} should be allowed");
         }
+    }
+
+    #[test]
+    fn local_indirection_and_nonregular_media_are_rejected_without_opening_them() {
+        let root=std::env::temp_dir().join(format!("picasso-local-media-{}",std::process::id()));
+        std::fs::create_dir_all(&root).expect("fixture directory");
+        let source=root.join("ordinary.mp4");
+        if !std::process::Command::new("ffmpeg").args(["-y","-v","error","-f","lavfi","-i","testsrc=duration=2:size=32x32:rate=24","-pix_fmt","yuv420p"])
+            .arg(&source).status().is_ok_and(|s|s.success()) {
+            let _=std::fs::remove_dir_all(root);
+            return;
+        }
+        assert!(probe(&source).is_ok());
+        // Valid local concat is still an instruction file, not one original media file.
+        let concat=root.join("disguised.mp4");
+        std::fs::write(&concat,"ffconcat version 1.0\nfile ordinary.mp4\n").expect("concat fixture");
+        assert!(probe(&concat).is_err());
+        let hls=root.join("indirection.m3u8");
+        std::fs::write(&hls,"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nordinary.mp4\n#EXT-X-ENDLIST\n").expect("playlist fixture");
+        assert!(probe(&hls).is_err());
+        assert!(matches!(probe(&root),Err(DecodeError::Refused(_))));
+        #[cfg(unix)]{
+            let pipe=root.join("pipe.mp4");
+            if std::process::Command::new("mkfifo").arg(&pipe).status().is_ok_and(|s|s.success()){
+                assert!(matches!(probe(&pipe),Err(DecodeError::Refused(_))));
+                let link=root.join("link.mp4");
+                std::os::unix::fs::symlink(&pipe,&link).expect("pipe link fixture");
+                assert!(matches!(probe(&link),Err(DecodeError::Refused(_))));
+            }
+        }
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bounded_local_reads_reject_special_and_oversized_files() {
+        let d=std::env::temp_dir().join(format!("picasso-bounded-still-{}",std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p=d.join("still.png");
+        std::fs::write(&p,b"ordinary").unwrap();
+        assert_eq!(read_bounded_local(&p,8).unwrap(),b"ordinary");
+        assert!(read_bounded_local(&p,7).is_err());
+        assert!(read_bounded_local(&d,8).is_err());
+        #[cfg(unix)] {
+            let fifo=d.join("pipe");
+            if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s|s.success()) {
+                assert!(read_bounded_local(&fifo,8).is_err());
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

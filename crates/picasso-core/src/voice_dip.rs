@@ -3,7 +3,7 @@
 //! Adapted from Drift 0.9.4 by CutWire Studios (GPL-3.0,
 //! <https://github.com/CutWire-Studios/Drift>), written again in Rust for Picasso's mixer.
 //!
-//! Speech is found as "louder than a threshold" in windows of 20 ms ([`level_speech_spans`]); the
+//! Speech is detected offline using WebRTC RNN VAD ([`speech_spans`]); the
 //! spans are merged so two ramps never overlap and the music does not pump between words
 //! ([`merge_spans`]); and a clip keeps the result as a [`VoiceDip`] in timeline frames, which the
 //! mixer turns into a gain for every sample ([`voice_dip_factor`]).
@@ -122,6 +122,93 @@ pub fn level_speech_spans(mono: &[f32], rate: u32, start_seconds: f64, sensitivi
         .collect()
 }
 
+/// The RNN may classify a stationary tone or chord as speech. Require local spectral
+/// change in addition to the neural speech score. Normalized Hann-windowed spectra are
+/// insensitive to level differences; consecutive silent windows do not count as evidence.
+fn spectral_change(mono: &[f32], rate: u32) -> Vec<bool> {
+    let len = (rate / 10) as usize;
+    let n = len.next_power_of_two();
+    let fft = sonora_fft::fft4g::Fft4g::new(n);
+    let hann: Vec<f32> = (0..len).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / len as f32).cos()).collect();
+    let mut buffer = vec![0.0; n];
+    let mut previous = vec![0.0; n/2];
+    let mut spectrum = vec![0.0; n/2];
+    let mut change = Vec::new();
+    let mut prior_loud = false;
+    for chunk in mono.chunks_exact(len) {
+        buffer.fill(0.0);
+        for ((target, &sample), &weight) in buffer.iter_mut().zip(chunk).zip(&hann) {
+            *target = if sample.is_finite() { sample.clamp(-1.0,1.0) * weight } else { 0.0 };
+        }
+        fft.rdft(&mut buffer);
+        spectrum[0] = 0.0;
+        for (out, bin) in spectrum[1..].iter_mut().zip(buffer[2..].chunks_exact(2)) {
+            *out = bin[0]*bin[0] + bin[1]*bin[1];
+        }
+        let energy: f32 = spectrum.iter().sum();
+        let loud = energy > 1e-6 * n as f32;
+        let modified = if loud && prior_loud {
+            let flux: f32 = spectrum.iter().zip(&previous).map(|(new, old)| (new / energy - old).abs()).sum();
+            flux >= 0.20
+        } else { false };
+        change.push(modified);
+        if loud {
+            for v in &mut spectrum { *v /= energy; }
+        }
+        std::mem::swap(&mut previous,&mut spectrum);
+        prior_loud = loud;
+    }
+    // A partial final window is not compared with a complete one; its leakage can
+    // falsely make a stationary tone look like a phoneme transition.
+    change.resize(mono.len().div_ceil(len), false);
+    change
+}
+
+/// Detect speech using WebRTC's recurrent neural VAD, not a loudness-only gate.
+///
+/// The input is normalized mono PCM at 8, 16, 24, 32 or 48 kHz. A 10 ms frame is
+/// converted to signed-16 scale for the VAD. Sensitivity controls the probability
+/// threshold (0.85 to 0.45) and an additional quiet-signal floor (-30 to -60 dBFS).
+/// Short detections and pauses are handled in time, not by stretching clip samples.
+/// Singing and speech-like instruments can still trigger the detector; it does not
+/// identify speakers or understand words.
+pub fn speech_spans(mono: &[f32], rate: u32, start_seconds: f64, sensitivity: f64) -> Vec<Span> {
+    use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;
+    let sensitivity = if sensitivity.is_finite() { sensitivity.clamp(0.0, 1.0) } else { 0.5 };
+    if !matches!(rate, 8_000 | 16_000 | 24_000 | 32_000 | 48_000) || !start_seconds.is_finite() {
+        return Vec::new();
+    }
+    let size = (rate / 100) as usize;
+    let changes = spectral_change(mono, rate);
+    let mut vad = VoiceActivityDetectorWrapper::new(sonora_simd::detect_backend(), rate as i32);
+    let mut samples = vec![0.0; size];
+    let probability_threshold = (0.85 - 0.40 * sensitivity) as f32;
+    let floor = 10f32.powf((-30.0 - 30.0 * sensitivity as f32) / 20.0);
+    let mut runs = Vec::new();
+    let mut first: Option<usize> = None;
+    for (i, chunk) in mono.chunks_exact(size).enumerate() {
+        let mut energy = 0.0;
+        for (out, &input) in samples.iter_mut().zip(chunk) {
+            let v = if input.is_finite() { input.clamp(-1.0, 1.0) } else { 0.0 };
+            energy += v * v;
+            *out = v * 32768.0;
+        }
+        let probability = vad.analyze(&samples);
+        let region = i / 10;
+        let evolving = changes[region.saturating_sub(2)..(region + 3).min(changes.len())].iter().any(|&v| v);
+        let voiced = probability >= probability_threshold && evolving && (energy / size as f32).sqrt() >= floor;
+        if voiced {
+            first.get_or_insert(i);
+        } else if let Some(start) = first.take() {
+            runs.push(Span { start: start_seconds + start as f64 * 0.01, end: start_seconds + i as f64 * 0.01 });
+        }
+    }
+    if let Some(start) = first {
+        runs.push(Span { start: start_seconds + start as f64 * 0.01, end: start_seconds + (mono.len() / size) as f64 * 0.01 });
+    }
+    merge_within(runs, 0.15).into_iter().filter(|s| s.end - s.start >= 0.1).collect()
+}
+
 /// What a clip keeps of its voice dip: the frames of the timeline where the music is down, and how.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoiceDip {
@@ -214,6 +301,30 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn recurrent_vad_distinguishes_spoken_dialogue_from_non_speech() {
+        let speech: Vec<f32> = include_bytes!("../tests/fixtures/voice_dip_speech.pcm").chunks_exact(2)
+            .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0)
+            .collect();
+        let coverage = |samples: &[f32]| speech_spans(samples, 8000, 0.0, 0.5).iter().map(|s| s.end-s.start).sum::<f64>();
+        let tone: Vec<f32> = (0..speech.len()).map(|i| (i as f32 * std::f32::consts::TAU * 440.0 / 8000.0).sin() * 0.2).collect();
+        let chord: Vec<f32> = (0..speech.len()).map(|i| {
+            let t = i as f32 * std::f32::consts::TAU / 8000.0;
+            ((t * 261.63).sin() + (t * 329.63).sin() + (t * 392.0).sin()) * 0.08
+        }).collect();
+        let mut rng = 42u32;
+        let noise: Vec<f32> = (0..speech.len()).map(|_| {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng as f32 / u32::MAX as f32 - 0.5) * 0.3
+        }).collect();
+        let values = [coverage(&speech), coverage(&tone), coverage(&chord), coverage(&noise)];
+        eprintln!("VAD seconds speech, tone, chord, broadband noise: {values:?}");
+        assert!(values[0] > 1.5, "speech coverage {values:?}");
+        assert!(values[1..].iter().all(|&v| v < 0.01), "non-speech coverage {values:?}");
+        assert!(speech_spans(&vec![0.0; speech.len()], 8000, 0.0, 1.0).is_empty());
+        assert!(speech_spans(&speech, 0, 0.0, 1.0).is_empty());
     }
 
     #[test]

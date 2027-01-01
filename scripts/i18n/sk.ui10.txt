@@ -1,0 +1,19 @@
+Optimised Media|Optimalizované médiá
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Malé kópie videí zo zásobníka médií sa dekódujú rýchlo, takže časová os aj náhľad zostávajú plynulé. Ukladajú sa do dátového priečinka a zdieľajú ich všetky projekty; pri exporte sa používajú originály, ak stránka Export neurčí inak.
+Use optimised media|Použiť optimalizované médiá
+The viewer plays the copies when there are any|Náhľad prehráva kópie, ak existujú
+The media pool has no video files.|V zásobníku médií nie sú videá.
+Optimising... {}%|Optimalizácia... {}%
+Waiting|Čaká
+Optimised|Optimalizované
+Read as it is|Čítať originál
+Not optimised|Neoptimalizované
+Optimise All|Optimalizovať všetko
+Makes a copy of every video in the media pool|Vytvorí kópiu každého videa v zásobníku médií
+Cancel|Zrušiť
+Stops making copies; the ones already made are kept|Zastaví kopírovanie; hotové kópie zostanú
+Delete Copies|Odstrániť kópie
+Deletes the copies of this project's video files|Odstráni kópie video súborov tohto projektu
+Delete All|Odstrániť všetko
+Deletes every optimised copy, for every project|Odstráni všetky optimalizované kópie všetkých projektov
+Kept in {}|Uložené v {}

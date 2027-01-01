@@ -376,7 +376,7 @@ mod tests {
         assert!(from_bytes(b"").is_err());
         // A real SQLite database of something else.
         let other = {
-            let db = Connection::open_in_memory().unwrap();
+            let mut db = Connection::open_in_memory().unwrap();
             db.execute_batch("CREATE TABLE t (x)").unwrap();
             db.serialize(MAIN_DB).unwrap().to_vec()
         };
@@ -417,7 +417,7 @@ mod tests {
     fn a_database_that_never_finishes_is_refused_in_time() {
         // A `media` view that counts for ever and sorts what it counts: the file looks right but
         // reading it would hang the program.
-        let db = Connection::open_in_memory().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('format', 'picasso-project'), ('version', '1');
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_newer_layout_is_refused() {
-        let db = Connection::open_in_memory().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('format', 'picasso-project'), ('version', '99');",
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn a_database_without_a_timecode_column_still_opens() {
         // The layout written before timecodes were kept: the same tables without `timecode`.
-        let db = Connection::open_in_memory().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('format', 'picasso-project'), ('version', '1');

@@ -69,20 +69,16 @@ fn hash2(x: i32, y: i32, f: u32) -> f32 {
 
 /// Paints a coloured frame inside the edges; `radius` rounds its inner corners (both in 1080-line
 /// pixels at the usual strength).
-fn colored_border(rgba: &mut [u8], w: usize, h: usize, a: f32, radius: f32) {
+fn colored_border(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let k = a * 2.0;
-    let width = 24.0 * unit(h) * k;
+    let width = p[0] * unit(h) * k;
     if width < 0.5 {
         return;
     }
-    let colour = [
-        0xf2 as f32 / 255.0,
-        0xb1 as f32 / 255.0,
-        0x34 as f32 / 255.0,
-    ];
+    let colour = [p[2], p[3], p[4]];
     let (wf, hf) = (w as f32, h as f32);
     let inner = [0.5 * wf - width, 0.5 * hf - width];
-    let r = (radius * unit(h)).clamp(0.0, inner[0].min(inner[1]).max(0.0));
+    let r = (p[1] * unit(h)).clamp(0., inner[0].min(inner[1]).max(0.));
     par_pixels(rgba, w, h, &|x, y, px| {
         let p = [x as f32 + 0.5 - 0.5 * wf, y as f32 + 0.5 - 0.5 * hf];
         let d = [p[0].abs() - inner[0] + r, p[1].abs() - inner[1] + r];
@@ -102,9 +98,9 @@ fn colored_border(rgba: &mut [u8], w: usize, h: usize, a: f32, radius: f32) {
 
 /// Red and blue fringes toward the edges, like a cheap lens: red and blue are scaled about the
 /// middle by `5` pixels at the corners at the usual strength.
-fn chromatic_aberration(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let kk = 5.0 * unit(h) * a * 2.0 / cx.hypot(cy).max(1.0);
+fn chromatic_aberration(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let (cx, cy) = (w as f32 * p[1], h as f32 * p[2]);
+    let kk = p[0] * unit(h) * a * 2. / (w as f32 / 2.).hypot(h as f32 / 2.).max(1.);
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
     par_pixels(rgba, w, h, &|x, y, px| {
@@ -120,20 +116,20 @@ fn chromatic_aberration(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 // ---- Edge Detect ----
 
 /// Bright lines where the picture has edges (a Sobel gradient of the brightness).
-fn edge_detect(rgba: &mut [u8], w: usize, h: usize, a: f32, invert: bool) {
+fn edge_detect(rgba: &mut [u8], w: usize, h: usize, a: f32, invert: bool, p: [f32; 9]) {
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
     let (wi, hi) = (w as i64, h as i64);
     let amount = (a * 2.0).clamp(0.0, 1.0);
     par_pixels(rgba, w, h, &|x, y, px| {
         let l = |dx: i64, dy: i64| {
-            let xx = (x as i64 + dx).clamp(0, wi - 1) as usize;
-            let yy = (y as i64 + dy).clamp(0, hi - 1) as usize;
+            let xx = (x as i64 + dx * p[0].round() as i64).clamp(0, wi - 1) as usize;
+            let yy = (y as i64 + dy * p[0].round() as i64).clamp(0, hi - 1) as usize;
             premult_luma(src.texel(xx, yy))
         };
         let gx = -l(-1, -1) - 2.0 * l(-1, 0) - l(-1, 1) + l(1, -1) + 2.0 * l(1, 0) + l(1, 1);
         let gy = -l(-1, -1) - 2.0 * l(0, -1) - l(1, -1) + l(-1, 1) + 2.0 * l(0, 1) + l(1, 1);
-        let mut e = (gx.hypot(gy)).clamp(0.0, 1.0);
+        let mut e = (gx.hypot(gy) * p[1]).clamp(0., 1.);
         if invert {
             e = 1.0 - e;
         }
@@ -145,9 +141,9 @@ fn edge_detect(rgba: &mut [u8], w: usize, h: usize, a: f32, invert: bool) {
 // ---- Emboss ----
 
 /// A relief look lit from the upper left: the difference in brightness across a small step.
-fn emboss(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let angle = 135.0f32.to_radians();
-    let step = (2.0 * unit(h)).max(0.5);
+fn emboss(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let angle = p[0].to_radians();
+    let step = (p[1] * unit(h)).max(0.5);
     let (ox, oy) = (angle.cos() * step, -angle.sin() * step);
     let amount = (a * 2.0).clamp(0.0, 1.0);
     let original = rgba.to_vec();
@@ -155,7 +151,7 @@ fn emboss(rgba: &mut [u8], w: usize, h: usize, a: f32) {
     par_pixels(rgba, w, h, &|x, y, px| {
         let (xf, yf) = (x as f32 + 0.5, y as f32 + 0.5);
         let v = 0.5
-            + 2.0
+            + p[2]
                 * (premult_luma(src.at(xf + ox, yf + oy)) - premult_luma(src.at(xf - ox, yf - oy)));
         let c = rgb_of(px);
         set_rgb(px, [0, 1, 2].map(|i| mix(c[i], v.clamp(0.0, 1.0), amount)));
@@ -166,8 +162,8 @@ fn emboss(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 /// A white border around the shape of the clip (titles, keyed or scaled-down clips), outside
 /// its edge or inside it.
-fn stroke(rgba: &mut [u8], w: usize, h: usize, a: f32, inside: bool) {
-    let width = (4.0 * unit(h) * a * 2.0).round() as usize;
+fn stroke(rgba: &mut [u8], w: usize, h: usize, a: f32, inside: bool, p: [f32; 9]) {
+    let width = (p[0] * unit(h) * a * 2.).round() as usize;
     if width == 0 {
         return;
     }
@@ -183,11 +179,11 @@ fn stroke(rgba: &mut [u8], w: usize, h: usize, a: f32, inside: bool) {
         let s = [0, 1, 2].map(|c| f32::from(px[c]) / 255.0 * s_a);
         if inside {
             let band = (s_a - m).clamp(0.0, 1.0);
-            let out = [0, 1, 2].map(|c| band + s[c] * (1.0 - band));
+            let out = [0, 1, 2].map(|c| p[c + 1] * band + s[c] * (1. - band));
             put(px, [out[0], out[1], out[2], band + s_a * (1.0 - band)]);
         } else {
             let k = m;
-            let out = [0, 1, 2].map(|c| s[c] + k * (1.0 - s_a));
+            let out = [0, 1, 2].map(|c| s[c] + p[c + 1] * k * (1. - s_a));
             put(px, [out[0], out[1], out[2], s_a + k * (1.0 - s_a)]);
         }
     });
@@ -206,11 +202,11 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 
 /// Paints the picture in flat washes of colour with darker pooled edges and paper grain: each
 /// pixel takes the mean colour of the calmest of four quadrants around it (the Kuwahara filter).
-fn watercolor(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let radius = (5.0 * unit(h) * a * 2.0).clamp(1.0, 40.0);
+fn watercolor(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let radius = (p[0] * unit(h) * a * 2.).clamp(1., 40.);
     let n = radius.min(7.0) as i32;
     let step = radius / n as f32;
-    let (edge_dark, paper, saturation) = (0.35f32, 0.3f32, 0.15f32);
+    let (edge_dark, paper, saturation) = (p[1], p[2], p[3]);
     let scale = unit(h).max(0.25);
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
@@ -279,11 +275,11 @@ enum Style {
 }
 
 /// Turns the picture into a relief, an ink drawing or a flat cutout.
-fn stylize(rgba: &mut [u8], w: usize, h: usize, a: f32, style: Style) {
+fn stylize(rgba: &mut [u8], w: usize, h: usize, a: f32, style: Style, p: [f32; 9]) {
     let amount = a.clamp(0.0, 1.0);
-    let step = (2.0 * unit(h)).max(1.0);
-    let levels = 5.0f32;
-    let angle = 135.0f32.to_radians();
+    let step = (p[0] * unit(h)).max(1.);
+    let levels = p[1].round().max(2.);
+    let angle = p[1].to_radians();
     let mut soft = rgba.to_vec();
     gaussian(&mut soft, w, h, (2.0 * step).round().max(1.0) as usize);
     let blurred = soft;
@@ -301,11 +297,11 @@ fn stylize(rgba: &mut [u8], w: usize, h: usize, a: f32, style: Style) {
         let o = match style {
             Style::Relief => {
                 let lit = gx * angle.cos() + gy * angle.sin();
-                b.map(|v| v * (1.0 + 4.0 * lit).clamp(0.0, 2.2))
+                b.map(|v| v * (1. + p[2] * lit).clamp(0., 2.2))
             }
             Style::Ink => {
                 let post = b.map(|v| (v * levels + 0.5).floor() / levels);
-                let edge = smoothstep(0.04, 0.14, gx.hypot(gy));
+                let edge = smoothstep(p[2], p[3].max(p[2] + 0.001), gx.hypot(gy));
                 post.map(|v| mix(v, 0.0, edge))
             }
             Style::Cutout => b.map(|v| (v * levels + 0.5).floor() / levels),
@@ -315,23 +311,23 @@ fn stylize(rgba: &mut [u8], w: usize, h: usize, a: f32, style: Style) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize) {
+pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, p: [f32; 9]) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
     match kind {
-        EffectKind::ColoredBorder => colored_border(rgba, w, h, a, 0.0),
-        EffectKind::ColoredBorderRounded => colored_border(rgba, w, h, a, 80.0),
-        EffectKind::ChromaticAberration => chromatic_aberration(rgba, w, h, a),
-        EffectKind::EdgeDetect => edge_detect(rgba, w, h, a, false),
-        EffectKind::EdgeDetectInverted => edge_detect(rgba, w, h, a, true),
-        EffectKind::Emboss => emboss(rgba, w, h, a),
-        EffectKind::Stroke => stroke(rgba, w, h, a, false),
-        EffectKind::StrokeInside => stroke(rgba, w, h, a, true),
-        EffectKind::Watercolor => watercolor(rgba, w, h, a),
-        EffectKind::StylizeRelief => stylize(rgba, w, h, a, Style::Relief),
-        EffectKind::StylizeInk => stylize(rgba, w, h, a, Style::Ink),
-        EffectKind::StylizeCutout => stylize(rgba, w, h, a, Style::Cutout),
+        EffectKind::ColoredBorder => colored_border(rgba, w, h, a, p),
+        EffectKind::ColoredBorderRounded => colored_border(rgba, w, h, a, p),
+        EffectKind::ChromaticAberration => chromatic_aberration(rgba, w, h, a, p),
+        EffectKind::EdgeDetect => edge_detect(rgba, w, h, a, false, p),
+        EffectKind::EdgeDetectInverted => edge_detect(rgba, w, h, a, true, p),
+        EffectKind::Emboss => emboss(rgba, w, h, a, p),
+        EffectKind::Stroke => stroke(rgba, w, h, a, false, p),
+        EffectKind::StrokeInside => stroke(rgba, w, h, a, true, p),
+        EffectKind::Watercolor => watercolor(rgba, w, h, a, p),
+        EffectKind::StylizeRelief => stylize(rgba, w, h, a, Style::Relief, p),
+        EffectKind::StylizeInk => stylize(rgba, w, h, a, Style::Ink, p),
+        EffectKind::StylizeCutout => stylize(rgba, w, h, a, Style::Cutout, p),
         _ => {}
     }
 }

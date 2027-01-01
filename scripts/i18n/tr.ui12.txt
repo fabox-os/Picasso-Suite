@@ -1,0 +1,10 @@
+Shortcut preset|Kısayol önayarı
+Custom shortcuts|Özel kısayollar
+Picasso default|Picasso varsayılanı
+Resolve-style essentials|Resolve tarzı temel kısayollar
+Beginner-safe|Yeni başlayanlar için güvenli
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete boşluk bırakır; Shift+Delete kapatır.
+Apply preset and replace current shortcuts?|Önayarı uygulayıp kısayollar değiştirilsin mi?
+Apply preset|Önayarı uygula
+Current page|Geçerli sayfa
+Open workspace|Çalışma alanını aç

@@ -1,0 +1,10 @@
+Shortcut preset|Īsinājumtaustiņu sagatave
+Custom shortcuts|Pielāgoti īsinājumtaustiņi
+Picasso default|Picasso noklusējums
+Resolve-style essentials|Resolve stila pamati
+Beginner-safe|Droši iesācējiem
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete atstāj spraugu; Shift+Delete to aizver.
+Apply preset and replace current shortcuts?|Lietot sagatavi un aizstāt pašreizējos taustiņus?
+Apply preset|Lietot sagatavi
+Current page|Pašreizējā lapa
+Open workspace|Atvērt darbvietu

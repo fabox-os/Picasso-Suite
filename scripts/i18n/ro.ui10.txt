@@ -1,0 +1,19 @@
+Optimised Media|Media optimizate
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Copiile mici ale fișierelor video din grupul media sunt decodate rapid pentru fluiditatea cronologiei și a vizualizării. Se păstrează în dosarul de date și sunt comune tuturor proiectelor; exportul folosește originalele, dacă pagina Livrare nu indică altceva.
+Use optimised media|Folosește media optimizate
+The viewer plays the copies when there are any|Vizualizatorul redă copiile dacă există
+The media pool has no video files.|Grupul media nu conține fișiere video.
+Optimising... {}%|Optimizare... {}%
+Waiting|Așteaptă
+Optimised|Optimizat
+Read as it is|Citește originalul
+Not optimised|Neoptimizat
+Optimise All|Optimizează tot
+Makes a copy of every video in the media pool|Creează o copie a fiecărui video din grupul media
+Cancel|Anulează
+Stops making copies; the ones already made are kept|Oprește copierea; copiile deja create se păstrează
+Delete Copies|Șterge copii
+Deletes the copies of this project's video files|Șterge copiile fișierelor video din acest proiect
+Delete All|Șterge tot
+Deletes every optimised copy, for every project|Șterge toate copiile optimizate ale tuturor proiectelor
+Kept in {}|Păstrat în {}

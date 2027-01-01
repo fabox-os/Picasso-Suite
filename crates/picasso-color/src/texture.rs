@@ -93,14 +93,18 @@ fn fractal(x: f32, y: f32, octaves: u32) -> f32 {
 }
 
 /// Cloudy noise laid over the picture with the Overlay blend; the strength is the blend.
-fn fast_noise(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let scale = (200.0 * unit(h)).max(2.0);
+fn fast_noise(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let scale = (p[0] * unit(h)).max(2.);
     par_pixels(rgba, w, h, &|x, y, px| {
         if px[3] == 0 {
             return;
         }
-        let n = fractal((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale, 4);
-        let t = ((n - 0.5) * 2.0 + 0.5).clamp(0.0, 1.0);
+        let n = fractal(
+            (x as f32 + 0.5) / scale,
+            (y as f32 + 0.5) / scale,
+            p[1].round() as u32,
+        );
+        let t = ((n - 0.5) * p[2] + 0.5).clamp(0.0, 1.0);
         let c = rgb_of(px);
         let o = c.map(|c| {
             let overlay = if c < 0.5 {
@@ -118,14 +122,14 @@ fn fast_noise(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 /// Makes the fine texture stand out: the difference between the picture and a blur of it is
 /// added back, less in the highlights and at black.
-fn texture_pop(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn texture_pop(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let gain = a * 2.0;
     let mut blurred = rgba.to_vec();
     gaussian(
         &mut blurred,
         w,
         h,
-        (2.0 * unit(h)).round().max(1.0) as usize,
+        (p[0] * unit(h)).round().max(1.) as usize,
     );
     par_pixels(rgba, w, h, &|x, y, px| {
         if px[3] == 0 {
@@ -143,14 +147,14 @@ fn texture_pop(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 
 /// Lifts the deep shadows and tames the bright highlights of the slowly changing tone and
 /// keeps and strengthens the fast detail on top of it, so what was crushed shows again.
-fn detail_recovery(rgba: &mut [u8], w: usize, h: usize, a: f32) {
-    let (shadows, highlights, detail) = (a * 0.8, a * 0.8, a * 0.8);
+fn detail_recovery(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
+    let (shadows, highlights, detail) = (a * p[1], a * p[2], a * p[3]);
     let mut blurred = rgba.to_vec();
     gaussian(
         &mut blurred,
         w,
         h,
-        (30.0 * unit(h)).round().max(1.0) as usize,
+        (p[0] * unit(h)).round().max(1.) as usize,
     );
     par_pixels(rgba, w, h, &|x, y, px| {
         if px[3] == 0 {
@@ -182,15 +186,15 @@ fn from_ycc(v: [f32; 3]) -> [f32; 3] {
 }
 
 /// Worn videotape: line jitter, colour bleed, noise, a tracking error band and scanlines.
-fn analog_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
+fn analog_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
-    let jitter = 6.0 * k * u;
-    let bleed = 8.0 * k * u;
-    let noise = (0.2 * k).min(1.0);
-    let band = (0.25 * k).min(1.0) * 0.35;
-    let scanlines = (0.2 * k).min(1.0);
-    let line_h = (2.0 * u).max(1.0);
+    let jitter = p[0] * k * u;
+    let bleed = p[1] * k * u;
+    let noise = (p[2] * k).min(1.);
+    let band = (p[3] * k).min(1.) * 0.35;
+    let scanlines = (p[4] * k).min(1.);
+    let line_h = (p[5] * u).max(1.);
     let fr = frame as u32;
     let seed = 1u32;
     let fs = fr
@@ -257,15 +261,15 @@ fn analog_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
 // ---- Film Damage ----
 
 /// Old film: dirt, scratches, a soft dark vignette, gate weave and flicker.
-fn film_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
+fn film_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64, p: [f32; 9]) {
     let k = a * 2.0;
     let u = unit(h);
-    let dirt_amount = (0.3 * k).min(1.0);
-    let scratches = (0.25 * k).min(1.0);
-    let vignette = (0.25 * k).min(1.0);
-    let weave = 1.5 * k * u;
-    let flicker = (0.05 * k).min(0.5);
-    let soft = 0.8 * k * u;
+    let dirt_amount = (p[0] * k).min(1.);
+    let scratches = (p[1] * k).min(1.);
+    let vignette = (p[2] * k).min(1.);
+    let weave = p[3] * k * u;
+    let flicker = (p[4] * k).min(0.5);
+    let soft = p[5] * k * u;
     let fr = frame as u32;
     let seed = 1u32;
     let mut softened = rgba.to_vec();
@@ -362,15 +366,15 @@ fn film_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, frame: u64) {
 // ---- JPEG Damage ----
 
 /// Recompresses the picture as a badly compressed JPEG: blocks, banding and blotchy colour.
-fn jpeg_damage(rgba: &mut [u8], w: usize, h: usize, a: f32) {
+fn jpeg_damage(rgba: &mut [u8], w: usize, h: usize, a: f32, p: [f32; 9]) {
     let quality = (100.0 - a * 140.0).clamp(1.0, 100.0);
     if quality >= 100.0 {
         return;
     }
     let q = 1.0 - quality / 100.0;
     let qy = 0.002 + 0.12 * q * q;
-    let qc = qy * 1.5;
-    let block = (8.0 * unit(h)).max(2.0);
+    let qc = qy * p[1];
+    let block = (p[0] * unit(h)).max(2.);
     let original = rgba.to_vec();
     let src = Src::new(&original, w, h);
     let mean = |ox: f32, oy: f32, size: f32| -> [f32; 3] {
@@ -413,17 +417,25 @@ fn jpeg_damage(rgba: &mut [u8], w: usize, h: usize, a: f32) {
 }
 
 /// Applies `kind` at strength `a` (0 to 1) to a `w` x `h` RGBA8 picture.
-pub(crate) fn apply(kind: EffectKind, a: f32, rgba: &mut [u8], w: usize, h: usize, frame: u64) {
+pub(crate) fn apply(
+    kind: EffectKind,
+    a: f32,
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    frame: u64,
+    p: [f32; 9],
+) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 || a <= 0.0 {
         return;
     }
     match kind {
-        EffectKind::FastNoise => fast_noise(rgba, w, h, a),
-        EffectKind::TexturePop => texture_pop(rgba, w, h, a),
-        EffectKind::DetailRecovery => detail_recovery(rgba, w, h, a),
-        EffectKind::AnalogDamage => analog_damage(rgba, w, h, a, frame),
-        EffectKind::FilmDamage => film_damage(rgba, w, h, a, frame),
-        EffectKind::JpegDamage => jpeg_damage(rgba, w, h, a),
+        EffectKind::FastNoise => fast_noise(rgba, w, h, a, p),
+        EffectKind::TexturePop => texture_pop(rgba, w, h, a, p),
+        EffectKind::DetailRecovery => detail_recovery(rgba, w, h, a, p),
+        EffectKind::AnalogDamage => analog_damage(rgba, w, h, a, frame, p),
+        EffectKind::FilmDamage => film_damage(rgba, w, h, a, frame, p),
+        EffectKind::JpegDamage => jpeg_damage(rgba, w, h, a, p),
         _ => {}
     }
 }

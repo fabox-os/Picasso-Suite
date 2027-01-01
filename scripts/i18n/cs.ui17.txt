@@ -1,0 +1,102 @@
+AI Editing / MCP Setup|Střih s AI / MCP
+Connect an MCP-compatible AI client|Připojit klienta AI s podporou MCP
+Cloud editing uses the API key and model in your MCP client. The Picasso bridge needs no provider credential or network listener.|Střih v cloudu používá klíč API a model vašeho klienta MCP. Most Picasso nepotřebuje přihlašovací údaje ani síťový port.
+Cloud subtitles use a separate opt-in provider in Create Subtitles from Audio. Local models are optional, not part of this build.|Titulky v cloudu používají samostatnou volitelnou službu v Vytvořit titulky ze zvuku. Místní modely jsou volitelné a nejsou součástí.
+1. Dedicated project workspace|1. Pracovní složka projektu
+Choose workspace…|Vybrat složku…
+Not selected|Nevybráno
+Copy your saved project and media into this folder to scope the client's access.|Zkopírujte uložený projekt a média do této složky, abyste omezili přístup klienta.
+2. Picasso bridge executable|2. Program mostu Picasso
+Choose executable…|Vybrat program…
+Select an installed bridge|Vyberte nainstalovaný most
+3. Client connection|3. Připojení klienta
+Copy MCP configuration|Kopírovat nastavení MCP
+Show configuration|Zobrazit nastavení
+4. Open an AI-edited snapshot|4. Otevřít kopii upravenou AI
+The client edits a separate project. Open its saved snapshot explicitly; your project never changes automatically.|Klient upravuje samostatný projekt. Uloženou kopii otevřete sami; váš projekt se nikdy nemění sám.
+Save the current project first.|Nejprve uložte projekt.
+Open saved snapshot…|Otevřít uloženou kopii…
+5. Review and apply to this project|5. Zkontrolovat a použít v tomto projektu
+Export a base copy. Ask the client for an edit request (.picasso-edit.json), then review and apply it as one Undo step.|Exportujte základní kopii. Vyžádejte si od klienta požadavek na úpravu (.picasso-edit.json), zkontrolujte ho a použijte jako jeden krok Zpět.
+Export review base…|Exportovat základ…
+Review edit request…|Zkontrolovat požadavek…
+Color Keyframes|Barevné klíčové snímky
+Parameter|Parametr
+Value|Hodnota
+Exposure (stops)|Expozice (EV)
+Linear|Lineární
+Smooth|Plynulá
+◆ Update key|◆ Upravit klíč
+◇ Add key|◇ Přidat klíč
+← Previous|← Předchozí
+Next →|Další →
+Frame {} / {}|Snímek {} / {}
+{} key(s) · click graph to scrub|{} klíčů · klikněte do grafu pro posun
+Audio output buses|Výstupní sběrnice zvuku
+Stereo submixes → Main|Stereo submixy → Hlavní
+Every track has one output. Bus gain, balance, mute and inserts affect playback and export. Physical output still uses the selected stereo device.|Každá stopa má jeden výstup. Úroveň, vyvážení, ztlumení a inserty sběrnice platí při přehrávání i exportu. Fyzickým výstupem zůstává vybrané stereo zařízení.
+Buses|Sběrnice
++ Add bus|+ Přidat
+Name|Název
+Output|Výstup
+Main|Hlavní
+Balance|Vyvážení
+Mute bus|Ztlumit
+Bus equalizer|Ekvalizér sběrnice
+Bus dynamics|Dynamika sběrnice
+Bus inserts ({})|Inserty sběrnice ({})
+Add sound effect|Přidat efekt
+Inserts process the combined bus before gain and balance. Apply to hear and save changes. Forward 1× compound instances preserve their internal track and bus inserts. Bounce retimed/reversed compound interiors for exact source-time DSP.|Inserty zpracují celou sběrnici před úrovní a vyvážením. Použijte pro poslech a uložení. Složené klipy na 1× si nechávají své inserty. Zrychlené nebo obrácené nejprve smíchejte.
+Apply|Použít
+Remove bus|Odebrat
+Track outputs|Výstupy stop
+{} track(s) → {}|{} stop → {}
+Ring out after last clip (extend timeline)|Nechat doznít po posledním klipu
+Up|Nahoru
+Down|Dolů
+Drive|Drive
+Ceiling|Strop
+Search for a menu command|Hledat příkaz v nabídce
+Matching menu commands|Nalezené příkazy
+No commands match your search|Žádný příkaz neodpovídá
+Source Tape|Zdrojový pás
+Pool order · picture and audio|Pořadí médií · obraz a zvuk
+Play tape|Přehrát
+Previous clip|Předchozí klip
+Next clip|Další klip
+In|Zač.
+Out|Kon.
+Clear|Vymazat
+Full source|Celý klip
+Shot Match - Reference Still|Sladění záběru - Referenční snímek
+Match a shot to a gallery reference|Sladit záběr se snímkem z galerie
+Robust dark/light and median channel matching, applied in a new editable node.|Sladí stíny, světla a mediány kanálů v novém upravitelném uzlu.
+Choose a still with comparable lighting and framing; not a colour chart calibration.|Vyberte snímek s podobným světlem a výřezem; není to kalibrace podle barevné tabulky.
+Reference still|Referenční snímek
+Grab current frame as reference|Použít aktuální snímek
+Match strength|Síla
+Add match node|Přidat uzel
+Color Warper - Hue / Saturation|Deformace barev - Odstín / Sytost
+HUE / SATURATION MESH|SÍŤ ODSTÍNU / SYTOSTI
+Move a point to change nearby colours; the centre stays neutral.|Posunutím bodu změníte okolní barvy; střed zůstává neutrální.
+Preserve luminance|Zachovat jas
+Hue (degrees)|Odstín (stupně)
+Saturation|Sytost
+Reset selected|Obnovit bod
+Double-click any point to restore its original colour.|Dvojklikem na bod obnovíte původní barvu.
+BRANCHED COMPOSITION|VĚTVENÁ KOMPOZICE
+SERIAL COMPOSITION|SÉRIOVÁ KOMPOZICE
++ Add tool…|+ Nástroj…
+Edit merge…|Upravit sloučení…
++ Split / Merge|+ Rozdělit / Sloučit
+{} effect(s) · select a node to edit|{} efektů · vyberte uzel k úpravě
+Clip Blur Effects|Rozostření klipu
+Clip-level native effects. Order and composition routing are available in Spectra.|Vestavěné efekty klipu. Pořadí a trasy se mění ve Spectra.
+Add effect|Přidat
+Open Spectra|Otevřít Spectra
+Enable effect|Zapnout efekt
+Remove this effect|Odebrat efekt
+Optional local speech recognition|Místní řeč (volitelné)
+Keyframes at {} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.|Klíče v {} s · ◇ přidá / ◆ odebere u přehrávací hlavy; mezi nimi lineárně.
+Selected: {}° / {}%|Bod: {}° / {}%
+Primaries|Primární

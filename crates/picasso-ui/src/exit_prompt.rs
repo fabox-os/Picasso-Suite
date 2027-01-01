@@ -109,8 +109,8 @@ impl StudioApp {
     /// been written ([`StudioApp::exit_after_save`]).
     pub(crate) fn save_and_exit(&mut self, ctx: &Context) {
         self.exit_prompt = false;
-        self.pending_saved = None;
         self.exit_after_save = true;
+        if self.pending_saved.is_some() { return; }
         self.save(ctx, false);
         // Nothing was started (the project could not be written out): stay open.
         if self.pending_saved.is_none() {

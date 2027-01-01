@@ -4,7 +4,9 @@
 //! (NVIDIA, Intel, AMD, Apple, VA-API). Video goes through FFmpeg's encoders (desktop only).
 
 mod burn;
+pub mod imf;
 mod video;
+mod hdr_master;
 mod yuv;
 
 use std::io::Write;
@@ -18,7 +20,7 @@ use picasso_audio::{
 };
 use picasso_core::{
     BlendMode, Clip, ClipAudio, ClipId, ColorGrade, MediaId, MediaItem, MediaSource, Project,
-    StabilizationSettings, Transform, TrackKind,
+    StabilizationSettings, TrackKind, Transform,
 };
 use picasso_render::MediaCache;
 use thiserror::Error;
@@ -378,6 +380,16 @@ pub enum BurnIn {
     Both,
 }
 
+/// Native HDR mastering is explicit. Standard Deliver renders the SDR timeline; these modes
+/// instead keep matching tagged high-depth original footage in its native transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HdrOutput { #[default] Off, Pq, Hlg }
+impl HdrOutput {
+    pub const ALL:[Self;3]=[Self::Off,Self::Pq,Self::Hlg];
+    pub fn label(self)->&'static str {match self {Self::Off=>"Standard SDR",Self::Pq=>"Native PQ / BT.2020",Self::Hlg=>"Native HLG / BT.2020"}}
+    pub(crate) fn signal(self)->Option<picasso_decode::hdr_native::HdrSignal>{use picasso_decode::hdr_native::HdrSignal;match self{Self::Off=>None,Self::Pq=>Some(HdrSignal::Pq),Self::Hlg=>Some(HdrSignal::Hlg)}}
+}
+
 /// What the Deliver page sets besides the preset; every field changes the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -404,6 +416,11 @@ pub struct Options {
     pub dnxhr: u8,
     /// 10 bits a sample instead of 8 (H.264 High 10, H.265 Main 10, AV1, VP9 profile 2).
     pub ten_bit: bool,
+    /// Genuine native 16-bit SDR PNG still sequence; incompatible timelines are refused.
+    pub png_16_bit: bool,
+    pub hdr_output: HdrOutput,
+    /// Real native HDR exposure in 1/100 stop, -400 to +400.
+    pub hdr_exposure: i16,
     /// The processor's encoder or a graphics card's (H.264, H.265 and AV1).
     pub hardware: Hardware,
     /// The sound's data rate in kilobits a second (AAC, Opus, MP3).
@@ -438,6 +455,9 @@ impl Default for Options {
             prores: 2,
             dnxhr: 2,
             ten_bit: false,
+            png_16_bit: false,
+            hdr_output: HdrOutput::Off,
+            hdr_exposure: 0,
             hardware: Hardware::Native,
             audio_codec: AudioCodec::Auto,
             audio_kbps: 320,
@@ -533,6 +553,8 @@ pub enum ExportError {
 /// Which graphics cards' encoders open on this computer, by FFmpeg name; filled once, in the
 /// background, by [`check_hardware`].
 static CARDS: OnceLock<Vec<(&'static str, bool)>> = OnceLock::new();
+static CHECK_THREAD: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
 
 /// Starts finding out, on a thread of its own, which of the graphics cards' encoders this FFmpeg
 /// has can open here (an encoder can be built in with no card for it). Opening each takes a
@@ -560,10 +582,29 @@ pub fn check_hardware() {
                 tracing::info!("graphics card encoders: {found:?}");
                 let _ = CARDS.set(found);
             });
-        if let Err(e) = spawned {
-            tracing::warn!("could not check the graphics card encoders: {e}");
+        match spawned {
+            Ok(handle) => {
+                *CHECK_THREAD
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle)
+            }
+            Err(e) => tracing::warn!("could not check the graphics card encoders: {e}"),
         }
     });
+}
+
+/// Join the native hardware discovery before the process unloads FFmpeg and GPU libraries.
+/// Leaving a detached driver probe running during global C++ teardown can abort on quick exit.
+pub fn wait_hardware_check() {
+    let handle = CHECK_THREAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(handle) = handle {
+        if handle.join().is_err() {
+            tracing::warn!("Hardware encoder check stopped unexpectedly");
+        }
+    }
 }
 
 /// Whether `preset` can be made with `hardware` here: `None` while [`check_hardware`] has not
@@ -602,6 +643,20 @@ pub fn render(
     if settings.end <= settings.start {
         return Err(ExportError::Empty);
     }
+    if settings.options.hdr_output != HdrOutput::Off {
+        // Native HDR stages privately, then commits only after a fully successful encode.
+        return hdr_master::render_atomic(project, cache, settings, progress);
+    } else if settings.options.video && !settings.preset.is_audio_only() && !matches!(settings.preset,Preset::PngSequence|Preset::ProTools) && matches!(settings.options.color_trc,Some("smpte2084"|"arib-std-b67")) {
+        return Err(ExportError::Render("An SDR picture cannot be labeled PQ/HLG. Choose Native HDR mastering for matching HDR source footage.".into()));
+    }
+    if settings.options.hdr_output == HdrOutput::Off
+        && settings.options.video
+        && !settings.preset.is_audio_only()
+        && !matches!(settings.preset, Preset::ProTools)
+        && hdr_master::has_grade_in_range(project, settings.start, settings.end)
+    {
+        return Err(ExportError::Render("Active native HDR clip grades are not part of the SDR renderer. Choose matching Native HDR Deliver, or explicitly reset those HDR grades for SDR output.".into()));
+    }
     let result = match settings.preset {
         Preset::PngSequence => png_sequence(project, cache, settings, progress),
         Preset::Wav => wav(project, settings, progress),
@@ -627,6 +682,20 @@ fn png_sequence(
 ) -> Result<(), ExportError> {
     std::fs::create_dir_all(&settings.path)
         .map_err(|e| ExportError::Write(format!("{}: {e}", settings.path.display())))?;
+    if settings.options.png_16_bit {
+        if settings.options.burn_in != BurnIn::Off || settings.options.fps.is_some_and(|fps|fps != project.fps) {
+            return Err(ExportError::Render("Native 16-bit PNG does not support burn-in or frame-rate conversion".into()));
+        }
+        return picasso_render::export_native_png16(project, settings.start, settings.end,
+            settings.options.picture_size(project), |frame,png| {
+                let name=format!("frame_{:06}.png",frame-settings.start+1);
+                std::fs::write(settings.path.join(name),png).map_err(|e|e.to_string())
+            },progress).map_err(|e| match e {
+                picasso_render::RenderError::Cancelled=>ExportError::Cancelled,
+                picasso_render::RenderError::Sink(why)=>ExportError::Write(why),
+                other=>ExportError::Render(other.to_string()),
+            });
+    }
     picasso_render::export_sequence(
         project,
         cache,
@@ -779,9 +848,7 @@ fn pro_tools(
             .clips
             .iter()
             .filter(|c| {
-                c.track == *track_idx
-                    && c.start < to
-                    && c.start.saturating_add(c.len) > from
+                c.track == *track_idx && c.start < to && c.start.saturating_add(c.len) > from
             })
             .cloned()
             .collect();
@@ -789,12 +856,13 @@ fn pro_tools(
         let filtered_plan = AudioPlan {
             clips: filtered_clips,
             tracks: plan.tracks.clone(),
+            buses: plan.buses.clone(),
+            track_outputs: plan.track_outputs.clone(),
         };
 
         // Render this track's WAV stem.
-        let write_err = |e: std::io::Error| {
-            ExportError::Write(format!("{}: {e}", wav_path.display()))
-        };
+        let write_err =
+            |e: std::io::Error| ExportError::Write(format!("{}: {e}", wav_path.display()));
         let file = std::fs::File::create(&wav_path).map_err(write_err)?;
         let mut out = std::io::BufWriter::new(file);
         let format = WavFormat::Pcm16;
@@ -838,10 +906,14 @@ fn pro_tools(
     // If no audio track has clips in range, give the first audio track a silent stem so the AAF
     // still has audio to reference. A project with no audio track at all gets no stem.
     if track_indices.is_empty() {
-        if let Some(audio_track) = project.tracks.iter().position(|t| t.kind == TrackKind::Audio) {
+        if let Some(audio_track) = project
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+        {
             let wav_path = stem_dir.join(format!("{stem_base}.wav"));
-            let written = ensure_free(&wav_path)
-                .and_then(|()| write_silent_wav(&wav_path, range_samples));
+            let written =
+                ensure_free(&wav_path).and_then(|()| write_silent_wav(&wav_path, range_samples));
             if let Err(e) = written {
                 cleanup_wavs(&wav_paths);
                 let _ = std::fs::remove_file(&aaf_path);
@@ -861,10 +933,8 @@ fn pro_tools(
 
     let range_frames = settings.end.saturating_sub(settings.start).max(1);
     // Media IDs come from a counter, so after a removal the count can repeat an existing ID.
-    let mut next_media_id = free_media_id(&project_clone.media);
-    for (track_idx, wav_path) in &stem_infos {
+    for (next_media_id, (track_idx, wav_path)) in (free_media_id(&project_clone.media)..).zip(&stem_infos) {
         let media_id = MediaId(next_media_id);
-        next_media_id += 1;
         let name = wav_path
             .file_name()
             .map_or("audio".to_string(), |s| s.to_string_lossy().into_owned());
@@ -910,6 +980,8 @@ fn pro_tools(
             blend: BlendMode::default(),
             link: None,
             nodes: Vec::new(),
+            high_precision_grade:false,
+            hdr_grade:Default::default(),
             sound: true,
             voice_dip: None,
             reverse: false,
@@ -919,6 +991,8 @@ fn pro_tools(
             color: None,
             keyframes: Vec::new(),
             effects: Vec::new(),
+            spectra_branch:None,
+            ofx_effects: Vec::new(),
             stabilization: StabilizationSettings::default(),
             tracking_data: Vec::new(),
         }];
@@ -977,10 +1051,7 @@ fn write_silent_wav(path: &Path, frames: u64) -> Result<(), ExportError> {
     let mut remaining = samples as usize;
     while remaining > 0 {
         let n = block.len().min(remaining);
-        let bytes: Vec<u8> = block[..n]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
+        let bytes: Vec<u8> = block[..n].iter().flat_map(|s| s.to_le_bytes()).collect();
         out.write_all(&bytes).map_err(write_err)?;
         remaining -= n;
     }
@@ -1201,7 +1272,9 @@ mod tests {
     #[test]
     fn stabilized_export_writes_every_frame() {
         let Some(mut p) = project(false) else { return };
-        let Some(clip) = p.clip_mut(p.tracks[0].clips[0].id) else { return };
+        let Some(clip) = p.clip_mut(p.tracks[0].clips[0].id) else {
+            return;
+        };
         clip.stabilization.enabled = true;
         clip.stabilization.analyzed_transforms = vec![
             picasso_core::FrameTransform {
@@ -1317,10 +1390,7 @@ mod tests {
                 || stream(&text, "h264", "video").is_some(),
             "{text}"
         );
-        assert!(
-            stream(&text, "pcm_s16le", "audio").is_some(),
-            "{text}"
-        );
+        assert!(stream(&text, "pcm_s16le", "audio").is_some(), "{text}");
         let _ = std::fs::remove_file(&s.path);
     }
 
@@ -1353,15 +1423,13 @@ mod tests {
         let Ok(Outcome::Track(a1)) = (Command::AddTrack {
             kind: TrackKind::Audio,
         })
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
         let Ok(Outcome::Track(a2)) = (Command::AddTrack {
             kind: TrackKind::Audio,
         })
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
 
@@ -1373,8 +1441,7 @@ mod tests {
             length: Some(48),
             default_duration: 48,
         })
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
         let Ok(_) = Command::AddClip {
@@ -1384,8 +1451,7 @@ mod tests {
             duration: Some(24),
             with_sound: false,
         }
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
 
@@ -1397,8 +1463,7 @@ mod tests {
             length: Some(48),
             default_duration: 48,
         })
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
         let Ok(_) = Command::AddClip {
@@ -1408,8 +1473,7 @@ mod tests {
             duration: Some(24),
             with_sound: false,
         }
-        .apply(&mut p)
-        else {
+        .apply(&mut p) else {
             return;
         };
 
@@ -1476,7 +1540,7 @@ mod tests {
     #[test]
     fn media_ids_after_a_removal_do_not_repeat() {
         let mut p = Project::new("ids");
-        let mut add = |p: &mut Project| {
+        let add = |p: &mut Project| {
             let Ok(Outcome::Media(id)) = (Command::AddMedia {
                 name: "m".into(),
                 source: MediaSource::Solid { rgb: [0; 3] },
@@ -1493,7 +1557,10 @@ mod tests {
         let c = add(&mut p);
         Command::RemoveMedia { media: a }.apply(&mut p).unwrap();
         let next = free_media_id(&p.media);
-        assert!(p.media.iter().all(|m| m.id.0 != next), "ID {next} is in use");
+        assert!(
+            p.media.iter().all(|m| m.id.0 != next),
+            "ID {next} is in use"
+        );
         assert_eq!(next, c.0 + 1);
         assert_eq!(free_media_id(&[]), 0);
     }
@@ -1501,7 +1568,8 @@ mod tests {
     /// A stem that already exists is refused, never overwritten or deleted by the export.
     #[test]
     fn ensure_free_refuses_an_existing_file() {
-        let path = std::env::temp_dir().join(format!("picasso_ensure_free_{}.wav", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("picasso_ensure_free_{}.wav", std::process::id()));
         let _ = std::fs::remove_file(&path);
         assert!(ensure_free(&path).is_ok());
         std::fs::write(&path, b"the user's file").unwrap();
@@ -1556,7 +1624,10 @@ mod tests {
         // Pro Tools cancellation.
         let aaf_path = std::env::temp_dir().join("picasso_protools_cancel.aaf");
         let _ = std::fs::remove_file(&aaf_path);
-        for name in ["picasso_protools_cancel_A1.wav", "picasso_protools_cancel_A2.wav"] {
+        for name in [
+            "picasso_protools_cancel_A1.wav",
+            "picasso_protools_cancel_A2.wav",
+        ] {
             let _ = std::fs::remove_file(std::env::temp_dir().join(name));
         }
         let s = Settings {
@@ -2030,5 +2101,267 @@ mod tests {
             render(&p, &MediaCache::new(), &empty, &mut |_, _| true),
             Err(ExportError::Empty)
         );
+    }
+}
+
+#[cfg(test)]
+mod audio_ring_out_tests {
+    use super::*;
+    use picasso_core::{AudioEffect, AudioEffectKind, Command, MediaSource, Outcome, TrackKind};
+
+    #[test]
+    fn nested_track_and_bus_dsp_render_actual_wav_matches_preview() {
+        use picasso_core::{ImportedClip,ImportedTrack};
+        let dir=std::env::temp_dir().join(format!("picasso-nested-bus-export-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("input.wav");
+        std::fs::write(&path,picasso_audio::recorder::wav_file(&vec![0.4;96000],48000).unwrap()).unwrap();
+        let mut p=Project::start("nested bus export");
+        let frames=p.fps.nominal();
+        let Outcome::Media(src)=Command::AddMedia{name:"PCM".into(),source:MediaSource::Audio{path:path.to_string_lossy().into_owned()},length:Some(frames),default_duration:frames}.apply(&mut p).unwrap() else{panic!("media")};
+        let clip=ImportedClip{media:src,name:"inside".into(),start:0,source_in:0,duration:frames,speed:1.0,reverse:false,freeze:false,enabled:true,picture_only: false, audio_gain_db: None,transition:None};
+        let Outcome::Media(compound)=Command::ImportCompound{name:"Nested mix".into(),tracks:vec![
+          ImportedTrack{kind:TrackKind::Audio,muted:false,clips:vec![clip.clone()]},
+          ImportedTrack{kind:TrackKind::Audio,muted:false,clips:vec![clip]},
+        ],markers:vec![],length:frames}.apply(&mut p).unwrap()else{panic!("compound")};
+        let MediaSource::Compound{timeline,..}=p.media(compound).unwrap().source else{panic!("compound")};
+        Command::AddAudioBus{name:"inner mix".into()}.apply(&mut p).unwrap();
+        let id=p.audio_buses[0].id;
+        let mut bus=p.audio_bus(id).unwrap().clone();
+        let mut limiter=AudioEffect::new(AudioEffectKind::Limiter);
+        limiter.params[0]=6.0;limiter.params[1] = -6.0;bus.fx.chain.push(limiter);
+        Command::SetAudioBus{bus}.apply(&mut p).unwrap();
+        for t in &mut p.timelines.iter_mut().find(|t|t.id==timeline).unwrap().tracks {t.audio_output=Some(id);}
+        let track=p.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap().id;
+        let Outcome::Clip(outer)=Command::AddClip{track,media:compound,start:0,duration:Some(frames),with_sound:false}.apply(&mut p).unwrap()else{panic!("clip")};
+        let mut audio=p.clip(outer).unwrap().1.audio;audio.gain_db = -6.0206;
+        Command::SetClipAudio{clip:outer,audio}.apply(&mut p).unwrap();
+        for (rate, reverse) in [(1.0, false), (2.0, false), (2.0, true), (0.5, true)] {
+            let mut p=p.clone();
+            Command::SetClipSpeed{clip:outer,speed:rate}.apply(&mut p).unwrap();
+            Command::SetReverse{clip:outer,reverse}.apply(&mut p).unwrap();
+            let duration=p.clip(outer).unwrap().1.duration;
+            let plan=picasso_audio::plan(&p);
+            assert!(plan.clips.iter().all(|c|c.route_override.is_some()));
+            assert_eq!(plan.clips.len(),2);
+            let pool=picasso_audio::AudioPool::new(||{});
+            let source=picasso_audio::Offline(&pool);
+            let mut mixer=picasso_audio::Mixer::new();
+            let n=picasso_audio::frames_to_samples(&p,duration) as usize;
+            let mut preview=vec![0.0;n*2];
+            for(i,chunk)in preview.chunks_mut(4800*2).enumerate(){assert!(mixer.mix(&plan,&source,i as u64*4800,chunk));}
+            let peak=preview.iter().map(|v|v.abs()).fold(0.0f32,f32::max);
+            assert!((peak-0.25059).abs()<0.015,"actual limiter after internal sum and before outer gain: {peak}, {rate}, {reverse}");
+            let settings=Settings{preset:Preset::Wav,path:dir.join("output.wav"),start:0,end:duration,options:Options::default()};
+            render(&p,&MediaCache::new(),&settings,&mut |_,_|true).unwrap();
+            let actual=std::fs::read(&settings.path).unwrap();
+            let mut expected=Vec::new();
+            picasso_audio::encode_wav(picasso_audio::WavFormat::Pcm24,&preview,&mut expected);
+            assert_eq!(&actual[44..],expected.as_slice(),"{rate}, {reverse}");
+        }
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bus_echo_ringout_preview_and_trim_match_actual_pcm24() {
+        let dir=std::env::temp_dir().join(format!("picasso-bus-echo-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input=dir.join("pulse.wav");
+        let samples:Vec<f32>=(0..48000).flat_map(|i|{
+            let v=if i>=45600 {(i as f32*std::f32::consts::TAU*440.0/48000.0).sin()*0.5} else {0.0};
+            [v,v]
+        }).collect();
+        std::fs::write(&input,picasso_audio::recorder::wav_file(&samples,48000).unwrap()).unwrap();
+        let mut p=Project::start("Bus echo");
+        let frames=p.fps.nominal();
+        let track=p.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap().id;
+        let Outcome::Media(media)=Command::AddMedia{name:"Pulse".into(),source:MediaSource::Audio{path:input.to_string_lossy().into_owned()},length:Some(frames),default_duration:frames}.apply(&mut p).unwrap() else { panic!("media") };
+        Command::AddClip{track,media,start:0,duration:Some(frames),with_sound:false}.apply(&mut p).unwrap();
+        Command::AddAudioBus{name:"Echo".into()}.apply(&mut p).unwrap();
+        let id=p.audio_buses[0].id;
+        Command::SetTrackOutputBus{track,bus:Some(id)}.apply(&mut p).unwrap();
+        let mut bus=p.audio_bus(id).unwrap().clone();
+        let mut echo=AudioEffect::new(AudioEffectKind::Echo);
+        echo.params[0]=250.0;echo.params[1]=0.4;echo.params[2]=1.0;
+        bus.fx.chain.push(echo);
+        Command::SetAudioBus{bus:bus.clone()}.apply(&mut p).unwrap();
+        assert_eq!(p.duration(),frames);
+        bus.fx.ring_out=true;
+        Command::SetAudioBus{bus:bus.clone()}.apply(&mut p).unwrap();
+        let end=p.duration();
+        assert!(end>frames && end<=frames+10*p.fps.nominal()+1);
+        let count=frames_to_samples(&p,end) as usize;
+        let pool=picasso_audio::AudioPool::new(||{});
+        let source=picasso_audio::Offline(&pool);
+        let plan=picasso_audio::plan(&p);
+        let mut mixer=picasso_audio::Mixer::new();
+        let mut preview=vec![0.0;count*2];
+        for (i,chunk) in preview.chunks_mut(4800*2).enumerate() {assert!(mixer.mix(&plan,&source,i as u64*4800,chunk));}
+        assert!(preview[96000..].iter().any(|v|v.abs()>0.05));
+        assert!(preview[count*2-2..].iter().all(|v|v.abs()<1e-5));
+        let settings=Settings{preset:Preset::Wav,path:dir.join("wet.wav"),start:0,end,options:Options::default()};
+        render(&p,&MediaCache::new(),&settings,&mut |_,_|true).unwrap();
+        let actual=std::fs::read(&settings.path).unwrap();
+        let mut expected=Vec::new();
+        picasso_audio::encode_wav(picasso_audio::WavFormat::Pcm24,&preview,&mut expected);
+        assert_eq!(&actual[44..],expected.as_slice());
+        let start=frames+frames/5;
+        let trimmed=Settings{preset:Preset::Wav,path:dir.join("tail.wav"),start,end,options:Options::default()};
+        render(&p,&MediaCache::new(),&trimmed,&mut |_,_|true).unwrap();
+        let tail=std::fs::read(&trimmed.path).unwrap();
+        assert_eq!(&tail[44..],&actual[44+frames_to_samples(&p,start) as usize*6..]);
+        bus.muted=true;
+        Command::SetAudioBus{bus}.apply(&mut p).unwrap();
+        assert_eq!(p.duration(),frames);
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn audio_bus_stereo_mix_preview_matches_real_wav_export() {
+        let dir=std::env::temp_dir().join(format!("picasso-bus-wave-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p=Project::start("Submix");
+        let frames=p.fps.nominal();
+        let a=p.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap().id;
+        let Outcome::Track(b)=Command::AddTrack{kind:TrackKind::Audio}.apply(&mut p).unwrap() else { panic!("track") };
+        let Outcome::Track(c)=Command::AddTrack{kind:TrackKind::Audio}.apply(&mut p).unwrap() else { panic!("track") };
+        for (i,(track,level)) in [(a,0.1),(b,0.2),(c,0.3)].into_iter().enumerate() {
+            let path=dir.join(format!("source{i}.wav"));
+            std::fs::write(&path,picasso_audio::recorder::wav_file(&vec![level;96_000],48_000).unwrap()).unwrap();
+            let Outcome::Media(media)=Command::AddMedia{name:format!("source{i}"),source:MediaSource::Audio{path:path.to_string_lossy().into_owned()},length:Some(frames),default_duration:frames}.apply(&mut p).unwrap() else { panic!("media") };
+            Command::AddClip{track,media,start:0,duration:Some(frames),with_sound:false}.apply(&mut p).unwrap();
+        }
+        Command::AddAudioBus{name:"Dialogue".into()}.apply(&mut p).unwrap();
+        Command::AddAudioBus{name:"Program".into()}.apply(&mut p).unwrap();
+        let child=p.audio_buses[0].id;let parent=p.audio_buses[1].id;
+        let mut bus=p.audio_bus(child).unwrap().clone();
+        bus.parent=Some(parent);bus.pan=0.5;
+        Command::SetAudioBus{bus}.apply(&mut p).unwrap();
+        let mut bus=p.audio_bus(parent).unwrap().clone();bus.gain_db = -6.0206;
+        Command::SetAudioBus{bus}.apply(&mut p).unwrap();
+        Command::SetTrackOutputBus{track:a,bus:Some(child)}.apply(&mut p).unwrap();
+        Command::SetTrackOutputBus{track:b,bus:Some(parent)}.apply(&mut p).unwrap();
+        let pool=picasso_audio::AudioPool::new(||{});
+        let source=picasso_audio::Offline(&pool);
+        let plan=picasso_audio::plan(&p);
+        let mut mixer=picasso_audio::Mixer::new();
+        let mut preview=vec![0.0;96_000];
+        for (i,chunk) in preview.chunks_mut(4800*2).enumerate() {
+            assert!(mixer.mix(&plan,&source,i as u64*4800,chunk));
+        }
+        assert!((preview[0]-0.425).abs()<1e-4 && (preview[1]-0.45).abs()<1e-4,"{:?}",&preview[..2]);
+        let settings=Settings{preset:Preset::Wav,path:dir.join("output.wav"),start:0,end:frames,options:Options::default()};
+        render(&p,&MediaCache::new(),&settings,&mut |_,_|true).unwrap();
+        let actual=std::fs::read(&settings.path).unwrap();
+        let mut expected=Vec::new();
+        picasso_audio::encode_wav(picasso_audio::WavFormat::Pcm24,&preview,&mut expected);
+        assert_eq!(&actual[44..],expected.as_slice(),"same samples through preview and export");
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opted_in_fx_ring_out_is_audible_in_the_real_export_and_can_be_trimmed_or_bypassed() {
+        let dir = std::env::temp_dir().join(format!("picasso-fx-ringout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("pulse.wav");
+        // A short original tone just before the end of one second of audio. Echoes must occur
+        // after the edit's last frame, not merely in its existing leading/trailing silence.
+        let samples: Vec<f32> = (0..48_000).flat_map(|i| {
+            let x = if i >= 45_600 { (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5 } else { 0.0 };
+            [x,x]
+        }).collect();
+        std::fs::write(&input,picasso_audio::recorder::wav_file(&samples,48_000).unwrap()).unwrap();
+        let mut p = Project::start("Ring-out");
+        let track = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let frames = p.fps.nominal();
+        let Outcome::Media(media) = Command::AddMedia { name: "Pulse".into(), source: MediaSource::Audio { path: input.to_string_lossy().into_owned() }, length: Some(frames), default_duration: frames }.apply(&mut p).unwrap() else { panic!("media") };
+        Command::AddClip { track, media, start: 0, duration: Some(frames), with_sound: false }.apply(&mut p).unwrap();
+        let mut echo = AudioEffect::new(AudioEffectKind::Echo);
+        echo.params[0] = 250.0;
+        echo.params[1] = 0.4;
+        echo.params[2] = 1.0;
+        let mut fx = picasso_core::TrackFx::default();
+        fx.chain.push(echo);
+        Command::SetTrackFx { track, fx: fx.clone() }.apply(&mut p).unwrap();
+        assert_eq!(p.duration(), frames, "existing project lengths are unchanged by default");
+        fx.ring_out = true;
+        Command::SetTrackFx { track, fx: fx.clone() }.apply(&mut p).unwrap();
+        let extended = p.duration();
+        assert!(extended > frames && extended <= frames + p.fps.nominal()*10+1);
+        let before = frames_to_samples(&p,frames) as usize;
+        let export = |p: &Project, name: &str, end: u64| {
+            let s = Settings { preset: Preset::Wav, path: dir.join(name), start: 0, end, options: Options::default() };
+            render(p,&MediaCache::new(),&s,&mut |_,_| true).unwrap();
+            let bytes=std::fs::read(&s.path).unwrap();
+            assert_eq!(bytes.len(),44+frames_to_samples(p,end) as usize*6);
+            let data = &bytes[44..];
+            data.chunks_exact(3).map(|b| i32::from_le_bytes([0,b[0],b[1],b[2]]) as f32 / 2_147_483_648.0).collect::<Vec<_>>()
+        };
+        let wet = export(&p,"wet.wav",extended);
+        assert!(wet[before*2..].iter().any(|v| v.abs()>0.05),"real exported echo after the last clip");
+        assert!(wet[wet.len()-2..].iter().all(|v| v.abs()<1e-5),"bounded end is faded to silence");
+        // An In mark inside the tail must hear the preceding effect history, not fresh DSP silence.
+        let tail_in = frames + frames / 5;
+        let tail_settings = Settings { preset: Preset::Wav, path: dir.join("tail-only.wav"), start: tail_in, end: extended, options: Options::default() };
+        render(&p, &MediaCache::new(), &tail_settings, &mut |_, _| true).unwrap();
+        let tail_bytes = std::fs::read(&tail_settings.path).unwrap();
+        let source_bytes = std::fs::read(dir.join("wet.wav")).unwrap();
+        let offset = frames_to_samples(&p, tail_in) as usize * 6;
+        assert_eq!(&tail_bytes[44..], &source_bytes[44+offset..], "trimmed echo retains the exact earlier effect history");
+        let trimmed = export(&p,"trimmed.wav",frames);
+        assert_eq!(trimmed.len(),before*2);
+        assert_eq!(&wet[..trimmed.len()],&trimmed[..],"explicit trim preserves earlier samples");
+        fx.chain[0].enabled = false;
+        Command::SetTrackFx { track, fx: fx.clone() }.apply(&mut p).unwrap();
+        assert_eq!(p.duration(),frames,"bypass does not extend");
+        fx.chain[0].enabled = true;
+        fx.chain[0].params[2] = 0.0;
+        Command::SetTrackFx { track, fx: fx.clone() }.apply(&mut p).unwrap();
+        assert_eq!(p.duration(),frames,"dry mix does not extend");
+        fx.chain[0].params[2] = 1.0;
+        Command::SetTrackFx { track, fx }.apply(&mut p).unwrap();
+        Command::SetTrackMuted { track, muted: true }.apply(&mut p).unwrap();
+        assert_eq!(p.duration(),frames,"muted track does not extend");
+        let muted = export(&p,"muted.wav",frames);
+        assert!(muted.iter().all(|v|*v == 0.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod audio_automation_export_tests {
+    use super::*;
+    use picasso_core::{AudioEffect, AudioEffectKind, Command, MediaSource, Outcome, TrackKind};
+
+    #[test]
+    fn track_effect_automation_changes_the_actual_wav_render_and_trim_matches() {
+        let dir = std::env::temp_dir().join(format!("picasso-fx-automation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("constant.wav");
+        std::fs::write(&input,picasso_audio::recorder::wav_file(&vec![0.1;96_000],48_000).unwrap()).unwrap();
+        let mut p = Project::start("FX automation");
+        let track = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let frames=p.fps.nominal();
+        let Outcome::Media(media)=Command::AddMedia{name:"Test".into(),source:MediaSource::Audio{path:input.to_string_lossy().into_owned()},length:Some(frames),default_duration:frames}.apply(&mut p).unwrap() else { panic!("media") };
+        Command::AddClip{track,media,start:0,duration:Some(frames),with_sound:false}.apply(&mut p).unwrap();
+        let mut fx=picasso_core::TrackFx::default();
+        fx.chain.push(AudioEffect::new(AudioEffectKind::Limiter));
+        fx.set_effect_key(0,0,0,0.0);
+        fx.set_effect_key(0,0,48_000,12.0);
+        Command::SetTrackFx{track,fx}.apply(&mut p).unwrap();
+        let export=|name:&str,start:u64,end:u64| {
+            let s=Settings{preset:Preset::Wav,path:dir.join(name),start,end,options:Options::default()};
+            render(&p,&MediaCache::new(),&s,&mut |_,_|true).unwrap();
+            let bytes=std::fs::read(&s.path).unwrap();
+            bytes[44..].chunks_exact(3).map(|b| i32::from_le_bytes([0,b[0],b[1],b[2]]) as f32 / 2_147_483_648.0).collect::<Vec<_>>()
+        };
+        let full=export("full.wav",0,frames);
+        assert!((full[0]-0.1).abs()<0.005,"{}",full[0]);
+        assert!(full[full.len()-2]>0.37);
+        let start=frames/3;
+        let trim=export("trim.wav",start,frames);
+        let offset=frames_to_samples(&p,start) as usize*2;
+        assert_eq!(trim,&full[offset..],"same sampled automation position after a non-aligned range trim");
+        let _=std::fs::remove_dir_all(dir);
     }
 }

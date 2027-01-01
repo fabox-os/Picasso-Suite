@@ -6,8 +6,161 @@ use picasso_core::{
     AudioEffect, AudioEffectGroup, AudioEffectKind, Command, TrackFx, TrackId, TrackKind,
     EQ_RANGE_DB, MAX_CHAIN,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
 use crate::app::StudioApp;
+
+/// A saved preset restores the entire track's EQ, dynamics, effects and ordering.
+#[derive(Default)]
+pub(crate) struct AudioPresetPanel {
+    #[cfg(not(target_arch = "wasm32"))]
+    name: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    names: Option<Vec<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    status: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn audio_preset_dir() -> Option<PathBuf> {
+    crate::project_manager::data_dir().map(|d| d.join("presets").join("audio"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn preset_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    Some(dir.join(crate::effect_presets::file_name_with(name, "json")?))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PRESET_SIZE: u64 = 65_536;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list_audio_presets(dir: &Path) -> Vec<String> {
+    let mut list = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.take(1024).flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|v| v.strip_suffix(".json")) else {
+                continue;
+            };
+            if preset_path(dir, stem).is_some_and(|p| p == entry.path()) {
+                list.push(stem.to_owned());
+            }
+        }
+    }
+    list.sort();
+    list.truncate(500);
+    list
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_audio_preset(dir: &Path, name: &str, fx: &TrackFx) -> Result<(), String> {
+    let path = preset_path(dir, name).ok_or("Enter a valid preset name.")?;
+    let data = serde_json::to_vec_pretty(&fx.clone().sanitized()).map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_PRESET_SIZE {
+        return Err("The preset is too large.".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Never replace a preset without explicit approval. A fresh name is required.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "A preset with that name already exists. Choose another name.".into()
+            } else {
+                e.to_string()
+            }
+        })?;
+    if let Err(e) = file.write_all(&data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_audio_preset(dir: &Path, name: &str) -> Result<TrackFx, String> {
+    let path = preset_path(dir, name).ok_or("Invalid preset name.")?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_PRESET_SIZE {
+        return Err("Invalid or oversized preset file.".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PRESET_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_PRESET_SIZE {
+        return Err("The preset is too large.".into());
+    }
+    let fx: TrackFx = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(fx.sanitized())
+}
+
+impl AudioPresetPanel {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show(&mut self, ui: &mut Ui, fx: &mut TrackFx) -> bool {
+        let Some(dir) = audio_preset_dir() else {
+            ui.weak("Audio FX presets need the desktop app.");
+            return false;
+        };
+        let mut loaded_preset = false;
+        ui.collapsing("Track FX presets", |ui| {
+            let names = self.names.get_or_insert_with(|| list_audio_presets(&dir));
+            ui.horizontal(|ui| {
+                ui.menu_button("Load preset", |ui| {
+                    if names.is_empty() { ui.weak("No saved presets yet"); }
+                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        for name in names.iter() {
+                            if ui.button(name).clicked() {
+                                match load_audio_preset(&dir, name) {
+                                    Ok(loaded) => { *fx = loaded; loaded_preset = true; self.status = format!("Loaded {name}"); }
+                                    Err(e) => self.status = format!("Cannot load: {e}"),
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if ui.button("Refresh").clicked() { *names = list_audio_presets(&dir); }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("New preset name").desired_width(160.0).char_limit(100));
+                if ui.button("Save current").clicked() {
+                    match save_audio_preset(&dir, &self.name, fx) {
+                        Ok(()) => {
+                            self.status = format!("Saved {}", self.name.trim());
+                            self.name.clear();
+                            *names = list_audio_presets(&dir);
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+            });
+            ui.weak("Includes EQ, dynamics, effect chain and automation. Loading replaces the current track's effects (Undo to restore). Existing presets are not overwritten.");
+            if !self.status.is_empty() { ui.label(&self.status); }
+        });
+        loaded_preset
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn show(&mut self, ui: &mut Ui, _fx: &mut TrackFx) -> bool {
+        ui.weak("Audio FX presets need the desktop app.");
+        false
+    }
+}
 
 /// Which of the three the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +232,9 @@ impl StudioApp {
         };
         let before = fx.clone();
         let mut open = true;
+        let mut loaded_preset = false;
+        let play_sample = picasso_audio::frames_to_samples(self.project(), self.playhead);
+        let mut key_edit = false;
         egui::Window::new(format!("{name} - Audio FX"))
             .id(egui::Id::new("track_fx_window"))
             .open(&mut open)
@@ -91,16 +247,27 @@ impl StudioApp {
                     ui.selectable_value(&mut tab, FxTab::Effects, "Effects");
                 });
                 ui.separator();
+                loaded_preset = self.extra.audio_fx_presets.show(ui, &mut fx);
+                ui.separator();
                 match tab {
                     FxTab::Eq => eq_controls(ui, &mut fx),
                     FxTab::Dynamics => dynamics_controls(ui, &mut fx),
-                    FxTab::Effects => chain_controls(ui, &mut fx),
+                    FxTab::Effects => {
+                        key_edit = chain_controls(ui, &mut fx, play_sample);
+                    }
                 }
             });
         if fx != before {
-            self.run_gesture(ctx, Command::SetTrackFx { track, fx });
+            if loaded_preset || key_edit {
+                self.run(Command::SetTrackFx { track, fx });
+            } else {
+                self.run_gesture(ctx, Command::SetTrackFx { track, fx });
+            }
         }
         self.extra.track_fx = open.then_some((track, tab));
+        if !open {
+            self.extra.audio_fx_presets = AudioPresetPanel::default();
+        }
     }
 
     /// The effects of track `track`, for the strip's curve.
@@ -132,57 +299,106 @@ impl StudioApp {
 
 /// The sound effects of the track: each with its switch, its knobs and buttons to move or remove
 /// it, and a menu to add another.
-fn chain_controls(ui: &mut Ui, fx: &mut TrackFx) {
+pub(crate) fn chain_controls(ui: &mut Ui, fx: &mut TrackFx, play_sample: u64) -> bool {
+    let mut key_edit = false;
+    let tail = fx.natural_tail_seconds();
+    ui.add_enabled_ui(tail > 0.0 || fx.ring_out, |ui| {
+        ui.checkbox(
+            &mut fx.ring_out,
+            "Ring out after last clip (extend timeline)",
+        );
+    });
+    if fx.ring_out && tail > 0.0 {
+        ui.weak(format!(
+            "Up to {tail:.2} s of FX decay; explicit In/Out still trims output."
+        ));
+    } else if tail > 0.0 {
+        ui.weak(
+            "Audio FX decay is clipped at the existing timeline end unless ring-out is enabled.",
+        );
+    }
+    ui.separator();
     if fx.chain.is_empty() {
         ui.weak("No sound effects yet. Add one below, or from Effects > Audio FX.");
     }
     let count = fx.chain.len();
+    ui.weak(format!(
+        "Keyframes at {:.3} s · ◇ add / ◆ remove at playhead; keyed knobs interpolate linearly.",
+        play_sample as f64 / f64::from(picasso_audio::SAMPLE_RATE)
+    ));
     let mut remove = None;
     let mut swap = None;
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for (i, effect) in fx.chain.iter_mut().enumerate() {
-            ui.push_id(i, |ui| {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut effect.enabled, "");
-                    ui.label(egui::RichText::new(effect.kind.label()).strong());
-                    ui.weak(effect.kind.group().label());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                        if ui.add_enabled(i + 1 < count, egui::Button::new("Down").small()).clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        if ui.add_enabled(i > 0, egui::Button::new("Up").small()).clicked() {
-                            swap = Some((i - 1, i));
-                        }
-                        if ui.small_button("Reset").clicked() {
-                            *effect = AudioEffect {
-                                enabled: effect.enabled,
-                                ..AudioEffect::new(effect.kind)
-                            };
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .show(ui, |ui| {
+            for i in 0..count {
+                let mut effect = fx.chain[i];
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut effect.enabled, "");
+                        ui.label(egui::RichText::new(effect.kind.label()).strong());
+                        ui.weak(effect.kind.group().label());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            if ui
+                                .add_enabled(i + 1 < count, egui::Button::new("Down").small())
+                                .clicked()
+                            {
+                                swap = Some((i, i + 1));
+                            }
+                            if ui
+                                .add_enabled(i > 0, egui::Button::new("Up").small())
+                                .clicked()
+                            {
+                                swap = Some((i - 1, i));
+                            }
+                            if ui.small_button("Reset").clicked() {
+                                effect = AudioEffect { enabled: effect.enabled, ..AudioEffect::new(effect.kind) };
+                                fx.clear_effect_keys(i);
+                                key_edit = true;
+                            }
+                        });
+                    });
+                    ui.add_enabled_ui(effect.enabled, |ui| {
+                        for (knob, spec) in effect.kind.params().iter().enumerate() {
+                            ui.push_id(knob, |ui| {
+                                let lane = fx.lane(i, knob);
+                                let keyed = lane.is_some();
+                                let key_here = lane.is_some_and(|lane| lane.keys.binary_search_by_key(&play_sample, |k| k.sample).is_ok());
+                                let mut value = lane.and_then(|lane| lane.value_at(play_sample)).unwrap_or(effect.params[knob]);
+                                ui.horizontal(|ui| {
+                                    if ui.add(egui::Slider::new(&mut value, spec.min..=spec.max).logarithmic(spec.log).text(spec.label).suffix(spec.unit)).changed() {
+                                        if keyed { let _ = fx.set_effect_key(i, knob, play_sample, value); }
+                                        else { effect.params[knob] = value; }
+                                    }
+                                    let can_add = key_here || fx.lane(i,knob).is_none_or(|lane| lane.keys.len() < picasso_core::MAX_AUDIO_FX_KEYS);
+                                    if ui.add_enabled(can_add, egui::Button::new(if key_here { "◆" } else { "◇" }).small()).on_hover_text(if key_here { "Remove keyframe at playhead" } else { "Add keyframe at playhead" }).clicked() {
+                                        if key_here { fx.remove_effect_key(i,knob,play_sample); }
+                                        else { let _ = fx.set_effect_key(i,knob,play_sample,value); }
+                                        key_edit = true;
+                                    }
+                                    if keyed && ui.small_button("Clear").on_hover_text("Remove all keyframes for this knob (Undo to restore)").clicked() {
+                                        fx.clear_effect_lane(i,knob);
+                                        effect.params[knob] = value;
+                                        key_edit = true;
+                                    }
+                                });
+                            });
                         }
                     });
+                    ui.separator();
                 });
-                ui.add_enabled_ui(effect.enabled, |ui| {
-                    for (value, spec) in effect.params.iter_mut().zip(effect.kind.params()) {
-                        ui.add(
-                            egui::Slider::new(value, spec.min..=spec.max)
-                                .logarithmic(spec.log)
-                                .text(spec.label)
-                                .suffix(spec.unit),
-                        );
-                    }
-                });
-                ui.separator();
-            });
-        }
-    });
+                fx.chain[i] = effect;
+            }
+        });
     if let Some(i) = remove {
-        fx.chain.remove(i);
-    }
-    if let Some((a, b)) = swap {
-        fx.chain.swap(a, b);
+        fx.remove_effect(i);
+        key_edit = true;
+    } else if let Some((a, b)) = swap {
+        fx.swap_effects(a, b);
+        key_edit = true;
     }
     ui.add_enabled_ui(fx.chain.len() < MAX_CHAIN, |ui| {
         ui.menu_button("Add sound effect", |ui| {
@@ -198,9 +414,10 @@ fn chain_controls(ui: &mut Ui, fx: &mut TrackFx) {
             }
         });
     });
+    key_edit
 }
 
-fn eq_controls(ui: &mut Ui, fx: &mut TrackFx) {
+pub(crate) fn eq_controls(ui: &mut Ui, fx: &mut TrackFx) {
     let eq = &mut fx.eq;
     ui.checkbox(&mut eq.enabled, "EQ on");
     let (rect, _) = ui.allocate_exact_size(egui::vec2(340.0, 120.0), Sense::hover());
@@ -219,7 +436,8 @@ fn eq_controls(ui: &mut Ui, fx: &mut TrackFx) {
             [pos2(x, rect.top()), pos2(x, rect.bottom())],
             Stroke::new(1.0, Color32::from_gray(45)),
         );
-        crate::i18n::paint_text(&painter,
+        crate::i18n::paint_text(
+            &painter,
             pos2(x + 3.0, rect.bottom() - 3.0),
             egui::Align2::LEFT_BOTTOM,
             if hz >= 1000.0 {
@@ -281,7 +499,7 @@ fn eq_controls(ui: &mut Ui, fx: &mut TrackFx) {
     });
 }
 
-fn dynamics_controls(ui: &mut Ui, fx: &mut TrackFx) {
+pub(crate) fn dynamics_controls(ui: &mut Ui, fx: &mut TrackFx) {
     let c = &mut fx.dynamics;
     ui.checkbox(&mut c.enabled, "Compressor on");
     // The transfer curve: input level across, output level up, -60 to 0 dB.
@@ -349,4 +567,35 @@ fn dynamics_controls(ui: &mut Ui, fx: &mut TrackFx) {
                 .suffix(" dB"),
         );
     });
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn audio_fx_presets_keep_chain_eq_and_dynamics_without_overwriting() {
+        let dir =
+            std::env::temp_dir().join(format!("picasso-audio-preset-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut fx = TrackFx::default();
+        fx.eq.enabled = true;
+        fx.eq.mid_gain = 4.0;
+        fx.dynamics.enabled = true;
+        fx.dynamics.threshold = -16.0;
+        fx.chain.push(AudioEffect::new(AudioEffectKind::ALL[0]));
+        fx.chain.push(AudioEffect {
+            enabled: false,
+            ..AudioEffect::new(AudioEffectKind::ALL[1])
+        });
+        assert!(save_audio_preset(&dir, "Dialogue Mix", &fx).is_ok());
+        assert_eq!(list_audio_presets(&dir), ["Dialogue-Mix"]);
+        assert_eq!(load_audio_preset(&dir, "Dialogue-Mix").unwrap(), fx);
+        assert!(save_audio_preset(&dir, "Dialogue Mix", &TrackFx::default()).is_err());
+        assert_eq!(load_audio_preset(&dir, "Dialogue-Mix").unwrap(), fx);
+        assert!(save_audio_preset(&dir, "..", &fx).is_err());
+        std::fs::write(dir.join("Invalid.json"), "not json").unwrap();
+        assert!(load_audio_preset(&dir, "Invalid").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -207,6 +207,7 @@ fn sheets() {
             source: MediaSource::Generator {
                 pattern: kind,
                 colors: kind.default_colors(),
+                settings: Default::default(),
             },
             length: None,
             default_duration: 96,

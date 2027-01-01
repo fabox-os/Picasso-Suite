@@ -3,7 +3,7 @@
 //! and turned with the mouse.
 
 use super::*;
-use picasso_color::{PowerWindow, Qualifier, WindowShape, MAX_WINDOWS};
+use picasso_color::{PowerWindow, Qualifier, WindowShape, MAX_WINDOWS, MAX_WINDOW_POINTS};
 use picasso_core::{ClipId, MediaSource};
 
 /// The palette shown under the clips, in place of the wheels.
@@ -11,6 +11,19 @@ use picasso_core::{ClipId, MediaSource};
 pub(crate) enum Palette {
     #[default]
     Wheels,
+    Log,
+    Tonal,
+    Mixer,
+    Warp,
+    Key,
+    Cst,
+    Match,
+    Subject,
+    Depth,
+    Tracker,
+    Sizing,
+    Motion,
+    Blur,
     Qualifier,
     Window,
 }
@@ -22,6 +35,7 @@ pub(crate) enum WindowDrag {
     Width,
     Height,
     Rotate,
+    Point(usize),
 }
 
 const ACCENT: Color32 = Color32::from_rgb(214, 128, 60);
@@ -461,7 +475,7 @@ impl StudioApp {
     /// off, inverted, deleted), and the chosen window's transform.
     pub(super) fn color_window(&mut self, ui: &mut Ui, ctx: &Context, c: &Cv) {
         c.band(3.0, 633.0, 1053.0, PAGE_BAR, BG);
-        let reset = self.palette_header(ui, c, "Window");
+        let reset = self.palette_header(ui, c, if self.color.palette==Palette::Tracker {"Tracker - Power Windows"}else{"Window"});
         let Some((id, node, before)) = self.edited_node() else {
             c.text(
                 528.0,
@@ -479,6 +493,7 @@ impl StudioApp {
             grade.windows.clear();
         }
         // What the window tracking reads: the clip's file and how many frames it has.
+        #[cfg(not(target_arch = "wasm32"))]
         let media_path = self
             .project()
             .clip(id)
@@ -491,12 +506,15 @@ impl StudioApp {
 
         // Adding windows.
         let shapes = [
-            (WindowShape::Linear, Icon::FxRectMask, 40.0),
-            (WindowShape::Circle, Icon::FxEllipseMask, 130.0),
-            (WindowShape::Gradient, Icon::FxCurves, 220.0),
+            (WindowShape::Linear, Icon::FxRectMask, 28.0),
+            (WindowShape::Circle, Icon::FxEllipseMask, 82.0),
+            (WindowShape::Gradient, Icon::FxCurves, 136.0),
+            (WindowShape::Polygon, Icon::FxPolyMask, 190.0),
+            (WindowShape::BSpline, Icon::Spline, 244.0),
+            (WindowShape::Brush, Icon::FxPaint, 298.0),
         ];
         for (shape, icon, x) in shapes {
-            let rect = c.rect(x - 38.0, 645.0, x + 38.0, 700.0);
+            let rect = c.rect(x - 25.0, 645.0, x + 25.0, 700.0);
             let resp = ui
                 .interact(
                     rect,
@@ -611,8 +629,131 @@ impl StudioApp {
 
         // The transform of the chosen window.
         let chosen = self.color.window;
+        let serial = grade.mode==picasso_color::NodeMode::Serial;
+        let matte_alpha=&mut grade.matte_alpha;
         if let Some(w) = grade.windows.get_mut(chosen) {
             ui.push_id(("window_transform", chosen), |ui| {
+                if w.shape == WindowShape::Raster {
+                    c.label(360.0,660.0,Align2::LEFT_CENTER,"Subject matte",16.0,TEXT,true);
+                    c.label(380.0,692.0,Align2::LEFT_CENTER,"Saved from the decoded reference picture; no external model is needed to render.",13.0,LABEL,false);
+                    c.label(380.0,725.0,Align2::LEFT_CENTER,"Feather",14.0,TEXT,false);
+                    if let Some(v)=value_box(ui,c,("subject_feather",chosen),(560.0,712.0,720.0,744.0),w.softness*100.,&format!("{:.1}%",w.softness*100.),0.25,0.){w.softness=(v/100.).clamp(0.,1.);}
+                    if serial && text_button(ui,c,"matte_cutout",(750.0,710.0,1032.0,746.0),"Use mask as alpha cutout",*matte_alpha) {
+                        *matte_alpha=!*matte_alpha;
+                        if *matte_alpha {self.color.highlight=false;}
+                    }
+                    c.label(380.0,775.0,Align2::LEFT_CENTER,"Cutout: place this clip above an overlay; Invert keeps the background.",13.0,LABEL,false);
+                    if let Some(seq)=&w.raster_sequence {
+                        let status=if seq.is_empty(){"No analysed frame remains after trimming".into()}else{
+                            format!("AI-inferred clip frames {}–{} ({} exact masks)",seq.start_frame+1,seq.start_frame+seq.len() as u64,seq.len())
+                        };
+                        c.label(380.0,865.0,Align2::LEFT_CENTER,&status,13.0,LABEL,false);
+                        c.label(380.0,895.0,Align2::LEFT_CENTER,"Outside range: no grade correction; alpha cutout is transparent",13.0,LABEL,false);
+                        if text_button(ui,c,"raster_clear_sequence",(380.0,805.0,690.0,841.0),"Clear range (static reference)",false){w.raster_sequence=None;}
+                        return;
+                    }
+                    #[cfg(not(target_arch="wasm32"))]
+                    {
+                        let tracking=self.raster_tracking();
+                        let text=if tracking{"Tracking…"}else{"Track matte motion"};
+                        if text_button(ui,c,"raster_track",(380.0,805.0,630.0,841.0),text,tracking)&&!tracking{self.start_raster_tracking(ctx,id,node,chosen);}
+                        if tracking&&text_button(ui,c,"raster_track_cancel",(650.0,805.0,780.0,841.0),"Cancel",false){self.cancel_raster_tracking();}
+                        if !tracking && w.raster_motion.is_some() && text_button(ui,c,"raster_clear_track",(650.0,805.0,890.0,841.0),"Clear motion",false){self.clear_raster_tracking(id,node,chosen);}
+                        let status=w.raster_motion.as_ref().map(|m|format!("{} motion • {} measured frames; outside range no correction",m.mode.label(),m.matrices.len())).unwrap_or_else(||"Untracked: static matte across the clip".into());
+                        c.label(380.0,865.0,Align2::LEFT_CENTER,&status,13.0,LABEL,false);
+                        let reference=w.raster_reference_frame.map(|f|format!("Reference: clip frame {}",f+1)).unwrap_or_else(||"No saved anchor: current frame will be the assumed reference".into());
+                        c.label(380.0,895.0,Align2::LEFT_CENTER,&reference,13.0,LABEL,false);
+                    }
+                    return;
+                }
+                if w.shape == WindowShape::Brush {
+                    c.label(
+                        360.0,
+                        660.0,
+                        Align2::LEFT_CENTER,
+                        "Paint mask",
+                        16.0,
+                        TEXT,
+                        true,
+                    );
+                    for (i, (label, value)) in [
+                        ("Brush diameter", w.size[0] * 100.0),
+                        ("Feather", w.softness * 100.0),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let x = 380.0 + i as f32 * 220.0;
+                        c.label(
+                            x + 75.0,
+                            700.0,
+                            Align2::CENTER_CENTER,
+                            label,
+                            14.0,
+                            LABEL,
+                            false,
+                        );
+                        if let Some(v) = value_box(
+                            ui,
+                            c,
+                            ("brush_value", i),
+                            (x, 714.0, x + 150.0, 746.0),
+                            value,
+                            &format!("{value:.1}%"),
+                            0.25,
+                            if i == 0 { 8.0 } else { 20.0 },
+                        ) {
+                            if i == 0 {
+                                w.size[0] = (v / 100.0).clamp(0.005, 0.25);
+                            } else {
+                                w.softness = (v / 100.0).clamp(0.0, 1.0);
+                            }
+                        }
+                    }
+                    if text_button(
+                        ui,
+                        c,
+                        "brush_remove",
+                        (380.0, 780.0, 565.0, 815.0),
+                        "Remove last stroke",
+                        false,
+                    ) {
+                        w.remove_brush_stroke();
+                    }
+                    if text_button(
+                        ui,
+                        c,
+                        "brush_clear",
+                        (590.0, 780.0, 740.0, 815.0),
+                        "Clear paint",
+                        false,
+                    ) {
+                        w.points.clear();
+                    }
+                    c.label(
+                        380.0,
+                        860.0,
+                        Align2::LEFT_CENTER,
+                        "Draw on the viewer • right-click removes last stroke",
+                        14.0,
+                        LABEL,
+                        false,
+                    );
+                    c.label(
+                        380.0,
+                        900.0,
+                        Align2::LEFT_CENTER,
+                        &format!(
+                            "{} / {} brush samples",
+                            w.points.len(),
+                            picasso_color::MAX_BRUSH_POINTS
+                        ),
+                        14.0,
+                        LABEL,
+                        false,
+                    );
+                    return;
+                }
                 c.label(
                     360.0,
                     660.0,
@@ -622,25 +763,38 @@ impl StudioApp {
                     TEXT,
                     true,
                 );
-                let tracking = self.window_tracking();
-                if text_button(
-                    ui,
-                    c,
-                    "window_track",
-                    (860.0, 648.0, 1000.0, 676.0),
-                    if tracking { "Tracking..." } else { "Track" },
-                    tracking,
-                ) && !tracking
+                #[cfg(not(target_arch = "wasm32"))]
                 {
-                    self.start_window_tracking(
-                        ctx,
-                        id,
-                        node,
-                        chosen,
-                        media_path.clone(),
-                        w.clone(),
-                    );
+                    let tracking = self.window_tracking();
+                    if text_button(
+                        ui,
+                        c,
+                        "window_track",
+                        (860.0, 648.0, 1000.0, 676.0),
+                        if tracking { "Tracking..." } else { "Track" },
+                        tracking,
+                    ) && !tracking
+                    {
+                        self.start_window_tracking(
+                            ctx,
+                            id,
+                            node,
+                            chosen,
+                            media_path.clone(),
+                            w.clone(),
+                        );
+                    }
                 }
+                #[cfg(target_arch = "wasm32")]
+                c.label(
+                    860.0,
+                    660.0,
+                    Align2::LEFT_CENTER,
+                    "Tracking: desktop only",
+                    14.0,
+                    LABEL,
+                    false,
+                );
                 let fields: [(&str, f32, f32, f32); 6] = [
                     ("Size X", w.size[0] * 100.0, 0.25, 40.0),
                     ("Size Y", w.size[1] * 100.0, 0.25, 50.0),
@@ -685,7 +839,11 @@ impl StudioApp {
                     380.0,
                     935.0,
                     Align2::LEFT_CENTER,
-                    "Drag the window in the viewer to move it, its handles to size and turn it",
+                    if w.shape.is_path() {
+                        "Drag points • double-click adds a point • right-click removes"
+                    } else {
+                        "Drag the window in the viewer to move it, its handles to size and turn it"
+                    },
                     14.0,
                     LABEL,
                     false,
@@ -704,7 +862,7 @@ impl StudioApp {
         if before.windows.is_empty() {
             return;
         }
-        let editing = self.color.palette == Palette::Window && self.color.picker.is_none();
+        let editing = matches!(self.color.palette, Palette::Window | Palette::Tracker) && self.color.picker.is_none();
         let chosen = self.color.window.min(before.windows.len() - 1);
         let painter = c.p.with_clip_rect(shown);
         let (w, h) = (shown.width(), shown.height());
@@ -717,6 +875,7 @@ impl StudioApp {
             )
         };
         for (i, win) in before.windows.iter().enumerate() {
+            if win.shape==WindowShape::Raster {continue;}
             let lit = editing && i == chosen;
             let color = if !win.enabled {
                 Color32::from_gray(110)
@@ -725,9 +884,34 @@ impl StudioApp {
             } else {
                 Color32::from_gray(190)
             };
+            if win.shape == WindowShape::Brush {
+                let diameter = (win.size[0] * w.min(h)).max(1.0);
+                for stroke in win.points.split(|p| *p == picasso_color::BRUSH_BREAK) {
+                    let points: Vec<_> = stroke
+                        .iter()
+                        .map(|p| pos2(shown.left() + p[0] * w, shown.top() + p[1] * h))
+                        .collect();
+                    if let Some(first) = points.first() {
+                        painter.circle_filled(*first, diameter / 2.0, color.gamma_multiply(0.22));
+                    }
+                    if points.len() > 1 {
+                        painter.add(egui::Shape::line(
+                            points.clone(),
+                            Stroke::new(diameter, color.gamma_multiply(0.22)),
+                        ));
+                        painter.add(egui::Shape::line(points, Stroke::new(1.25, color)));
+                    }
+                }
+                continue;
+            }
             let (rx, ry) = (win.size[0] * w / 2.0, win.size[1] * h / 2.0);
             let outline = |scale: f32| -> Vec<Pos2> {
                 match win.shape {
+                    WindowShape::Polygon | WindowShape::BSpline => win
+                        .path_outline()
+                        .into_iter()
+                        .map(|[a, b]| to_screen(win, a * rx * scale, b * ry * scale))
+                        .collect(),
                     WindowShape::Circle => (0..64)
                         .map(|k| {
                             let t = k as f32 / 64.0 * std::f32::consts::TAU;
@@ -784,6 +968,22 @@ impl StudioApp {
                 }
             }
             if lit {
+                if win.shape.is_path() {
+                    let points: Vec<_> = win
+                        .points
+                        .iter()
+                        .map(|[a, b]| to_screen(win, a * rx, b * ry))
+                        .collect();
+                    if win.shape == WindowShape::BSpline && points.len() >= 3 {
+                        painter.add(egui::Shape::closed_line(
+                            points.clone(),
+                            Stroke::new(1.0, ACCENT.gamma_multiply(0.65)),
+                        ));
+                    }
+                    for p in points {
+                        painter.rect_filled(Rect::from_center_size(p, vec2(7.0, 7.0)), 1.0, ACCENT);
+                    }
+                }
                 painter.circle_filled(to_screen(win, 0.0, 0.0), 3.5, color);
                 for (u, v) in [(rx, 0.0), (0.0, ry), (0.0, -ry - 18.0)] {
                     painter.circle_stroke(to_screen(win, u, v), 5.0, Stroke::new(1.5, color));
@@ -796,6 +996,47 @@ impl StudioApp {
         let Some(win) = before.windows.get(chosen).cloned() else {
             return;
         };
+        if win.shape == WindowShape::Raster {return;}
+        if win.shape == WindowShape::Brush {
+            let resp = ui
+                .interact(
+                    shown,
+                    ui.id().with("brush_overlay"),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
+            let point = |at: Pos2| {
+                [
+                    (at.x - shown.left()) / w.max(1.0),
+                    (at.y - shown.top()) / h.max(1.0),
+                ]
+            };
+            let mut grade = before.clone();
+            let edit = &mut grade.windows[chosen];
+            if resp.secondary_clicked() {
+                edit.remove_brush_stroke();
+            } else if resp.drag_started() {
+                if let Some(at) = ctx
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| resp.interact_pointer_pos())
+                {
+                    edit.brush_point(point(at), true);
+                }
+                if let Some(at) = resp.interact_pointer_pos() {
+                    edit.brush_point(point(at), false);
+                }
+            } else if resp.dragged() || resp.drag_stopped() {
+                if let Some(at) = resp.interact_pointer_pos() {
+                    edit.brush_point(point(at), false);
+                }
+            } else if resp.clicked() {
+                if let Some(at) = resp.interact_pointer_pos() {
+                    edit.brush_point(point(at), true);
+                }
+            }
+            self.commit_node(ctx, id, node, &before, grade);
+            return;
+        }
         let (rx, ry) = (win.size[0] * w / 2.0, win.size[1] * h / 2.0);
         let resp = ui
             .interact(
@@ -804,10 +1045,66 @@ impl StudioApp {
                 Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::Move);
+        let closest_point = |at: Pos2| {
+            win.points
+                .iter()
+                .enumerate()
+                .filter(|_| win.shape.is_path())
+                .map(|(i, [a, b])| (i, to_screen(&win, a * rx, b * ry).distance(at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, d)| *d < 12.0)
+                .map(|(i, _)| i)
+        };
+        let local = |at: Pos2| {
+            let d = at - to_screen(&win, 0.0, 0.0);
+            let (s, co) = win.rotation.to_radians().sin_cos();
+            [
+                ((d.x * co + d.y * s) / rx.max(0.5)).clamp(-2.0, 2.0),
+                ((-d.x * s + d.y * co) / ry.max(0.5)).clamp(-2.0, 2.0),
+            ]
+        };
+        if win.shape.is_path() && (resp.double_clicked() || resp.secondary_clicked()) {
+            if let Some(at) = resp.interact_pointer_pos() {
+                let mut grade = before.clone();
+                if let Some(edit) = grade.windows.get_mut(chosen) {
+                    if resp.secondary_clicked() && edit.points.len() > win.shape.min_points() {
+                        if let Some(i) = closest_point(at) {
+                            edit.points.remove(i);
+                        }
+                    } else if resp.double_clicked() && edit.points.len() < MAX_WINDOW_POINTS {
+                        // Insert at the nearest control-polygon edge, maintaining path order.
+                        let nearest = (0..win.points.len())
+                            .map(|i| {
+                                let a = win.points[i];
+                                let b = win.points[(i + 1) % win.points.len()];
+                                let pa = to_screen(&win, a[0] * rx, a[1] * ry);
+                                let pb = to_screen(&win, b[0] * rx, b[1] * ry);
+                                let d = pb - pa;
+                                let t =
+                                    ((at - pa).dot(d) / d.length_sq().max(0.01)).clamp(0.0, 1.0);
+                                (i, (pa + d * t).distance(at))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(i, _)| i + 1)
+                            .unwrap_or(0);
+                        edit.points.insert(nearest, local(at));
+                    }
+                }
+                self.commit_node(ctx, id, node, &before, grade);
+            }
+            return;
+        }
         if resp.drag_started() {
-            let at = resp.interact_pointer_pos().unwrap_or(shown.center());
+            // A fast drag can cross egui's movement threshold well away from its original
+            // control handle. Use the actual pointer-down position to choose the handle.
+            let at = ctx
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| resp.interact_pointer_pos())
+                .unwrap_or(shown.center());
             let near = |u: f32, v: f32| to_screen(&win, u, v).distance(at) < 12.0;
-            self.color.window_drag = Some(if near(0.0, -ry - 18.0) {
+            self.color.window_drag = Some(if let Some(index) = closest_point(at) {
+                WindowDrag::Point(index)
+            } else if near(0.0, -ry - 18.0) {
                 WindowDrag::Rotate
             } else if near(rx, 0.0) {
                 WindowDrag::Width
@@ -844,7 +1141,145 @@ impl StudioApp {
             WindowDrag::Width => edit.size[0] = (2.0 * u.abs() / w.max(1.0)).max(0.005),
             WindowDrag::Height => edit.size[1] = (2.0 * v.abs() / h.max(1.0)).max(0.005),
             WindowDrag::Rotate => edit.rotation = d.y.atan2(d.x).to_degrees() + 90.0,
+            WindowDrag::Point(index) => {
+                if let Some(point) = edit.points.get_mut(index) {
+                    *point = local(at);
+                }
+            }
         }
         self.commit_node(ctx, id, node, &before, grade);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn painting_in_viewer_creates_a_real_undoable_brush_stroke() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.load_demo();
+        app.go_to(2);
+        let id = app.current_clip().unwrap();
+        app.add_window_from_effects(WindowShape::Brush);
+        let shown = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 300.0));
+        let origin = pos2(150.0, 150.0);
+        let target = pos2(300.0, 200.0);
+        let event = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (i, events) in [
+            vec![],
+            vec![egui::Event::PointerMoved(origin), event(origin, true)],
+            vec![egui::Event::PointerMoved(target)],
+            vec![event(target, false)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                    time: Some(i as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = ui.painter().clone();
+                    let screen = Screen {
+                        o: Pos2::ZERO,
+                        h: 600.0,
+                        warp: Default::default(),
+                    };
+                    let c = Cv::new(&painter, &screen);
+                    app.window_overlay(ui, &ctx, &c, shown);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let brush = &app.project().clip(id).unwrap().1.grade.windows[0];
+        assert!(
+            brush.points.len() >= 2,
+            "real mouse drag must store endpoints"
+        );
+        assert!(brush.value(100.0, 65.0, 400.0, 300.0) > 0.5);
+        assert!(brush.value(390.0, 290.0, 400.0, 300.0) < 0.01);
+        app.session.end_gesture();
+        assert!(app.session.undo());
+        assert!(app.project().clip(id).unwrap().1.grade.windows[0]
+            .points
+            .is_empty());
+    }
+
+    #[test]
+    fn polygon_vertex_fast_drag_moves_only_the_selected_point() {
+        let ctx = Context::default();
+        let mut app = StudioApp::new(&ctx);
+        app.manager.open = false;
+        app.load_demo();
+        app.go_to(2);
+        let id = app.current_clip().unwrap();
+        app.add_window_from_effects(WindowShape::Polygon);
+        let original = app.project().clip(id).unwrap().1.grade.windows[0].clone();
+        let shown = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 300.0));
+        let origin = pos2(
+            shown.left()
+                + original.center[0] * shown.width()
+                + original.points[0][0] * original.size[0] * shown.width() / 2.0,
+            shown.top()
+                + original.center[1] * shown.height()
+                + original.points[0][1] * original.size[1] * shown.height() / 2.0,
+        );
+        let target = origin + vec2(30.0, 18.0);
+        let event = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (i, events) in [
+            vec![],
+            vec![egui::Event::PointerMoved(origin), event(origin, true)],
+            vec![egui::Event::PointerMoved(target)],
+            vec![event(target, false)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                    time: Some(i as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = ui.painter().clone();
+                    let screen = Screen {
+                        o: Pos2::ZERO,
+                        h: 600.0,
+                        warp: Default::default(),
+                    };
+                    let c = Cv::new(&painter, &screen);
+                    app.window_overlay(ui, &ctx, &c, shown);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let now = &app.project().clip(id).unwrap().1.grade.windows[0];
+        assert_eq!(
+            now.center, original.center,
+            "the polygon did not move as a whole"
+        );
+        assert_eq!(&now.points[1..], &original.points[1..]);
+        assert!(now.points[0][0] > original.points[0][0] + 0.2);
+        assert!(now.points[0][1] > original.points[0][1] + 0.1);
+        assert!(app.session.undo());
+        assert_eq!(app.project().clip(id).unwrap().1.grade.windows[0], original);
     }
 }

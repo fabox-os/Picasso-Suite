@@ -1,0 +1,10 @@
+Shortcut preset|Snarveiforvalg
+Custom shortcuts|Egne snarveier
+Picasso default|Picasso standard
+Resolve-style essentials|Resolve-lignende grunntaster
+Beginner-safe|Trygt for nybegynnere
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|Delete etterlater et hull; Shift+Delete lukker det.
+Apply preset and replace current shortcuts?|Bruke forvalget og erstatte snarveiene?
+Apply preset|Bruk forvalg
+Current page|Aktuell side
+Open workspace|Åpne arbeidsområde

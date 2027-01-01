@@ -1,0 +1,10 @@
+Shortcut preset|Preset ng shortcut
+Custom shortcuts|Sariling mga shortcut
+Picasso default|Picasso default
+Resolve-style essentials|Mga batayang estilo Resolve
+Beginner-safe|Ligtas sa baguhan
+Beginner-safe: Delete leaves a gap; Shift+Delete ripples.|May puwang ang Delete; isinasara ito ng Shift+Delete.
+Apply preset and replace current shortcuts?|Ilapat ang preset at palitan ang mga shortcut?
+Apply preset|Ilapat ang preset
+Current page|Kasalukuyang pahina
+Open workspace|Buksan ang workspace

@@ -1,0 +1,19 @@
+Optimised Media|Media đã tối ưu
+Use optimised media|Dùng media đã tối ưu
+Optimised|Đã tối ưu
+Waiting|Đang chờ
+Not optimised|Chưa tối ưu
+Read as it is|Dùng bản gốc
+Optimise All|Tối ưu tất cả
+Cancel|Hủy
+Delete Copies|Xóa bản sao
+Delete All|Xóa tất cả
+Small copies of the video files of the media pool that decode quickly, so the timeline and the viewer keep up. They are kept in the data folder and shared by every project; exports read the originals unless the Deliver page says otherwise.|Các bản sao nhỏ của tệp video trong kho media được giải mã nhanh để dòng thời gian và trình xem luôn mượt mà. Chúng được lưu trong thư mục dữ liệu và dùng chung cho mọi dự án; khi xuất, chương trình sử dụng bản gốc trừ khi có thiết lập khác trên trang Deliver.
+The viewer plays the copies when there are any|Trình xem phát các bản sao nếu có
+The media pool has no video files.|Kho media không có tệp video.
+Optimising... {}%|Đang tối ưu... {}%
+Makes a copy of every video in the media pool|Tạo bản sao của mọi video trong kho media
+Stops making copies; the ones already made are kept|Dừng tạo bản sao; giữ lại các bản đã hoàn thành
+Deletes the copies of this project's video files|Xóa bản sao của các tệp video trong dự án này
+Deletes every optimised copy, for every project|Xóa tất cả bản sao đã tối ưu của mọi dự án
+Kept in {}|Lưu tại {}

@@ -12,5 +12,8 @@ picasso-color.workspace = true
 image.workspace = true
 ab_glyph = "0.2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+picasso-ofx = { path = "../picasso-ofx" }
+
 [lints]
 workspace = true
