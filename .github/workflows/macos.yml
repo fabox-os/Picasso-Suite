@@ -61,7 +61,8 @@ jobs:
             export PKG_CONFIG_PATH="$CONDA_FFMPEG/lib/pkgconfig"
             # conda's libraries are named by @rpath, for the build's own probes and dylibbundler.
             export DYLD_FALLBACK_LIBRARY_PATH="$CONDA_FFMPEG/lib"
-            export RUSTFLAGS="-C link-arg=-Wl,-rpath,$CONDA_FFMPEG/lib"
+            # and room in the programs for the longer names dylibbundler writes into them.
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,$CONDA_FFMPEG/lib -C link-arg=-Wl,-headerpad_max_install_names"
           else
             export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
           fi
