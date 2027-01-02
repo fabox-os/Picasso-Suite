@@ -41,9 +41,30 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
-      - run: brew install ffmpeg@7 dylibbundler
+      - if: matrix.arch == 'arm64'
+        run: brew install ffmpeg@7 dylibbundler
+      # Homebrew makes no bottles for Intel Macs any more, and what FFmpeg needs no longer all
+      # builds from source there. conda-forge still makes FFmpeg for them.
+      - if: matrix.arch == 'x86_64'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: ffmpeg
+          create-args: -c conda-forge ffmpeg=7.1.1=gpl_h5f853a7_111 pkg-config
+      - if: matrix.arch == 'x86_64'
+        run: |
+          test -d "$MAMBA_ROOT_PREFIX/envs/ffmpeg/lib/pkgconfig"
+          echo "CONDA_FFMPEG=$MAMBA_ROOT_PREFIX/envs/ffmpeg" >> "$GITHUB_ENV"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install dylibbundler
       - run: |
-          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
+          if [ -n "${CONDA_FFMPEG:-}" ]; then
+            export PKG_CONFIG="$CONDA_FFMPEG/bin/pkg-config"
+            export PKG_CONFIG_PATH="$CONDA_FFMPEG/lib/pkgconfig"
+            # conda's libraries are named by @rpath, for the build's own probes and dylibbundler.
+            export DYLD_FALLBACK_LIBRARY_PATH="$CONDA_FFMPEG/lib"
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,$CONDA_FFMPEG/lib"
+          else
+            export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
+          fi
           cargo build --release -p picasso-suite -p picasso-bridge
         env:
           PICASSO_BUILD_COMMIT: ${{ inputs.ref != '' && inputs.ref || github.sha }}
@@ -61,7 +82,9 @@ jobs:
           done
           iconutil -c icns icon.iconset -o "$APP/Contents/Resources/icon.icns"
           # FFmpeg and the libraries it needs go inside the app, so it runs without Homebrew.
-          dylibbundler -of -b -cd \
+          search=()
+          if [ -n "${CONDA_FFMPEG:-}" ]; then search=(-s "$CONDA_FFMPEG/lib"); fi
+          dylibbundler -of -b -cd ${search[@]+"${search[@]}"} \
             -x "$APP/Contents/MacOS/picasso-suite" \
             -x "$APP/Contents/MacOS/picasso-bridge" \
             -d "$APP/Contents/Frameworks" -p @executable_path/../Frameworks/
@@ -72,6 +95,11 @@ jobs:
           cp third_party/tract/NOTICES.txt "$APP/Contents/Resources/TRACT-NOTICES.txt"
           cp third_party/candle-core/LICENSE "$APP/Contents/Resources/CANDLE-LICENSE.txt"
           cp third_party/candle-core/PICASSO-PATCH.md "$APP/Contents/Resources/CANDLE-PATCH.md"
+          if [ -n "${CONDA_FFMPEG:-}" ]; then
+            for b in picasso-suite picasso-bridge; do
+              install_name_tool -delete_rpath "$CONDA_FFMPEG/lib" "$APP/Contents/MacOS/$b" 2>/dev/null || true
+            done
+          fi
           codesign --force --deep -s - "$APP"
           otool -L "$APP/Contents/MacOS/picasso-suite"
           if otool -L "$APP/Contents/MacOS/picasso-suite" "$APP/Contents/MacOS/picasso-bridge" | grep -E "/opt/homebrew|/usr/local/"; then exit 1; fi
